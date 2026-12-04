@@ -5,12 +5,326 @@ package store
 // (§8.3). El driver se registra en side-effect con el blank import.
 import _ "modernc.org/sqlite"
 
-// TODO(M1.1, §12 paso 1): DDL consolidado §5 (v1.2) — meta, agents, samples,
-// samples_rollup (C5), cursors (fuente sin rutas en claro, C4), commands
-// (reservada y vacía), sync_outbox, schema_observations; PRAGMAs del buffer
-// propio (auto_vacuum=incremental, checkpoint 60 s SOLO sobre buffer propio,
-// nunca sobre BDs de harnesses, §3.1); retención (crudo 7 días, rollup 365,
-// tope 200 MB) §5.
-// TODO(M1.4, §12 paso 4): escritura única del daemon; CLI abre mode=ro con
-// busy_timeout 2000 ms (D5, R4); NUNCA bloquear el SQLite con el lock del
-// daemon (C2: el lock es a nivel de SO sobre daemon.lock).
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+)
+
+// SchemaVersion es la versión del esquema consolidado del buffer (§5, v1.2):
+// 6 tablas de contrato + 1 auxiliar interna. Se verifica al abrir con error
+// claro si desajusta.
+const SchemaVersion = "1.2"
+
+// busyTimeoutMs: default del diseño (§5, §7): la CLI abre mode=ro con
+// busy_timeout 2000 ms; el escritor también lo respeta.
+const busyTimeoutMs = 2000
+
+// ContractTables son las tablas de contrato + auxiliar del esquema
+// consolidado (§5). Exportado para diagnóstico (doctor/canario).
+var ContractTables = []string{
+	"meta", "agents", "samples", "samples_rollup", "cursors",
+	"commands", "sync_outbox", "schema_observations",
+}
+
+// ddl del buffer, EXACTO al §5 del diseño (v1.2): meta, agents, samples (con
+// confidence NOT NULL), samples_rollup (C5), cursors (fuente = ruta relativa
+// con slug hasheado, NUNCA ruta en claro, C4), commands (RESERVADA Y VACÍA),
+// sync_outbox (truncada a 8 KB en la escritura, paso 4) y
+// schema_observations (auxiliar interna, A1).
+//
+// CREATE TABLE IF NOT EXISTS hace la init idempotente; la verificación de
+// schema_version en init() detecta buffers de otra versión.
+const ddl = `
+-- meta: estado del sistema (v1.1: añade host_id y hash_key_id para el sync futuro)
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,          -- 'schema_version', 'host_id', 'hash_key_id', 'daemon_lock_file', 'daemon_pid',
+                                   -- 'install_uid' (uuid estable p/ §11), 'last_reconcile'
+  value TEXT NOT NULL
+);
+
+-- agentes descubiertos (una fila por agente/sesión nativa de un harness)
+CREATE TABLE IF NOT EXISTS agents (
+  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (estable p/ §11; fuente-segura = ruta relativa con slug hasheado, C4)
+  harness       TEXT NOT NULL,
+  version       TEXT,              -- versión del harness inferida (si se pudo determinar)
+  project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro)
+  first_seen    INTEGER NOT NULL,  -- epoch ms
+  last_seen     INTEGER NOT NULL   -- epoch ms
+);
+CREATE INDEX IF NOT EXISTS idx_agents_harness ON agents(harness, last_seen DESC);
+
+-- muestras: cada medición de estado de un agente (el corazón del hito 1)
+CREATE TABLE IF NOT EXISTS samples (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- = sync_seq (monótono local, patrón fleet_events.seq)
+  agent_id    TEXT NOT NULL REFERENCES agents(agent_id),
+  ts          INTEGER NOT NULL,    -- epoch ms
+  model       TEXT,                -- nombre del modelo (allowlist)
+  tokens      INTEGER,             -- tokens del periodo de la muestra (in+out; desglose en attrs si existe)
+  estado      TEXT NOT NULL,       -- 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN'  (§1.5)
+  confidence  TEXT NOT NULL,       -- 'measured' | 'estimated'                    (§1.5)
+  attrs       TEXT                 -- JSON SOLO-MÉTRICAS (allowlist; ≤ 8 KB; incluye status_reason, cost_usd si la fuente lo da, conteo de tool calls). Nada de contenido.
+);
+CREATE INDEX IF NOT EXISTS idx_samples_agent_ts ON samples(agent_id, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_samples_estado ON samples(estado, ts DESC);
+-- rollup horario (v1.2, C5): agregados derivados de samples ANTES de podar el crudo;
+-- el borrado del crudo a 7 días no pierde las series largas
+CREATE TABLE IF NOT EXISTS samples_rollup (
+  bucket_start INTEGER NOT NULL,      -- epoch ms alineado a 1 hora
+  agent_id     TEXT NOT NULL REFERENCES agents(agent_id),
+  tokens_in    INTEGER NOT NULL DEFAULT 0,   -- desglose si la fuente lo provee (attrs); si no, total en tokens_in
+  tokens_out   INTEGER NOT NULL DEFAULT 0,
+  cost_usd     REAL,                         -- si disponible en la fuente
+  max_estado   TEXT NOT NULL,                -- máxima severidad del bucket (OK < WARNING < CRITICAL; UNKNOWN se cuenta aparte)
+  samples      INTEGER NOT NULL,             -- nº de muestras del bucket
+  PRIMARY KEY (bucket_start, agent_id)
+);
+
+-- cursores del watcher/extractor (por fuente; el watch es por DIRECTORIO, el cursor por fuente)
+CREATE TABLE IF NOT EXISTS cursors (
+  fuente      TEXT PRIMARY KEY,    -- ruta RELATIVA al root vigilado con slug hasheado (p. ej. '<H1>/<uuid>.jsonl') o identificador de tabla: NUNCA ruta absoluta en claro (C4)
+  cursor      TEXT NOT NULL,       -- offset de archivo | rowid/orderBy
+  inode       TEXT,                -- inodo/file-id del OS (sobrevive a renombres de transcript)
+  updated_at  INTEGER NOT NULL
+);
+
+-- RESERVADA Y VACÍA en hito 1: canal de control futuro (§4)
+-- (id, agente, acción, estado, ts). El daemon solo la crea; ningún comando la llena.
+CREATE TABLE IF NOT EXISTS commands (
+  id       TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  action   TEXT NOT NULL,          -- 'pause' | 'switch_model' | 'deploy' | ...
+  estado   TEXT NOT NULL,          -- 'pending' | 'accepted' | 'rejected' | 'done' | 'failed'
+  ts       INTEGER NOT NULL
+);
+
+-- outbox de sincronización futura (NO se envía en hito 1; solo se marca)
+CREATE TABLE IF NOT EXISTS sync_outbox (
+  sync_seq  INTEGER PRIMARY KEY,   -- samples.id u otros eventos push-ables
+  kind      TEXT NOT NULL,         -- 'sample' | 'state_change' | 'drift' | 'warning' | 'critical'
+  payload   TEXT NOT NULL,         -- JSON ya redactado y TRUNCADO A 8 KB (límite S6a)
+  ready_at  INTEGER NOT NULL,
+  sent_at   INTEGER                -- NULL = pendiente (para el push futuro)
+);
+
+-- AUXILIAR INTERNA (no parte del contrato de sync): registro de shapes observados
+-- para alimentar UNKNOWN: schema_drift y schema_unverified (A1) (§1.5, §9.5)
+CREATE TABLE IF NOT EXISTS schema_observations (
+  harness TEXT NOT NULL, strategy TEXT NOT NULL,
+  schema_hash TEXT NOT NULL,       -- hash estable del shape observado (claves de entries/columnas)
+  first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+  sample_ok INTEGER NOT NULL, sample_unknown INTEGER NOT NULL,
+  PRIMARY KEY (harness, strategy, schema_hash)
+);
+`
+
+// Modo de apertura del buffer (§5, D5).
+type Mode int
+
+const (
+	// ModeWriter: apertura en modo WAL como ÚNICO escritor (daemon o CLI
+	// one-shot con el lock a nivel de SO, C2 — el lock es del archivo
+	// daemon.lock, JAMÁS del SQLite). Una sola conexión abierta.
+	ModeWriter Mode = iota
+	// ModeReadOnly: apertura mode=ro para la CLI (D5): WAL permite lectores
+	// concurrentes sin bloquear al escritor. busy_timeout 2000 ms.
+	ModeReadOnly
+)
+
+// ErrReadOnly se devuelve si se intenta escribir en una conexión readonly.
+var ErrReadOnly = errors.New("store: conexión de solo lectura (mode=ro, D5) — el buffer solo lo escribe el único escritor (C2)")
+
+// Store es el buffer SQLite local <datadir>/buffer.db (§5). El paso 4
+// (TODO(M1.4)) añade la lógica de escritura de muestras; aquí: esquema +
+// init/migración idempotente + verificación de schema_version + helpers de
+// transacción.
+type Store struct {
+	path string
+	mode Mode
+	db   *sql.DB
+}
+
+// Open abre el buffer en el modo pedido y deja el esquema verificado (§5):
+// en escritor, init idempotente del DDL + schema_version; en lector,
+// verificación de schema_version con error claro si desajusta.
+func Open(path string, mode Mode) (*Store, error) {
+	var u url.URL
+	u.Scheme = "file"
+	u.Path = "/" + filepath.ToSlash(path) // forma autoritativa URI en Windows: /C:/...
+
+	q := url.Values{}
+	switch mode {
+	case ModeWriter:
+		q.Set("_txlock", "immediate") // el escritor único toma lock de escritura al empezar la tx, no al primer write
+		for _, p := range []string{
+			"busy_timeout(" + fmt.Sprint(busyTimeoutMs) + ")", // §5: 2000 ms
+			"journal_mode(WAL)",        // WAL: lectores concurrentes de la CLI sin bloquear (D5)
+			"synchronous(NORMAL)",      // WAL + NORMAL: durabilidad razonable sin fsync por commit
+			"foreign_keys(ON)",         // samples/rollup referencian agents
+			"auto_vacuum(INCREMENTAL)", // §5: incremental_vacuum + auto_vacuum=incremental
+		} {
+			q.Add("_pragma", p)
+		}
+	case ModeReadOnly:
+		q.Set("mode", "ro") // D5: la CLI consume el buffer directo, readonly
+		q.Add("_pragma", "busy_timeout("+fmt.Sprint(busyTimeoutMs)+")")
+	default:
+		return nil, fmt.Errorf("store: modo de apertura %d no conocido", mode)
+	}
+	u.RawQuery = q.Encode()
+
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, fmt.Errorf("store: abriendo %s: %w", path, err)
+	}
+	s := &Store{path: path, mode: mode, db: db}
+	if mode == ModeWriter {
+		// ÚNICO escritor (§5): una sola conexión; C2 — el lock de daemon es
+		// a nivel de SO sobre daemon.lock, jamás bloqueo del SQLite.
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+	} else {
+		// Lectores CLI: WAL permite concurrencia; pocas conexiones bastan.
+		db.SetMaxOpenConns(2)
+	}
+
+	switch mode {
+	case ModeWriter:
+		if err := s.init(); err != nil {
+			db.Close()
+			return nil, err
+		}
+	case ModeReadOnly:
+		// Un file:...?mode=ro sobre una BD inexistente falla al primer uso;
+		// ping + verificación de versión dan el error claro en Open.
+		if err := db.Ping(); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: buffer %s no abrible en modo ro (¿existe?, D2: BD viva exige .db/-wal/-shm legibles): %w", path, err)
+		}
+		if err := s.verifyVersion(); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// init ejecuta el DDL idempotente (§5) y deja (o verifica) schema_version en
+// meta. Con error claro si la versión del buffer desajusta (§5).
+func (s *Store) init() error {
+	// ¿El buffer ya existe? (tablas de contrato + meta). Un buffer nuevo no
+	// tiene ninguna; uno existente se verifica ANTES de tocar nada.
+	var pre int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','schema_observations')`).Scan(&pre); err != nil {
+		return fmt.Errorf("store: inspeccionando sqlite_master: %w", err)
+	}
+	if pre == 0 {
+		// Buffer nuevo: DDL §5 + schema_version, todo antes de servir datos.
+		if _, err := s.db.Exec(ddl); err != nil {
+			return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)`, SchemaVersion); err != nil {
+			return fmt.Errorf("store: insertando schema_version: %w", err)
+		}
+		return nil
+	}
+	// Buffer existente: la versión se verifica PRIMERO (error claro si
+	// desajusta o falta, §5); el DDL idempotente corre solo después (asegura
+	// tablas/índices faltantes de una migración ligera).
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: buffer %s sin fila schema_version en meta — buffer de una versión no reconocida (§5)", s.path)
+		}
+		return fmt.Errorf("store: buffer %s con tablas pero sin schema_version legible (%v) — buffer de una versión no reconocida (§5)", s.path, err)
+	}
+	if v != SchemaVersion {
+		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
+	}
+	if _, err := s.db.Exec(ddl); err != nil {
+		return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
+	}
+	return nil
+}
+
+// verifyVersion verifica schema_version en un lector (error claro si
+// desajusta o falta).
+func (s *Store) verifyVersion() error {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("store: buffer %s sin schema_version en meta (§5)", s.path)
+	case err != nil:
+		return fmt.Errorf("store: leyendo schema_version de %s: %w", s.path, err)
+	case v != SchemaVersion:
+		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
+	}
+	return nil
+}
+
+// Path devuelve la ruta del buffer.
+func (s *Store) Path() string { return s.path }
+
+// Mode devuelve el modo de apertura.
+func (s *Store) Mode() Mode { return s.mode }
+
+// DB expone la conexión subyacente para consultas de diagnóstico (doctor,
+// canario de privacidad §9.2) y para el acceso de lectura del paso 4-5.
+// Las escrituras SOLO por WithTx (único escritor, C2).
+func (s *Store) DB() *sql.DB { return s.db }
+
+// Close cierra la conexión.
+func (s *Store) Close() error {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// WithTx ejecuta fn dentro de una transacción del escritor único con commit
+// atómico; un error de fn hace rollback y se propaga. En modo readonly
+// devuelve ErrReadOnly.
+func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	if s.mode != ModeWriter {
+		return ErrReadOnly
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		rb := tx.Rollback()
+		if rb != nil && !errors.Is(rb, sql.ErrTxDone) {
+			return fmt.Errorf("store: fn: %v (rollback: %w)", err, rb)
+		}
+		return fmt.Errorf("store: fn: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit: %w", err)
+	}
+	return nil
+}
+
+// GetMeta lee una clave de meta (§5). Devuelve sql.ErrNoRows si no está.
+func (s *Store) GetMeta(key string) (string, error) {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v); err != nil {
+		return "", err
+	}
+	return v, nil
+}
+
+// SetMeta escribe (upsert) una clave de meta (§5): schema_version, host_id,
+// hash_key_id, daemon_lock_file, daemon_pid, install_uid, last_reconcile.
+// Requiere escritor.
+func (s *Store) SetMeta(key, value string) error {
+	return s.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+		return err
+	})
+}

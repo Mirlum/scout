@@ -1,0 +1,40 @@
+{
+  "attrs_bytes_max": 8192,
+  "confidences": [
+    "measured",
+    "estimated"
+  ],
+  "estados": [
+    "OK",
+    "WARNING",
+    "CRITICAL",
+    "UNKNOWN"
+  ],
+  "sample_ejemplo": {
+    "agent_id": "claude-code:\u003cfuente-segura\u003e:\u003cid-nativo\u003e",
+    "ts": 1764806400000,
+    "model": "claude-sonnet-4-5",
+    "estado": "OK",
+    "confidence": "measured",
+    "reason": "fuente_activa",
+    "attrs": {
+      "tool_calls": {
+        "read": 3
+      }
+    }
+  },
+  "severidad": "OK(0) \u003c WARNING(1) \u003c CRITICAL(2); UNKNOWN(-1) se cuenta aparte (max_estado, §5)",
+  "severities": {
+    "CRITICAL": 2,
+    "OK": 0,
+    "UNKNOWN": -1,
+    "WARNING": 1
+  },
+  "unknown_reasons": [
+    "schema_unverified",
+    "schema_drift",
+    "source_unreadable",
+    "daemon_not_running",
+    "stale"
+  ]
+}
