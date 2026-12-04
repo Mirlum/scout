@@ -66,6 +66,7 @@ type Manifest struct {
 	Versions       []string            `yaml:"versions"`                   // OPCIONAL (v1.5, C1): el criterio real es el HASH del schema observado contra fixtures (schema_observations); el DDL no es contrato
 	InstalledCheck *InstalledCheck     `yaml:"installed_check,omitempty"`  // v1.5, D3: instalado = existencia de DATOS
 	Paths          map[string][]string `yaml:"paths"`                      // directorios raíz por OS (linux|darwin|windows): el watcher vigila DIRECTORIOS (D9)
+	ExtraPaths     []string            `yaml:"extra_paths,omitempty"`      // fuentes adicionales del MISMO harness (v1.3, H2: claude-code <session-uuid>/subagents/agent-<agentId>.jsonl; el watcher por directorios ya las cubre)
 	Strategy       string              `yaml:"strategy"`                   // jsonl_line_schema | sqlite_table_scan | json_dir_scan (§3.1)
 	Params         map[string]any      `yaml:"params,omitempty"`           // parámetros de la estrategia
 	Allow          []string            `yaml:"allow"`                      // allowlist: todo lo demás se descarta en redact (§6.2)
