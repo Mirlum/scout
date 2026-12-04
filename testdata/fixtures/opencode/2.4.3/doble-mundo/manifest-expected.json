@@ -1,0 +1,943 @@
+{
+  "doc": "Golden opencode (§9.1): muestras esperadas del pipeline parser→redact→aggregate. Regenerable con AGENTWATCH_GOLDEN_UPDATE=1.",
+  "fixture_version": "2.4.3",
+  "generated": "2026-12-04",
+  "now_ms": 1764554400000,
+  "stale_after_ms": 900000,
+  "schema_hash": "57a786e2ae52bf725b0c645a2141a71c151d89bedbad7f0632889ceff8c7c98a",
+  "source": {
+    "reason": "",
+    "deferred_retry": false,
+    "detail_contains": ""
+  },
+  "sessions": [
+    {
+      "agent_id": "opencode:opencode.db:ses_fx01ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 53190,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 50137,
+        "tokens_output": 3053,
+        "parts_running": 1,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx02ffexxxxxxxxxxxxxxx",
+      "estado": "WARNING",
+      "reason": "running_sin_avance",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 53380,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 50274,
+        "tokens_output": 3106,
+        "parts_running": 1,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx03ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 53570,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 50411,
+        "tokens_output": 3159,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx04ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 53760,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 50548,
+        "tokens_output": 3212,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx05ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 53950,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 50685,
+        "tokens_output": 3265,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx06ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 54140,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 50822,
+        "tokens_output": 3318,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx07ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 54330,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 50959,
+        "tokens_output": 3371,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx08ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 54520,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 51096,
+        "tokens_output": 3424,
+        "parts_running": 1,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx09ffexxxxxxxxxxxxxxx",
+      "estado": "WARNING",
+      "reason": "running_sin_avance",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 54710,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 51233,
+        "tokens_output": 3477,
+        "parts_running": 1,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx10ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 54900,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 51370,
+        "tokens_output": 3530,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx11ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 55090,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 51507,
+        "tokens_output": 3583,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx12ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 55280,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 51644,
+        "tokens_output": 3636,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx13ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 55470,
+      "check": {
+        "cost_usd": 0.0123,
+        "idle_outcome": "",
+        "tokens_input": 51781,
+        "tokens_output": 3689,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx101ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 21626,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 20089,
+        "tokens_output": 1537,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx01ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx102ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 21752,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 20178,
+        "tokens_output": 1574,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx02ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx103ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 21878,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 20267,
+        "tokens_output": 1611,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx03ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx104ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22004,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 20356,
+        "tokens_output": 1648,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx04ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx105ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22130,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 20445,
+        "tokens_output": 1685,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx05ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx106ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22256,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 20534,
+        "tokens_output": 1722,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx06ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx107ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22382,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 20623,
+        "tokens_output": 1759,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx07ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx108ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22508,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 20712,
+        "tokens_output": 1796,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx08ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx109ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22634,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 20801,
+        "tokens_output": 1833,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx09ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx110ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22760,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 20890,
+        "tokens_output": 1870,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx10ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx111ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 22886,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 20979,
+        "tokens_output": 1907,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx11ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx112ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23012,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 21068,
+        "tokens_output": 1944,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx12ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx113ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23138,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 21157,
+        "tokens_output": 1981,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx13ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx114ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23264,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 21246,
+        "tokens_output": 2018,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx01ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx115ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23390,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 21335,
+        "tokens_output": 2055,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx02ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx116ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23516,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 21424,
+        "tokens_output": 2092,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx03ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx117ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23642,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 21513,
+        "tokens_output": 2129,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx04ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx118ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23768,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 21602,
+        "tokens_output": 2166,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx05ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx119ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 23894,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 21691,
+        "tokens_output": 2203,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx06ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx120ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24020,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 21780,
+        "tokens_output": 2240,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx07ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx121ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24146,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 21869,
+        "tokens_output": 2277,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx08ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx122ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24272,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 21958,
+        "tokens_output": 2314,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx09ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx123ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24398,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 22047,
+        "tokens_output": 2351,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx10ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx124ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24524,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 22136,
+        "tokens_output": 2388,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx11ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx125ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24650,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 22225,
+        "tokens_output": 2425,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx12ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx126ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24776,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 22314,
+        "tokens_output": 2462,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx13ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx127ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 24902,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 22403,
+        "tokens_output": 2499,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx01ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx128ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25028,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 22492,
+        "tokens_output": 2536,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx02ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx129ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25154,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 22581,
+        "tokens_output": 2573,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx03ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx130ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25280,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 22670,
+        "tokens_output": 2610,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx04ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx131ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25406,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 22759,
+        "tokens_output": 2647,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx05ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx132ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25532,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 22848,
+        "tokens_output": 2684,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx06ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx133ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25658,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 22937,
+        "tokens_output": 2721,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx07ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx134ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25784,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 23026,
+        "tokens_output": 2758,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx08ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx135ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 25910,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 23115,
+        "tokens_output": 2795,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx09ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx136ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26036,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 23204,
+        "tokens_output": 2832,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx10ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx137ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26162,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 23293,
+        "tokens_output": 2869,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx11ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx138ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26288,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 23382,
+        "tokens_output": 2906,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx12ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx139ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26414,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 23471,
+        "tokens_output": 2943,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx13ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx140ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26540,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 23560,
+        "tokens_output": 2980,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx01ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx141ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_succeeded",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26666,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "succeeded",
+        "tokens_input": 23649,
+        "tokens_output": 3017,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx02ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx142ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26792,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 23738,
+        "tokens_output": 3054,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx03ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx143ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "turno_en_curso",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 26918,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 23827,
+        "tokens_output": 3091,
+        "parts_running": 1,
+        "parent_agent_id": "ses_fx04ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx144ffexxxxxxxxxxxxxxx",
+      "estado": "CRITICAL",
+      "reason": "agent_turn_failed",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 27044,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "failed",
+        "tokens_input": 23916,
+        "tokens_output": 3128,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx05ffexxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx145ffexxxxxxxxxxxxxxx",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 27170,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 24005,
+        "tokens_output": 3165,
+        "parts_running": 0,
+        "parent_agent_id": "ses_fx06ffexxxxxxxxxxxxxxx"
+      }
+    }
+  ]
+}

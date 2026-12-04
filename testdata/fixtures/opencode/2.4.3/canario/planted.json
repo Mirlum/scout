@@ -1,0 +1,16 @@
+{
+  "doc": "Marcadores de secretos FALSOS sembrados en el fixture canario opencode (§9.2 v1.5, C3). El canario barre buffer (bytes .db/-wal/-shm + volcado readonly) y logs: NADA de esto puede sobrevivir.",
+  "markers": [
+    "sk-CANARIO-op3n-7fK2mQzX9wL4pR8sVbN6jH1dG5yT",
+    "at-CANARIO-acc-9zY8xW7v6bT5rN4mQ3pL2kJ1hG0fDsA",
+    "rt-CANARIO-ref-8uI7yH6tG5fR4eD3cV2bX1zA0qP9oN8m",
+    "sh-CANARIO-share-4wE6rT8yU1iO0pA2sD3fG5hJ7kL9zX",
+    "CANARIO-KV-SECRETO-A8f3Q2w9z",
+    "CANARIO-MSG-CONTENIDO-C4m7Z8x",
+    "CANARIO-PART-TEXTO-B2k9V7nQ4rW6tY3u",
+    "CANARIO-PART-INPUT-D6n5M3kP8sX2vB7c",
+    "CANARIO-SERVICE-PASS-D6n5xQ9kR2mV4tZ8j",
+    "CANARIO-SERVICE-KEY-E8p3zW6nB1cX5vM2q",
+    "canario-CANARIO@example.invalid"
+  ]
+}

@@ -24,5 +24,8 @@ Estructura por fixture (§9.1):
   logs, incluido un barrido específico de `cursors` y `agent_id` (C4) y el caso
   de línea malformada con secreto (D1).
 
-Estado actual: **skeleton** — los fixtures reales los crea M1.3 (§12 paso 3).
-Cada harness placeholder tiene su README con lo que falta capturar.
+Estado actual: **opencode implementado (§12 paso 3, v1.5)** — fixtures
+reales-shape en `opencode/2.4.3/` con golden + canario + G1/G2/C4/drift; el
+README de la carpeta detalla la procedencia y el generador determinista.
+`claude-code/` sigue en placeholder (paso 7: documental hasta captura real,
+`schema_unverified`); `hermes/` diferido al siguiente hito.

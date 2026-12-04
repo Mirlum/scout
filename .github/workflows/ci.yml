@@ -35,10 +35,10 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test ./...
-      # TODO(M1.3): los golden tests + canario de privacidad (§9.2) corren con
-      # `go test` desde que existan fixtures — el canario es la barrera que se
-      # construye ANTES de cualquier parser (§12 orden 2) y corre en CADA OS de
-      # esta matriz.
+      # Los golden tests + canario de privacidad (§9.2) corren con `go test`
+      # (fixtures opencode desde §12 paso 3): el canario es la barrera que se
+      # construyó ANTES de cualquier parser (§12 orden 2) y corre en CADA OS de
+      # esta matriz (incl. el skip limpio R16 y las aserciones G1/G2 por OS).
 
   matrix-binaries:
     needs: test

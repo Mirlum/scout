@@ -34,13 +34,14 @@ vet: ## go vet ./...
 clean: ## Borra bin/
 	rm -rf bin
 
-# --- Targets que llegan con M1.3+ (placeholders hasta entonces) ---
+# --- Targets de contrato (opencode implementado, §12 paso 3; claude-code
+# llega con el paso 7) ---
 
-test-contract: ## Golden tests por harness + canario de privacidad (§9.1/§9.2) — TODO(M1.3)
-	@echo "TODO(M1.3, §12 paso 3): fixtures + golden tests + canario de privacidad (§9.1/§9.2)"
+test-contract: ## Golden tests por harness + canario de privacidad (§9.1/§9.2)
+	CGO_ENABLED=0 $(GO) test ./internal/harness/... -count=1 -run 'TestGolden|TestCanario|TestC4|TestG1|TestG2|TestSchema|TestR16|TestReglaDeCarga|TestValidacionEstricta|TestLoadAll|TestEmbedded'
 
 test-budget: ## TestResourceBudget con márgenes relativos contra línea base (§9.4) — TODO(M1.6)
 	@echo "TODO(M1.6, §12 paso 6): TestResourceBudget (§9.4)"
 
-fixtures-verify: ## Verifica cobertura fixture/golden de schemas soportados (§9.5) — TODO(M1.3)
-	@echo "TODO(M1.3, §12 paso 3): fixtures-verify (§9.5)"
+fixtures-verify: ## Verifica cobertura fixture/golden de schemas soportados (§9.5)
+	CGO_ENABLED=0 $(GO) test ./internal/harness/parse -count=1 -run 'TestGoldenOpenCode|TestSchemaDrift|TestSchemaUnverified'

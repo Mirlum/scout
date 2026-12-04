@@ -8,11 +8,15 @@ const (
 	StrategyJSONDirScan     = "json_dir_scan"     // opencode legacy storage/
 )
 
-// TODO(M1.3, §12 paso 3): jsonl_line_schema con params entries/usageEntry y
+// sqlite_table_scan (§12 paso 3, M1.3): IMPLEMENTADA — ver
+// sqlite_table_scan.go (plan de lectura C1/D7, json_extract C2/R16, deny dura
+// C3, solo-v2 C4, proyección explícita o, G1/G2 como tests, estados E1 D5,
+// R14, D6/X2). Los tests de contrato viven en sqlite_scan_test.go.
+
+// TODO(M1.5, §12 paso 7): jsonl_line_schema con params entries/usageEntry y
 // tolerant: true (líneas no reconocidas → contador unknown_lines, nunca error
 // fatal; alimenta UNKNOWN). Errores de parseo registran offset/hash de
 // posición, JAMÁS la línea cruda (D1).
-// TODO(M1.5, §12 paso 7): sqlite_table_scan con las reglas de acceso a SQLite
-// ajeno (solo lectura `mode=ro`, busy_timeout, sin checkpoints/escrituras,
-// lectura de .db + -wal + -shm; immutable=1 solo fixtures, D2).
-// TODO(post-opencode): json_dir_scan para opencode legacy storage/ (§3.1).
+//
+// TODO(post-opencode): json_dir_scan para opencode legacy storage/ (§3.1,
+// estrategia de COMPATIBILIDAD D2: desactivada sin dirs JSON de sesiones).

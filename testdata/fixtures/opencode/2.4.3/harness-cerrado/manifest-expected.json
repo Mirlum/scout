@@ -1,0 +1,14 @@
+{
+  "doc": "Golden opencode harness-cerrado (G2): SIN sesiones legibles; UNKNOWN source_unreadable + reintento diferido.",
+  "fixture_version": "2.4.3",
+  "generated": "2026-12-04",
+  "now_ms": 1764554400000,
+  "stale_after_ms": 900000,
+  "schema_hash": "57a786e2ae52bf725b0c645a2141a71c151d89bedbad7f0632889ceff8c7c98a",
+  "source": {
+    "reason": "source_unreadable",
+    "deferred_retry": true,
+    "detail_contains": "-shm"
+  },
+  "sessions": null
+}

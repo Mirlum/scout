@@ -1,0 +1,42 @@
+{
+  "doc": "Golden opencode schema-drift (C1): sesión con columna CRÍTICA idle_outcome ausente → UNKNOWN schema_drift para todas; tokens_cache_write (opcional) ausente → campo vacío sin drift.",
+  "fixture_version": "2.4.3",
+  "generated": "2026-12-04",
+  "now_ms": 1764554400000,
+  "stale_after_ms": 900000,
+  "schema_hash": "a7e90bef982b3cf7cb6a3930eae66aefa4d42575db73e37a0ee712e5cf8c6596",
+  "sessions": [
+    {
+      "agent_id": "opencode:opencode.db:ses_fx01ffexxxxxxxxxxxxxxx",
+      "estado": "UNKNOWN",
+      "reason": "schema_drift",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 64234,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 61069,
+        "tokens_output": 3165,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    },
+    {
+      "agent_id": "opencode:opencode.db:ses_fx02ffexxxxxxxxxxxxxxx",
+      "estado": "UNKNOWN",
+      "reason": "schema_drift",
+      "confidence": "measured",
+      "model": "glm-5.3-flash",
+      "tokens": 64424,
+      "check": {
+        "cost_usd": 0,
+        "idle_outcome": "",
+        "tokens_input": 61206,
+        "tokens_output": 3218,
+        "parts_running": 0,
+        "parent_agent_id": ""
+      }
+    }
+  ]
+}
