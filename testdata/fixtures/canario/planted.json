@@ -1,5 +1,5 @@
 {
-  "doc": "Marcadores sembrados deliberadamente en canario.jsonl (§9.2). El canario de privacidad barre buffer.db/-wal/-shm, el log capturado del proceso y los errores persistidos: NINGUNO de estos marcadores puede aparecer. Si alguien amplía la allowlist del manifiesto y deja pasar un campo con secretos, ESTE test falla — es el GATE.",
+  "doc": "Marcadores sembrados deliberadamente en canario.jsonl (§9.2). El canario de privacidad barre buffer.db/-wal/-shm (obligatorio con escritor vivo, D2), el log capturado del proceso y los errores persistidos: NINGUNO de estos marcadores puede aparecer. Si alguien amplía la allowlist del manifiesto y deja pasar un campo con secretos, ESTE test falla — es el GATE. Nota de reenganche (pasos 4-5 de §12, §9.2/D1): hoy el barrido de log barre el builder de test del canario; cuando exista el sink de logging real del daemon, el canario debe re-enganchárselo.",
   "project_slug_en_claro": "projects/-Users-dev-CLIENTES-acme-corp",
   "markers": [
     "sk-fake-CANARY_Kj8mQ2xZ",

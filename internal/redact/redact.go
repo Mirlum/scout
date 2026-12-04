@@ -185,12 +185,16 @@ func PatternRedact(s string) string {
 
 // contentFields son los nombres de campo que por diseño son CONTENIDO de
 // transcript (§6.2 NUNCA): jamás pueden declararse en allow/hash (New lo
-// rechaza) y sirven como documentación ejecutable de la frontera.
+// rechaza) y sirven como documentación ejecutable de la frontera. Incluye los
+// NOMBRES DE CREDENCIAL: declararlos en allow/hash ni siquiera debe poder
+// construirse (rechazo en New, §6.2), no basta con que la capa 3.ª los
+// enmascare ni con que el canario los barra después.
 var contentFields = map[string]struct{}{
-	"args": {}, "arguments": {}, "body": {}, "content": {}, "diff": {},
-	"message": {}, "messages": {}, "output": {}, "outputs": {}, "prompt": {},
-	"prompts": {}, "raw": {}, "response": {}, "responses": {}, "result": {},
-	"results": {}, "text": {}, "tool_input": {}, "tool_output": {},
+	"api_key": {}, "args": {}, "arguments": {}, "authorization": {}, "body": {},
+	"content": {}, "diff": {}, "key": {}, "message": {}, "messages": {},
+	"output": {}, "outputs": {}, "password": {}, "prompt": {}, "prompts": {},
+	"raw": {}, "response": {}, "responses": {}, "result": {}, "results": {},
+	"secret": {}, "text": {}, "token": {}, "tool_input": {}, "tool_output": {},
 	"tool_args": {}, "tool_results": {}, "transcript": {},
 }
 

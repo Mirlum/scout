@@ -60,12 +60,17 @@ func TestKeyPermisosSoloUsuario(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS != "windows" {
-		// POSIX: 0600 (§6.2). En Windows los permisos POSIX no significan nada:
-		// la restricción es la DACL (key_windows.go), verificada funcionalmente
-		// por la carga y escritura correctas.
+		// POSIX: 0600 (§6.2).
 		if fi.Mode().Perm() != 0o600 {
 			t.Fatalf("hash.key con permisos %v, want 0600 (§6.2)", fi.Mode().Perm())
 		}
+	} else {
+		// Windows: los permisos POSIX no significan nada en NTFS — la
+		// restricción real es la DACL de key_windows.go, verificada
+		// FUNCIONALMENTE vía GetNamedSecurityInfo (key_windows_test.go):
+		// 2 ACEs (SYSTEM + usuario actual, FILE_ALL_ACCESS), DACL protegida,
+		// sin ACEs heredados (§6.2).
+		verificarDACLHashKey(t, path)
 	}
 }
 
@@ -202,7 +207,8 @@ func TestPatternRedact(t *testing.T) {
 }
 
 func TestIsContentFieldYFronteraDeNew(t *testing.T) {
-	for _, f := range []string{"message", "message.content", "transcript", "prompt", "args", "body", "output"} {
+	for _, f := range []string{"message", "message.content", "transcript", "prompt", "args", "body", "output",
+		"api_key", "token", "secret", "password", "key", "authorization"} {
 		if !IsContentField(f) {
 			t.Fatalf("IsContentField(%q) = false: campo de contenido no reconocido (§6.2 NUNCA)", f)
 		}
@@ -285,29 +291,34 @@ func TestMarcadorRotacion(t *testing.T) {
 }
 
 func TestFronteraDocumentoLimites(t *testing.T) {
-	// Documenta la frontera de las 3 capas (§6.2): si alguien añade un campo a
-	// la allowlist que deja pasar un secreto, la redacción por sí sola NO es
-	// la última línea — lo es el canario de barrido del buffer (§9.2), que
-	// fallaría. Aquí se demuestra por qué:
+	// Documenta la frontera de las 3 capas (§6.2): los NOMBRES DE CREDENCIAL
+	// (api_key, token, secret, password, key, authorization) ya NO pueden
+	// declararse en allow/hash — New los rechaza EN CONSTRUCCIÓN, la frontera
+	// rota ni siquiera se puede construir (antes: se construía y había que
+	// confiar en la capa de patrones + canario).
 	k := testKey(t)
 
-	// Caso 1: patrón sk-… en un campo permitido por error → la capa 3.ª lo
-	// enmascara igual (defensa en profundidad).
-	r, err := New([]string{"api_key"}, nil, k) // frontera ROTA a propósito
+	// Caso 1: credencial declarada en allow o hash → rechazo en construcción.
+	for _, bad := range []string{"api_key", "token", "secret", "password", "key", "authorization"} {
+		if _, err := New([]string{bad}, nil, k); err == nil {
+			t.Fatalf("New aceptó la credencial %q en allow — la frontera rota debe rechazarse en construcción (§6.2)", bad)
+		}
+		if _, err := New(nil, []string{bad}, k); err == nil {
+			t.Fatalf("New aceptó la credencial %q en hash (§6.2)", bad)
+		}
+	}
+
+	// Caso 2: lo que la red anterior NO cubre — un secreto de texto libre
+	// cargado en un campo con nombre legítimo declarado por error. NADA en
+	// redact lo detiene (ni la capa de patrones 3.ª): el canario de barrido
+	// del buffer es el GATE (§9.2); cualquier extensión de la allowlist que
+	// deje pasar secretos hace fallar TestCanarioPrivacidad.
+	r, err := New([]string{"note"}, nil, k) // frontera ROTA a propósito (nombre legítimo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := r.Redact(map[string]any{"api_key": "sk-fake-XXXX1234"})
-	if out["api_key"] != "[redacted]" {
-		t.Fatalf("capa de patrones no enmascaró sk-… en campo permitido: %v", out["api_key"])
-	}
-
-	// Caso 2: secreto de texto libre en campo permitido por error → pasa.
-	// NADA en redact lo detiene: el canario de barrido del buffer es el GATE
-	// (§9.2): cualquier extensión de la allowlist que deje pasar secretos
-	// hace fallar TestCanarioPrivacidad.
-	out2 := r.Redact(map[string]any{"api_key": "CANARIO_FREEFORM_secreto_libre"})
-	if out2["api_key"] != "CANARIO_FREEFORM_secreto_libre" {
-		t.Fatalf("comportamiento documentado cambió: %v", out2["api_key"])
+	out := r.Redact(map[string]any{"note": "CANARIO_FREEFORM_secreto_libre"})
+	if out["note"] != "CANARIO_FREEFORM_secreto_libre" {
+		t.Fatalf("comportamiento documentado cambió: %v", out["note"])
 	}
 }

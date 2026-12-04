@@ -71,6 +71,10 @@ func TestCanarioPrivacidad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// NOTA DE REENGANCHE (§9.2/D1, pasos 4-5 de §12): el "log del proceso" que
+	// se barre hoy es este builder de test. Cuando exista el sink de logging
+	// real del daemon, el barrido del canario debe re-enganchárselo: barre lo
+	// que el daemon ESCRIBE de verdad, no un builder de test.
 	var logs strings.Builder // "log del proceso" capturado (§9.2)
 	var muestras []map[string]any
 	var parseErrors []string
@@ -168,12 +172,28 @@ func TestCanarioPrivacidad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Barrido de bytes crudos OBLIGATORIO con escritor vivo (§9.2, D2: la BD
+	// viva exige .db/-wal/-shm): este test abre el escritor en ModeWriter
+	// (arriba) y ya hubo escritura, así que en WAL los sidecars buffer.db-wal
+	// y buffer.db-shm DEBEN existir. Si faltaran, el barrido quedaría
+	// incompleto y dejaría de ser gate: se falla con error claro en lugar de
+	// reducir el barrido en silencio. Solo se admite omitirlos si NUNCA hubo
+	// escritor — condición: ningún handle abierto en ModeWriter (p. ej. el
+	// barrido de una BD solo-lectora de la CLI).
+	escritorAbierto := true // este test abrió st en store.ModeWriter
 	rawFiles := []string{}
 	for _, suf := range []string{"", "-wal", "-shm"} {
 		b, err := os.ReadFile(dbPath + suf)
-		if err == nil {
-			rawFiles = append(rawFiles, string(b))
+		if err != nil {
+			if os.IsNotExist(err) && suf != "" && !escritorAbierto {
+				continue // nunca hubo writer: los sidecars pueden no existir
+			}
+			if os.IsNotExist(err) {
+				t.Fatalf("barrido incompleto: falta %s%s — con escritor WAL abierto los sidecars deben existir y barrerse (§9.2, D2)", dbPath, suf)
+			}
+			t.Fatal(err)
 		}
+		rawFiles = append(rawFiles, string(b))
 	}
 	rawAll := dbDump + "\n" + strings.Join(rawFiles, "\n") + "\n" + logs.String()
 
@@ -259,6 +279,11 @@ func TestCanarioPrivacidad(t *testing.T) {
 // dejando pasar un campo con secretos (§9.2: "el canario debe fallar SI
 // alguien añade un campo a la allowlist que deja pasar un secreto"). Aquí la
 // allowlist se rompe A PROPÓSITO y se aserciona que el barrido del buffer ENCUENTRA el marcador sembrado — el detector funciona.
+//
+// Nota: los NOMBRES DE CREDENCIAL (api_key, token, secret, password, …) ya
+// ni siquiera pueden ampliarse: New los rechaza EN CONSTRUCCIÓN (§6.2, A3).
+// La fuga demostrable por barrido es un campo con nombre legítimo ("note")
+// que carga un secreto de texto libre.
 func TestCanarioDetectaFugaSiAllowlistSeRota(t *testing.T) {
 	var spec canarioSpec
 	readJSON(t, filepath.Join(canarioDir, "planted.json"), &spec)
@@ -270,23 +295,27 @@ func TestCanarioDetectaFugaSiAllowlistSeRota(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// FRONTERA ROTA: "password" añadida a la allowlist.
-	rotada := append(append([]string{}, allowSpec.Allow...), "password")
+	// FRONTERA ROTA: "note" añadida a la allowlist (nombre legítimo). Una
+	// credencial ("password") hoy no llega ni a construirse:
+	if _, err := New(append(append([]string{}, allowSpec.Allow...), "password"), allowSpec.Hash, key); err == nil {
+		t.Fatal("New aceptó la credencial \"password\" en allow — debe rechazarse en construcción (§6.2)")
+	}
+	rotada := append(append([]string{}, allowSpec.Allow...), "note")
 	r, err := New(rotada, allowSpec.Hash, key)
 	if err != nil {
-		t.Fatalf("la allowlist rota ni siquiera debería construirse sin problema: %v", err)
+		t.Fatalf("la allowlist rota con campo legítimo debería construirse: %v", err)
 	}
 
-	// El password sembrado de la línea 1 atraviesa la frontera rota.
+	// El secreto de texto libre sembrado atraviesa la frontera rota.
 	fields := map[string]any{
-		"type":   "usage",
-		"model":  "claude-sonnet-4-5",
-		"usage":  map[string]any{"input_tokens": 1, "output_tokens": 1},
-		"password": "p4ssCANARIO-7k2mQ",
+		"type":  "usage",
+		"model": "claude-sonnet-4-5",
+		"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+		"note":  "p4ssCANARIO-7k2mQ",
 	}
 	out := r.Redact(fields)
-	if out["password"] != "p4ssCANARIO-7k2mQ" {
-		t.Fatalf("demo rota: el password no atravesó la frontera (%v)", out["password"])
+	if out["note"] != "p4ssCANARIO-7k2mQ" {
+		t.Fatalf("demo rota: el secreto no atravesó la frontera (%v)", out["note"])
 	}
 
 	// Persistirlo en un buffer real y barre: el barrido DEBE detectarlo.
@@ -315,7 +344,7 @@ func TestCanarioDetectaFugaSiAllowlistSeRota(t *testing.T) {
 	if !strings.Contains(dbDump, "p4ssCANARIO-7k2mQ") {
 		t.Fatal("el barrido NO detectó la fuga sembrada: el canario no serviría de gate (§9.2)")
 	}
-	// Con la allowlist REAL (sin "password"), el mismo barrido queda limpio:
+	// Con la allowlist REAL (sin "note"), el mismo barrido queda limpio:
 	// esto es exactamente lo que TestCanarioPrivacidad aserciona en verde.
 }
 

@@ -1,6 +1,6 @@
 package store
 
-// El driver SQLite del buffer es puro-Go (modernc.org/sqlite, D1/ADR-0001) para
+// El driver SQLite del buffer es puro-Go (modernc.org/sqlite, ADR-0001) para
 // mantener CGO_ENABLED=0 y cross-compile trivial de la matriz de 5 targets
 // (§8.3). El driver se registra en side-effect con el blank import.
 import _ "modernc.org/sqlite"
