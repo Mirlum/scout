@@ -1,0 +1,31 @@
+# agentwatch — goreleaser (§8.3): binario único estático, CGO_ENABLED=0, sin
+# empaquetado instalador en hito 1 (MSI/PKG/deb post-hito).
+# macOS sin firmar en hito 1 (Gatekeeper advertirá al primer run, R6; firma/
+# notarización post-hito).
+version: 2
+
+project_name: agentwatch
+
+builds:
+  - id: agentwatch
+    main: ./cmd/agentwatch
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64 # opcional en hito 1 (§8.3)
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    binary: agentwatch
+
+checksum:
+  name_template: checksums.txt # checksums por release (reproducibilidad §8.3)
+
+# Sin brew/scoop/deb en hito 1 (sin instaladores).

@@ -1,0 +1,37 @@
+# --- Build outputs ---
+/bin/
+/dist/
+*.exe
+*.exe~
+
+# --- Test artifacts ---
+*.test
+*.out
+coverage.out
+coverage.txt
+profile.out
+
+# --- Datos locales de agentwatch: NUNCA deben poder commitearse ---
+# hash.key = clave de hash local (HMAC de rutas/slugs, §6.2) — secreto del host.
+# daemon.lock = lock a nivel de SO del daemon (§1.4, C2) — estado local.
+# buffer.db* = buffer SQLite local (§5).
+# Sin barra inicial: también se ignoran si aparecen en cualquier subdirectorio.
+hash.key
+daemon.lock
+agentwatch.db*
+buffer.db*
+*.db-wal
+*.db-shm
+*.lock
+
+# --- Logs ---
+*.log
+
+# --- IDE / editor ---
+.idea/
+.vscode/
+*.swp
+
+# --- OS ---
+.DS_Store
+Thumbs.db

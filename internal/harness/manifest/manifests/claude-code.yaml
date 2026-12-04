@@ -1,0 +1,11 @@
+harness: claude-code
+versions: ["*"]            # cada versión validada por fixtures (§9.1)
+paths:
+  linux:   ["~/.claude/projects"]
+  darwin:  ["~/.claude/projects"]
+  windows: ["%USERPROFILE%\\.claude\\projects"]
+strategy: jsonl_line_schema
+allow: [timestamp, model, usage.input_tokens, usage.output_tokens, type]
+hash: [project_slug]
+capabilities: [observe]    # luego: pause, switch_model (§4)
+exec: null                 # reservado para WASM o subproceso (§3.2)

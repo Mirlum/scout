@@ -1,0 +1,46 @@
+# agentwatch — build del hito 1 (§8.3)
+# En Windows sin `make`: usar scripts/build.ps1 (targets equivalentes).
+# CGO_ENABLED=0 SIEMPRE (D1/ADR-0001: driver SQLite puro-Go).
+
+GO      ?= go
+VERSION ?= dev
+LDFLAGS := -s -w -X main.version=$(VERSION)
+
+# Matriz GOOS/GOARCH del diseño (§8.3); windows/arm64 opcional, excluida en hito 1.
+TARGETS := windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
+
+.PHONY: build matrix test vet clean test-contract test-budget fixtures-verify
+
+build: ## Compila el binario local (bin/)
+	@mkdir -p bin
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/agentwatch
+
+matrix: ## Compila la matriz completa de binarios estáticos (§8.3)
+	@mkdir -p bin
+	@set -e; for t in $(TARGETS); do \
+		os="$${t%/*}"; arch="$${t#*/}"; ext=""; \
+		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
+		echo "== $$os/$$arch"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "bin/agentwatch_$${os}_$${arch}$$ext" ./cmd/agentwatch; \
+	done
+	@ls -l bin
+
+test: ## go test ./...
+	$(GO) test ./...
+
+vet: ## go vet ./...
+	$(GO) vet ./...
+
+clean: ## Borra bin/
+	rm -rf bin
+
+# --- Targets que llegan con M1.3+ (placeholders hasta entonces) ---
+
+test-contract: ## Golden tests por harness + canario de privacidad (§9.1/§9.2) — TODO(M1.3)
+	@echo "TODO(M1.3, §12 paso 3): fixtures + golden tests + canario de privacidad (§9.1/§9.2)"
+
+test-budget: ## TestResourceBudget con márgenes relativos contra línea base (§9.4) — TODO(M1.6)
+	@echo "TODO(M1.6, §12 paso 6): TestResourceBudget (§9.4)"
+
+fixtures-verify: ## Verifica cobertura fixture/golden de schemas soportados (§9.5) — TODO(M1.3)
+	@echo "TODO(M1.3, §12 paso 3): fixtures-verify (§9.5)"

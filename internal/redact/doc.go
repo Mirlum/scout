@@ -1,0 +1,5 @@
+// Package redact aplica la política de redacción (§6.2): allowlist cerrada
+// declarada en el manifiesto, hash local HMAC-SHA256 con la clave de
+// <datadir>/hash.key para rutas/slugs de proyecto, y redactor de patrones
+// (segunda barrera, R4-like). El contenido muere aquí y nunca avanza.
+package redact

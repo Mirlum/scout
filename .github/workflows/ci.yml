@@ -1,0 +1,93 @@
+# CI de agentwatch — matriz SIEMPRE de 3 plataformas (§9.3):
+# windows-latest / macos-latest / ubuntu-latest con build + vet + test en cada
+# una. Linux y macOS son los objetivos principales del daemon (§1.4); Windows es
+# el entorno de desarrollo interactivo verificado — pero se testea SIEMPRE.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0" # binario estático puro-Go (D1/ADR-0001) en todo el CI
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest] # §9.3: SIEMPRE las 3
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      # TODO(M1.3): los golden tests + canario de privacidad (§9.2) corren con
+      # `go test` desde que existan fixtures — el canario es la barrera que se
+      # construye ANTES de cualquier parser (§12 orden 2) y corre en CADA OS de
+      # esta matriz.
+
+  matrix-binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build matrix (§8.3)
+        run: |
+          set -e
+          mkdir -p bin
+          for t in windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            os="${t%/*}"; arch="${t#*/}"; ext=""
+            [ "$os" = "windows" ] && ext=".exe"
+            echo "== $os/$arch"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w -X main.version=ci-${GITHUB_SHA::7}" \
+              -o "bin/agentwatch_${os}_${arch}${ext}" ./cmd/agentwatch
+          done
+          ls -l bin
+      # TODO(M1.x): subir los binarios como artifact (actions/upload-artifact,
+      # pinned por SHA) cuando exista flujo de release; en hito 1 el job solo
+      # verifica que la matriz completa compila.
+
+  # --- Hooks placeholder (se activan con M1.3+, §12) ---
+  #
+  # canario-privacidad (§9.2, M1.3 — SE EJECUTA EN LAS 3 PLATAFORMAS):
+  #   Golden tests por harness con secretos falsos sembrados; barrido del buffer
+  #   (agents, samples, cursors, sync_outbox, schema_observations) y de los logs
+  #   del proceso; barrido específico de cursors.fuente y agent_id (C4); caso de
+  #   línea malformada con secreto: jamás la línea cruda en logs (D1).
+  #
+  # resbudget (§9.4, M1.6):
+  #   TestResourceBudget con márgenes RELATIVOS contra línea base del mismo
+  #   runner (RSS pico ≤ 1.25 × base; CPU ≤ base + margen) + topes duros
+  #   configurables como red de seguridad (defaults: < 50 MB RSS, < 1 % reposo,
+  #   < 2 % tormenta — R9). Corre en las 3 plataformas.
+  #
+  # watcher-macos-1000-sesiones (§9.3, C3, en el runner de macOS):
+  #   Test del watcher con fixture de 1000 sesiones: aserciones de RLIMIT_NOFILE
+  #   (soft→hard o degradación explícita al hot set con warning), cero EMFILE
+  #   silenciosos y promoción/democión del hot set. Punto de inseguridad
+  #   marcado por el propietario: no puede darse por verde sin ejecutarse en
+  #   runner macOS.
+  #
+  # fixtures-verify (§9.5, M1.3):
+  #   TestFixtureCoverage: todo hash de schema observado contra fixtures de
+  #   versiones soportadas debe existir en la suite.

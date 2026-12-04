@@ -1,0 +1,13 @@
+# Normalización de fin de línea: todo texto LF en el repo (importante para el
+# Makefile en Linux); scripts de Windows en CRLF.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binarios
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.db binary

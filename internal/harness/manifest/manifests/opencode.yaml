@@ -1,0 +1,25 @@
+# ESTADO: PLACEHOLDER [A VERIFICAR] — se construye en §12 paso 7 (M1.5).
+# Estrategia dual: SQLite v>=1.2 como fuente primaria; legacy storage/ como
+# fallback pre-1.2 (§2.2). La ruta Windows [A VERIFICAR] contra la versión real
+# instalada. Reglas de acceso a SQLite ajeno: solo lectura, busy_timeout,
+# sin checkpoints ni escrituras; immutable=1 PROHIBIDO sobre BD vivas (§3.1).
+harness: opencode
+versions: ["1.2+"]
+paths:
+  linux:   ["~/.local/share/opencode"]        # XDG_DATA_HOME respetado
+  darwin:  ["~/.local/share/opencode"]
+  windows: ["%LOCALAPPDATA%\\opencode"]       # [A VERIFICAR contra la versión instalada]
+strategy: sqlite_table_scan                  # opencode.db; solo lectura (§3.1, reglas e-g)
+params:
+  tables:
+    session: { columns: [id, project_id, created_at, updated_at], orderBy: rowid }
+    message: { columns: [id, session_id, data], jsonColumns: { data: {
+      model: "model", tokensIn: "tokens.in", tokensOut: "tokens.out",
+      costUsd: "cost", role: "role" } }, orderBy: rowid }
+allow: [timestamp, model, usage.input_tokens, usage.output_tokens, type]
+hash: [project_slug]
+capabilities: [observe]
+exec: null
+# fallback pre-1.2: segundo manifiesto hermano con
+#   harness: opencode-legacy · versions: ["<1.2"] · strategy: json_dir_scan · paths: .../storage
+# el extractor prioriza la fuente SQLite si existe (§2.2)

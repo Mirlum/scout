@@ -1,0 +1,706 @@
+# agentwatch — Diseño técnico · Hito 1: "Escala 1, solo local"
+
+- **Estado:** v1.2 — 4 de diciembre de 2026 (v1.1 → v1.2: correcciones de la revisión adversarial del propietario)
+- **Alcance del hito:** daemon + CLI en Go, binario único estático, que descubre y reporta el estado de agentes locales de IA corriendo en **claude-code**, **opencode** y **hermes**. Solo lectura. Sin central. Windows / macOS / Linux.
+- **Fuera de alcance (explícito):** push a central (OTLP/ClickHouse, multi-inquilino), canal de comandos (pausar/cambiar modelo/desplegar), adapters ejecutables (WASM/subproceso) implementados, UI web embebida, ingesta OTLP.
+- **Referencias obligatorias:** `managent/RESEARCH-HARNESSES.md` (landscape de harnesses; rutas de sesiones y formatos), `managent/ARCHITECTURE-FLEET.md` §1.3 (contrato de responsabilidad), §2.3 (mapeo de eventos y telemetría, límites S6a, `disk_scrape`), §3.2 (protocolo register/heartbeat/runs), §9 (riesgos y decisiones S1/S7/S11).
+- **Nota sobre rutas:** todas las rutas y formatos de sesión citados provienen de RESEARCH-HARNESSES.md y de la documentación pública de cada harness. Lo no verificado contra una instalación real está marcado **[A VERIFICAR]**; el mecanismo de verificación es la suite de fixtures (§9).
+
+### Changelog v1.1 → v1.2 (revisión adversarial del propietario)
+| # | Cambio | Sección |
+|---|---|---|
+| C1 | Estado obsoleto: `status` comprueba edad de la última muestra y lock/liveness del daemon → UNKNOWN con motivos nuevos `daemon_not_running` y `stale` | §1.5, §7 |
+| C2 | Lock del daemon a nivel de SO (lockfile con PID, `flock`/`LockFileEx`); PROHIBIDO bloquear el SQLite | §1.4, §5, §7, R4 |
+| C3 | FSEvents eliminado (requiere cgo); kqueue abre descriptor por archivo; hot set + RLIMIT_NOFILE; verificación obligatoria en runner macOS | §1.1, §2.5 (nuevo), §2.4, §9.3, R3/R11 |
+| C4 | `cursors.fuente` y `agent_id` sin rutas en claro (ruta relativa con slug hasheado); canario barre `cursors` y `agent_id` | §5, §6.2, §9.2 |
+| C5 | Tabla `samples_rollup` (agregado horario) antes de podar el crudo a 7 días | §5, §6.1 |
+| A1 | `version_unverified` → decisión por hash de schema observado (motivo `schema_unverified`) | §1.5, §2.3, §3.3, §9.1 |
+| A2 | CRITICAL a dos niveles: por-harness (garantizado) / por-sesión (best-effort, condicionado a `cwd`) | §1.5, §2.0, R12 |
+| A3 | "Agente" en `status` = sesiones activas dentro de ventana configurable; histórico → `export` | §7 |
+| A4 | Criterio de éxito con dos caminos: caliente (<1 s) y frío (objetivo separado) | §13 |
+| D1 | Jamás registrar líneas crudas del transcript en errores del parser; caso canario específico | §6.2, §9.2 |
+| D2 | Lectura WAL de BD ajena requiere `-wal`/`-shm`; `immutable=1` prohibido en BD vivas; fixtures con -wal/-shm reales | §3.1, §9.1 |
+### Changelog v0.1 → v1.1 (ajustes del propietario)
+
+| # | Ajuste aplicado | Sección |
+|---|---|---|
+| 1 | Cuarto estado UNKNOWN; contrato de estados OK / WARNING / CRITICAL / UNKNOWN | §1.5 (nuevo), §5 (`samples.estado`) |
+| 2 | `confidence` (`measured` \| `estimated`) en cada muestra | §5 (`samples`) |
+| 3 | Rutas y slugs de proyecto hasheados con clave local (`hash: [project_slug]`; id de clave en `meta`) | §3.1, §3.3, §5 (`meta`, `agents`), §6.2, R8 |
+| 4 | `sqlite_table_scan` sobre SQLite ajeno: solo lectura, `busy_timeout`, sin checkpoints ni escrituras; WAL = lectura concurrente sin bloquear | §3.1, R10 |
+| 5 | El watcher vigila directorios, no archivos individuales (unidad estable) | §1.2, §2.0, §3.1 |
+| 6 | Daemon por usuario como servicio headless; Linux/macOS objetivos principales; CI SIEMPRE las 3 plataformas | §1.4, §9.3, §10.3 |
+| 7 | Tabla `commands` reservada y vacía (canal de control futuro) | §5 |
+| 8 | `host_id` y `schema_version` en `meta` (sync futuro) | §5 |
+| 9 | Prueba canario de privacidad + `TestResourceBudget` con márgenes relativos contra línea base del mismo runner | §9.2, §9.4, R9 |
+| — | Esquema consolidado, manifiesto consolidado (con ejemplo claude-code literal), diagrama consolidado, Plan de construcción, Criterio de éxito | §5, §3.1/§3.3, §1.2, §12 (nuevo), §13 (nuevo) |
+
+---
+## 1. Visión general
+
+### 1.1 Principios
+
+1. **Observador puro:** agentwatch nunca escribe dentro del árbol de datos de un harness, nunca intercepta tráfico, nunca exige permisos elevados. Toda su escritura ocurre en su propio directorio (`%LOCALAPPDATA%\agentwatch` en Windows, `~/.local/share/agentwatch` en Linux, `~/Library/Application Support/agentwatch` en macOS — **[A VERIFICAR]** rutas de datos por convención de cada OS en la implementación).
+2. **Eventos primero:** el sistema reacciona a eventos del sistema de archivos (ReadDirectoryChangesW / inotify / kqueue) y a un muestreo lento del árbol de procesos local. La reconciliación periódica existe solo como red de seguridad de baja frecuencia, no como mecanismo primario. **Cero escaneo de red** (prohibición S11 de ARCHITECTURE-FLEET: nunca escaneo activo de puertos; agentwatch no abre ni sondea sockets).
+3. **Contenido fuera por defecto:** los extractores solo emiten campos de una allowlist (métricas: modelo, tokens, costo, estado, duración, conteo de tool calls). El contenido de transcripciones (texto de mensajes, argumentos de tools, salidas de comandos) se descarta **en la etapa `redact`** (punto marcado en el diagrama v1.1): nunca entra en memoria más allá de la línea/fila que se está parseando, nunca llega al buffer.
+4. **Cero superficie de red:** ni el daemon ni la CLI escuchan en ningún puerto — **sin red, ni siquiera loopback**. La CLI consume el buffer SQLite directamente (modo WAL). Esto alinea agentwatch con la filosofía S7 de ARCHITECTURE-FLEET (bind localhost, nada expuesto) y hace trivial el modo one-shot.
+5. **Recursos medibles:** presupuesto objetivo: RSS en el orden de decenas de MB (< 50 MB pico) y CPU casi nula en reposo (< 1 % de un núcleo medido en ventana de reposo; < 2 % promedio bajo tormenta de eventos). Convertido en test automático con márgenes relativos contra línea base del mismo runner, por OS en CI (§9.4).
+6. **Degradación elegante ante cambios de formato:** cada harness evoluciona su esquema; un extractor que no entiende un formato **no inventa datos: reporta estado UNKNOWN** (§1.5) y sigue operando con lo que sí entiende (§9.5).
+7. **Camino abierto a la central:** todo lo persistido lleva las claves de sincronización futura (`sync_seq`, outbox, `host_id`, `schema_version` en `meta`), sin implementar el push en este hito.
+
+### 1.2 Diagrama consolidado
+
+```
+   Máquina (host del usuario) · agentwatch: daemon POR USUARIO, binario único
+   ─────────────────────────── sin red, ni siquiera loopback ───────────────────────────
+
+   fuentes locales (solo lectura)                 ┌ el usuario del host ┐
+   ┌──────────────────────────────┐               │                     │
+   │ directorios de sesión de los │               │  daemon por usuario │
+   │ harnesses (JSONL/SQLite/JSON)│──────────────▶│  (binario único,    │
+   │ procesos del usuario         │──┐            │  headless)          │
+   └──────────────────────────────┘  │            │                     │
+                                     │            │  discovery          │
+                                     └───────────▶│  (manifiestos)      │
+                                                  │      │              │
+   gopsutil (muestreo lento) ────────────────────▶│      ▼              │
+                                                  │  watcher            │
+                                                  │  (fsnotify por      │
+                                                  │   DIRECTORIO)       │
+                                                  │      │              │
+                                                  │      ▼              │
+                                                  │  harness/parse      │
+                                                  │  (3 estrategias     │
+                                                  │   declarativas)     │
+                                                  │      │              │
+                                                  │      ▼              │
+                                                  │  redact             │
+                                                  │  (allowlist + hash  │
+                                                  │   local: descarta   │
+                                                  │   contenido AQUÍ)   │
+                                                  │      │              │
+                                                  │      ▼              │
+                                                  │  aggregate          │
+                                                  │  (samples con       │
+                                                  │   estado+confidence)│
+                                                  │      │              │
+                                                  │      ▼              │
+                                                  │  store              │
+                                                  │  buffer SQLite WAL  │
+                                                  │  (ÚNICO escritor)   │
+                                                  │      ▲              │
+                                                  │──────┼──────────────┘
+                                                  │  lectura directa readonly
+                                                  │  CLI: status · doctor · export
+                                                  └─────────────────────
+```
+
+Flujo de datos alto nivel:
+
+1. `watcher` vigila **directorios** (nunca archivos individuales: los transcripts rotan y cambian de nombre; el directorio es la unidad estable). Un archivo nuevo/modificado dentro del directorio vigilado dispara el pipeline.
+2. `discovery` resuelve: qué harness, qué agente/sesión nativa, qué fuente (JSONL / SQLite / JSON dir), y compara contra `cursors` (cursor por fuente).
+3. `harness/parse` parsea **solo el delta** (offset nuevo del archivo, filas nuevas de la tabla) y emite el modelo común tipado en Go.
+4. `redact` aplica la allowlist y el hash local: todo campo no declarado se descarta; las rutas y slugs de proyecto se convierten a `project_hash`; el contenido se descarta **aquí** y nunca avanza.
+5. `aggregate` produce **muestras** (`samples`) con estado (OK/WARNING/CRITICAL/UNKNOWN, §1.5) y `confidence`; `store` las persiste junto a `agents`, `cursors`, `commands` (reservada) y `sync_outbox`.
+6. La CLI lee el buffer (readonly) para `status`/`doctor`/`export`; `doctor` además ejecuta chequeos activos de entorno.
+### 1.3 Decisiones clave (resumen; ADRs completos en §10)
+
+| # | Decisión | Alternativa descartada | Por qué |
+|---|---|---|---|
+| D1 | Binario único estático, `CGO_ENABLED=0`, SQLite con **`modernc.org/sqlite`** (driver puro-Go, traducción de sqlite3 amalgamation a Go) | `mattn/go-sqlite3` (cgo); `bbolt` (KV puro-Go) | cgo rompe el cross-compile trivial de la matriz de 5+ targets y complica el binario estático por OS; bbolt no da SQL/agregaciones ni WAL concurrente lector-escritor que el contrato CLI-buffer exige. El driver puro-Go es más lento (~2x en writes) pero la carga es de decenas de writes/min, irrelevante. Dependencia grande (compila lento) mitigada con cache de build. |
+| D2 | Eventos FS con **`fsnotify`** + reconciliación lenta configurable (default 60 s, puede desactivarse) | (a) watchers nativos a mano (RDCW/inotify/kqueue), (b) polling puro | (a) triplica el mantenimiento por OS y reintroduce riesgo de errores de handle en Windows; (b) viola el principio orientado a eventos y encarece CPU/batería. fsnotify cubre los 3 OS con una sola API; en macOS usa kqueue por-directorio (ver §2.5 y riesgo R3: hot set + límites de descriptores) y la reconciliación lenta compensa huecos. La reconciliación no es "sondeo": es barrido de verificación de cursor, barato y desactivable. |
+| D3 | Muestreo de procesos con **`gopsutil/v4`** (puro-Go) a intervalo lento (default 15 s) | netlink proc-connector (solo Linux), ETW/WTSS en Windows, enumeración a mano | gopsutil abstrae /proc, sysctl (macOS) y Toolhelp32 (Windows) con licencia MIT y sin cgo. Los conectores de eventos de proceso no existen de forma uniforme en los 3 OS; un sampler a 15 s es costo de CPU despreciable y suficiente para corroborar liveness. |
+| D4 | **Liveness primaria por actividad de sesión en disco** (mtime + delta de cursor del transcript), procesos como corroboración | solo procesos; solo lockfiles | los binarios de harness son procesos genéricos `node`/`python`/`opencode` cuyo nombre y firma cambian entre versiones y OS; el transcript que crece es la señal más fiable y version-independiente. Un lockfile es writing-into-third-party-expectations frágil y no está documentado en ningún harness. |
+| D5 | La CLI **lee el buffer SQLite directamente** (modo WAL, conexión readonly) | localhost TCP/gRPC; named pipe; API REST local | superficie de red cero — sin red ni siquiera loopback (principio 4) —, sin ciclo de vida de socket ni seguridad de IPC que diseñar; WAL permite un escritor (daemon) + lectores (CLI) concurrentes sin bloqueo perceptible. Si en el futuro la UI web embebida o la central exigen un servidor local, se añade **encima** del mismo buffer sin cambiar el contrato. |
+| D6 | Adaptadores **declarativos**: manifiestos YAML embebidos (`go:embed`) con estrategias de parser builtin parametrizables + overrides en disco | (a) todo hardcodeado por harness; (b) scripting embebido (Lua/JS) en adapters | (a) hace el cambio de formato de un harness un cambio de código; (b) rompe el binario estático puro-Go o introduce un runtime interpretado (superficie de riesgo). El 80 % de la variabilidad entre harness/OS/versión es *datos* (rutas, globs, mapeos de campos), no lógica. |
+| D7 | CLI con **`cobra`** | stdlib `flag` | subcomandos, help generado, flags persistentes y `--json` transversal salen gratis; dependencia madura y ubicua. |
+| D8 | Configuración en **TOML** (`BurntSushi/toml`) en `~/.config/agentwatch/config.toml` (+ overrides por flags) | YAML de usuario | el usuario edita config a mano; TOML es menos propenso a errores de indentación. Los manifiestos (que sí son YAML, embebidos) son artefactos de ingeniería, no de usuario. |
+| D9 | El watcher vigila **directorios**, no archivos individuales | vigilar archivos por nombre | los transcripts rotan y cambian de nombre (nuevo uuid por sesión, truncados, renames al finalizar); el directorio es la unidad estable que sobrevive a las rotaciones. El cursor de extracción sigue siendo por fuente (offset/rowid), pero la vigilancia es por directorio (§2.0). |
+| D10 | Rutas y slugs de proyecto se **hashean con clave local** antes de persistir (`hash: [project_slug]` en manifiesto) | guardar la ruta en claro | la ruta del proyecto puede filtrar nombres de usuario, clientes o repos privados; el hash con clave local (§6.2) mantiene la correlabilidad local (mismo proyecto → mismo hash) sin exponerla. |
+
+### 1.4 Modos de operación
+
+- **Residente (`agentwatch watch`):** daemon **por usuario**, sin interfaz gráfica (headless), pensado para correr **como servicio del usuario, no del sistema**: unidad `systemd --user` en Linux y **LaunchAgent** en macOS son los objetivos principales de integración; en Windows, **tarea programada por usuario** o ejecución manual — nunca un servicio del sistema que pida elevación. Posee un **lock a nivel de SO** sobre el archivo `<datadir>/daemon.lock` con PID y fecha dentro (`flock` en POSIX, `LockFileEx` en Windows); **jamás bloquea el SQLite** (C2). Detecta harnesses, sigue agentes, agrega, compacta.
+- **Objetivos principales: Linux y macOS** para el daemon y la CI: ahí se prioriza la optimización de las rutas del FS (inotify/kqueue) y la integración de servicio (`systemd --user` / LaunchAgent). **Windows queda como entorno de desarrollo interactivo verificado.** La matriz de CI testea SIEMPRE las tres plataformas (§9.3): "objetivos principales" define dónde va el esfuerzo de optimización e integración, no qué plataformas se prueban.
+- **One-shot:** (a) `status`/`doctor`/`export` leen el buffer existente sin daemon; si nunca hubo daemon, `status` ejecuta un barrido único en-proceso (mismo pipeline, `--once`) para no devolver vacío engañoso. (b) `watch --once` ejecuta exactamente un ciclo de descubrimiento+extracción y sale (útil para CI y para el test de presupuesto).
+- **Coexistencia:** un solo daemon **por usuario**. Un segundo `watch` del mismo usuario falla con mensaje claro y sugiere `status`.
+- **Lock del daemon (v1.2, C2):** lock a nivel de SO (`flock` POSIX / `LockFileEx` Windows) sobre `<datadir>/daemon.lock` con PID + fecha dentro; **PROHIBIDO bloquear el SQLite**: en WAL un lock exclusivo impediría las lecturas concurrentes de la CLI (viola D5), y el kernel libera el lock al morir el proceso (crash-safe, sin huérfanos). El PID dentro del archivo permite a `status` distinguir `daemon_not_running` (PID muerto o lock huérfano) de `stale` (lock vivo pero muestra vieja); una fila de respaldo en `meta` (`daemon_pid` + latido) es consultable sin lock.
+
+### 1.5 Contrato de estados del agente (v1.2)
+
+Cada muestra (`samples.estado`) lleva uno de cuatro estados. Es el contrato visible en `status` y `doctor`:
+
+| Estado | Cuándo aplica |
+|---|---|
+| **OK** | El transcript/fuente crece (actividad reciente), **o** hay procesos vivos del harness en reposo legítimo (corroboración por harness, A2) (sin actividad esperada: el agente terminó su turno y el harness sigue abierto, o es un residente idle). |
+| **WARNING** | Sin crecimiento de la fuente de forma prolongada (umbral configurable) **con** procesos vivos del harness (corroboración por harness; posible turno atascado/bloqueo), **o** consumo sobre umbral (tokens/costo por ventana por encima del tope configurado). |
+| **CRITICAL** | Dos niveles (v1.2, A2). *Por-harness (garantizado):* ningún proceso vivo del harness y alguna fuente con actividad reciente de turno (el harness murió con trabajo en curso). *Por-sesión (best-effort):* el proceso enlazado a ESA sesión (vía `cwd`, cuando está disponible) murió con turno en curso. *O* presupuesto agotado (tope de tokens/costo del periodo consumido). |
+| **UNKNOWN** | El shape observado no matchea ningún fixture validado (`schema_unverified`, decisión por hash — A1), rotura de formato conocida (`schema_drift`), la fuente es ilegible (permisos, BD corrupta/lock permanente, archivo truncado) (`source_unreadable`), el daemon está caído (`daemon_not_running`) o la última muestra es vieja (`stale`) — los dos últimos se evalúan EN LECTURA (C1). |
+
+Reglas del contrato:
+- **UNKNOWN es honestidad, no error:** un estado UNKNOWN nunca se degrada a OK por silencio; `status`/`doctor` lo muestran con su motivo (`status_reason`: `schema_unverified` | `schema_drift` | `source_unreadable` | `daemon_not_running` | `stale`).
+- **El estado no quedó congelado con la muestra (v1.2, C1):** el estado se calcula al escribir la muestra, pero `status`/`doctor` lo re-evalúan en LECTURA: (a) edad de la última muestra vs `stale_after` (config) → UNKNOWN con motivo `stale`; (b) lock/liveness del daemon (archivo de lock con PID, C2) → UNKNOWN con motivo `daemon_not_running`. Sin daemon vivo NINGUNA lectura muestra OK eterno. Las filas de `samples` conservan el estado original (la historia no se reescribe); la re-evaluación es de presentación.
+- La razón (por qué ese estado) viaja siempre junto al estado; el estado sin motivo no es una muestra válida.
+- `confidence` acompaña a cada muestra (§5): `measured` (valores leídos directamente de la fuente) o `estimated` (derivados: p. ej. tokens reconstruidos por diferencia de acumulados, costo estimado por pricing, liveness inferida por reconciliación en lugar de evento observado).
+- **Asociación proceso↔sesión (v1.2, A2):** los procesos de los harnesses son `node`/`python` genéricos: (a) la corroboración a nivel de HARNESS ("¿hay algún proceso vivo de este harness?") está garantizada; (b) la asociación por SESIÓN es best-effort y SOLO cuando el `cwd` del proceso permite enlazarla — el `cwd` puede no estar disponible (permisos/OS); (c) `doctor` reporta explícitamente cuándo la asociación por sesión no está disponible y qué se pierde: el CRITICAL por sesión degrada a corroboración por harness (nunca se emite un CRITICAL por sesión sin enlace verificado; si se emite, es `confidence: measured`).
+- Un WARNING/CRITICAL persistente queda reflejado en `sync_outbox` (para que la central futura lo vea como `fleet_events`).
+---
+
+## 2. Matriz de descubrimiento: harness × OS
+
+> Prioridad de implementación (Plan de construcción, §12): **claude-code → opencode → hermes**. Hermes queda especificado aquí desde ya, pero entra después de que los dos primeros estén validados (decisión del propietario: MVP de 3 harnesses, construcción escalonada).
+
+### 2.0 Reglas transversales de resolución de rutas
+
+- Expansión: `%USERPROFILE%` / `~` / `$HOME` / `%LOCALAPPDATA%` / `$XDG_DATA_HOME` se resuelven con las reglas del OS; `XDG_DATA_HOME` respetado en Linux/macOS cuando esté definido.
+- Cada ruta del manifiesto declara `os: windows|darwin|linux` con fallback explícito; una ruta no resoluble **no es error**: genera `harness.not_installed` para ese OS y desaparece de `status` (visible en `doctor`).
+- **El watcher vigila directorios, nunca archivos individuales** (D9): los transcripts rotan y cambian de nombre; el directorio es la unidad estable. Windows: RDCW es recursivo nativo por directorio; Linux/macOS: registro de cada subdirectorio con límite de profundidad y de watchers, con reconciliación de seguridad. El cursor de extracción (`cursors`) sigue siendo por fuente (archivo/offset o tabla/rowid), con inodo/file-id para sobrevivir a renombres.
+- **Asociación proceso↔sesión (v1.2, A2):** corroboración a nivel de HARNESS garantizada ("¿hay algún proceso vivo de este harness?"); asociación por SESIÓN solo best-effort, cuando el `cwd` del proceso permite enlazarla (no disponible en todos los sistemas/permisos); `doctor` reporta cuándo la asociación por sesión no está disponible y qué se pierde (CRITICAL por sesión degrada a corroboración por harness).
+
+### 2.1 claude-code (Anthropic)
+
+| Aspecto | Detalle |
+|---|---|
+| **Detectar que corre** | (1) *Señal primaria:* actividad FS en `~/.claude/projects/<proyecto>/*.jsonl` con mtime < umbral `active_threshold` (default 90 s, configurable). (2) *Corroboración:* proceso cuyo nombre de ejecutable o línea de comando matchea `claude` (node wrapper; patrones **[A VERIFICAR]** contra instalación real: `claude`, `claude.exe`, `node .../claude`). Ambas señales se registran; `status` usa la FS como verdad. |
+| **Rutas Windows** | Transcripts: `%USERPROFILE%\.claude\projects\<proyecto>\<session-uuid>.jsonl`. Config: `%USERPROFILE%\.claude\settings.json`. **[A VERIFICAR]** que no exista variante bajo `%LOCALAPPDATA%` según instalador/npm. |
+| **Rutas macOS/Linux** | `~/.claude/projects/<proyecto>/*.jsonl` (idéntico). **[A VERIFICAR]** en macOS permisos TCC si el directorio del usuario está protegido (no debería para `~/.claude`, pero se verifica en CI mac). |
+| **`<proyecto>` (slug)** | Codificación de la ruta del proyecto (separadores sustituidos). La regla exacta **[A VERIFICAR]**: el extractor NUNCA persiste el slug en claro — lo convierte a `project_hash` con la clave local (§6.2); si el JSONL expone `cwd` en sus entradas, se usa como insumo del hash, no como texto persistido. |
+| **Fuente** | JSONL: un archivo por sesión; append-only. Cursor = offset por archivo (resume sin reparse); el watcher vigila el directorio contenedor. |
+| **Campos extraídos (allowlist)** | session_id (nombre de archivo), modelo (campo `model` de las entradas con usage), tokens in/out por entrada de uso y acumulados, costo USD si el transcript lo expone (si no: 0 + `cost_source: none`), timestamps de inicio/última actividad, conteo de tool calls por tipo de entry, estado del contrato §1.5, `project_hash` (nunca la ruta en claro). `source: disk_scrape` (denominación de ARCHITECTURE-FLEET §2.3). |
+| **OTel** | Claude Code exporta `claude_code.token.usage` y `claude_code.cost.usage` vía OpenTelemetry. En hito 1 NO se consume (implica receptor de red). Queda registrado como fuente futura para la central. |
+| **Riesgo de versión** | El schema por línea del JSONL cambia entre versiones (campos de usage, tipos de entry). Mitigación: parser `jsonl_line_schema` tolerante (§3.1), fixtures por versión (§9.1), estado UNKNOWN con motivo `schema_drift` (§1.5, §9.5). |
+
+### 2.2 opencode (Anomaly)
+
+| Aspecto | Detalle |
+|---|---|
+| **Detectar que corre** | (1) *Señal primaria:* actividad FS en el data dir (`opencode.db` WAL / `storage/*.json`). (2) *Corroboración:* proceso `opencode` (incluye modo `opencode serve`). No se sondea el puerto HTTP local: prohibición de red; el modo serve se infiere de la línea de comando del proceso si coincide. |
+| **Rutas Windows** | Data dir: `%LOCALAPPDATA%\opencode\` **[A VERIFICAR contra la versión real instalada]** — la investigación documenta `~/.local/share/opencode` (Linux/macOS); en Windows la resolución del data dir por el binario npm no está verificada. |
+| **Rutas macOS/Linux** | `~/.local/share/opencode/` (respeta `XDG_DATA_HOME`). Dos generaciones de persistencia: legacy `storage/` (un JSON por session/message/part) y, **desde v1.2**, SQLite `opencode.db` con tablas `session`, `message` (columna `data` JSON), `part` (data JSON), `todo`, `permissions`, `projects`, `events`. |
+| **Estrategia dual JSON/SQLite** | El manifiesto declara **ambas** fuentes con `if_exists: skip`; el extractor prioriza `opencode.db` si existe y usa `storage/` como fallback (instalaciones pre-1.2). La selección se reevalúa en cada reconciliación (migración in-place de un harness actualizándose). |
+| **Campos extraídos (allowlist)** | session_id, `project_hash` (del project_id/ruta — nunca en claro), modelo (del `data` JSON del message), tokens in/out, costo si disponible, timestamps, conteo de parts por tipo (proxy de tool calls), estado del contrato §1.5. |
+| **Riesgo de versión** | El punto de mayor riesgo del hito: transición JSON→SQLite (v1.2) y schema interno de tablas no cubierto por contrato público. Mitigación: fixtures de ambas generaciones, UNKNOWN por drift, manifiestos versionados (`versions: ["1.2+"]` y fallback pre-1.2). |
+
+### 2.3 hermes (Nous Research)
+
+| Aspecto | Detalle |
+|---|---|
+| **Nota de prioridad** | Especificado completo aquí; la **construcción entra después de claude-code y opencode** (§12). |
+| **Detectar que corre** | (1) *Señal primaria:* actividad FS en `~/.hermes` (state.db / WAL). (2) *Corroboración:* proceso `hermes` (python; incluye `hermes acp`). |
+| **Rutas Windows** | `%USERPROFILE%\.hermes\state.db` **[A VERIFICAR]** — hermes es Python; asume convención `~/.hermes`, no confirmado en Windows. |
+| **Rutas macOS/Linux** | `~/.hermes/state.db` (SQLite; sesiones listables/reanudables — RESEARCH §2.6), `~/.hermes/config.yaml`, `~/.hermes/.env`. |
+| **Activity log** | El activity log vivo de ACP son frames efímeros (no persistentes) → en hito 1 la única fuente es `state.db` (`disk_scrape`). |
+| **Campos extraídos (allowlist)** | session_id, timestamps, modelo/proveedor si state.db los persiste, tokens/costo si están en la DB, `project_hash`, estado del contrato §1.5. El schema de tablas de state.db **[A VERIFICAR]** contra instalación real: el manifiesto inicial lleva los mapeos marcados `verify: pending` y `doctor` los reporta como no confirmados (estado UNKNOWN con motivo `schema_unverified`) hasta que un fixture real los valide. |
+| **Riesgo de versión** | Hermes está en evolución activa (RESEARCH §3 lo posiciona 5.º); su DB puede cambiar. Mismo tratamiento que opencode. |
+
+### 2.4 Resumen matriz
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| **claude-code** | `%USERPROFILE%\.claude\projects\...` JSONL; proceso `claude` [A VERIFICAR] | `~/.claude/projects/...` JSONL (TCC a verificar en CI) | `~/.claude/projects/...` JSONL |
+| **opencode** | `%LOCALAPPDATA%\opencode\` [A VERIFICAR]; dual JSON/SQLite | `~/.local/share/opencode/` dual JSON/SQLite | `~/.local/share/opencode/` dual JSON/SQLite |
+| **hermes** | `%USERPROFILE%\.hermes\state.db` [A VERIFICAR] | `~/.hermes/state.db` SQLite | `~/.hermes/state.db` SQLite |
+| **Eventos FS** | ReadDirectoryChangesW (recursivo nativo, por directorio) | kqueue vía fsnotify (SIN FSEvents: requiere cgo); hot set + reconciliación (§2.5) | inotify vía fsnotify (por directorio + hot set) |
+| **Procesos** | Toolhelp32 vía gopsutil | sysctl/KINFO vía gopsutil | /proc vía gopsutil |
+
+Estado de verificación por OS (obligación de CI, §9.3): la matriz de CI testea SIEMPRE las tres plataformas. **Linux y macOS son los objetivos principales** del daemon (optimización de rutas del FS e integración de servicio: `systemd --user` / LaunchAgent); **Windows es el entorno de desarrollo interactivo verificado** (go test local + CI windows). La suite de tests de contrato por OS se escribe desde el día 1 para las tres plataformas.
+### 2.5 Vigilancia del FS: hot set y límites de descriptores (v1.2)
+- **Sin FSEvents:** los bindings de FSEvents requieren cgo y el binario es `CGO_ENABLED=0` (D1); el backend de fsnotify en macOS es **kqueue**. Kqueue abre un descriptor **por archivo** dentro de cada directorio vigilado: vigilar directorios NO evita ese costo (descubrimiento adversarial del propietario: con ~1000 sesiones y el `RLIMIT_NOFILE` por defecto de macOS, soft 256, el watcher falla por EMFILE).
+- **RLIMIT_NOFILE:** en POSIX el daemon intenta subir el soft limit hasta el hard limit al arrancar (`getrlimit`/`setrlimit`). En macOS: soft 256, hard típicamente alto **[A VERIFICAR por runner]** — el valor real se registra en `doctor`. Si no puede subirse (o el hard limit no alcanza): hot set más agresivo + warning permanente en `doctor`; nunca un fallo silencioso por EMFILE.
+- **Hot set:** solo se vigilan los directorios de proyecto con **actividad reciente**: un directorio está en el hot set si su fuente más reciente tiene actividad dentro de `watcher.hot_window` (default 15 min, configurable). La reconciliación lenta (default 60 s) promueve/demueve directorios del hot set; un directorio frío con actividad nueva se descubre en la reconciliación (latencia ≤ intervalo de reconciliación — riesgo R11) y se promueve de inmediato.
+- **Verificación obligatoria en CI (§9.3):** el runner de macOS debe pasar el test de 1000 sesiones (fixture) con aserciones de RLIMIT/EMFILE/hot set. Punto de inseguridad marcado explícitamente por el propietario.
+---
+
+## 3. Arquitectura de adaptadores
+
+### 3.1 Capa declarativa (implementada en hito 1)
+
+Un **manifiesto** por harness declara: dónde viven sus fuentes por OS (directorios: la unidad de vigilancia, D9), qué estrategia de parser usar, qué campos se permiten (`allow`), qué campos se hashean con la clave local (`hash`) y qué capacidades expone. Los manifiestos van embebidos en el binario (`internal/harness/manifests/*.yaml` vía `go:embed`) y se pueden **overridear** desde `~/.config/agentwatch/manifests.d/*.yaml` (para adaptarse a una versión local sin recompilar). Validación estricta al cargar; un manifiesto inválido deshabilita solo ese harness.
+
+Estructura consolidada del manifiesto (v1.1):
+
+```yaml
+harness: <id>                       # claude-code | opencode | hermes
+versions: ["*"]                     # rangos de versión del harness; CADA versión se valida por fixtures (§9.1)
+paths:                              # directorios raíz por OS — el watcher vigila DIRECTORIOS, no archivos
+  linux:   [...]
+  darwin:  [...]
+  windows: [...]
+strategy: jsonl_line_schema | sqlite_table_scan | json_dir_scan   # ver estrategias abajo
+params: {...}                       # parámetros de la estrategia (por harness)
+allow: [<campos permitidos>]        # allowlist: todo lo demás se descarta en redact (§6.2)
+hash: [project_slug]                # campos que redact convierte a hash con la clave local (§6.2)
+capabilities: [observe]             # luego: pause, switch_model (§4)
+exec: null                          # reservado para WASM o subproceso (§3.2); != null → rechazado en hito 1
+```
+
+**Estrategias de parser builtin** (lo declarativo NO es un lenguaje de scripting; son 3 estrategias Go parametrizables que cubren el 80 %):
+
+1. `jsonl_line_schema` — JSONL de transcript (claude-code). Parámetros: `entries` (map `entry.type → fieldmap`), `usageEntry` (qué tipo de entrada contiene usage/costo), `tolerant: true` (líneas no reconocidas → contador `unknown_lines`, nunca error fatal; alimenta estado UNKNOWN).
+2. `sqlite_table_scan` — SQLite de sesión (opencode.db, state.db). Parámetros: `tables` (nombre + columnas), `jsonColumns` (columnas JSON con fieldmap interno), `orderBy` (columna incremental para cursor: rowid/timestamp). **Reglas de acceso a SQLite ajeno (v1.1):** (a) apertura **solo lectura** con URI `file:...?mode=ro`; (b) `busy_timeout` (default 2000 ms, configurable); (c) **nunca** se ejecutan pragmas que escriben ni checkpoints forzados (`wal_checkpoint`, `journal_mode`, `VACUUM` prohibidos); (d) **nunca** se escribe en la BD del harness (ni siquiera tablas temporales en ella); (e) como las BD de los harnesses están en modo **WAL**, la lectura concurrente **no bloquea** al proceso del harness ni es bloqueada por él: agentwatch lee una snapshot consistente sin pedir lock exclusivo; (f) si la BD no está en WAL (journal rollback) y está bloqueada por el harness → error capturado → muestra UNKNOWN con motivo `source_unreadable` + reintento diferido por la reconciliación (sin retry agresivo); (g) leer una BD VIVA en WAL exige acceso de lectura también a `-wal` y `-shm`: agentwatch requiere permisos de lectura sobre los TRES archivos (`.db`, `-wal`, `-shm`) — POSIX (chmod/grupo/directorio), Windows (FILE_SHARE_READ), macOS (TCC si aplica); **`immutable=1` está PROHIBIDO sobre BD vivas** (solo válido para snapshots congeladas, p. ej. fixtures); si faltan `-wal`/`-shm` o el permiso → UNKNOWN `source_unreadable` (D2).
+3. `json_dir_scan` — legacy opencode `storage/` (un JSON por session/message/part). Parámetros: `layout` (session/message/part), `fieldmaps` por tipo.
+
+Todo lo que no quepa en estas 3 estrategias queda para la **capa ejecutable** (3.2), no se fuerza.
+
+### 3.2 Capa ejecutable (DISEÑADA, FUERA DEL HITO)
+
+Para el 20 % que necesita lógica real (transcodificar formatos raros, correr un binario del vendor en modo observación, etc.). El manifiesto reserva el campo (`exec: null` hoy). Interface definida, sin implementaciones:
+
+```go
+// internal/harness/exec/exec.go — SIN IMPLEMENTACIÓN en hito 1
+type ExecutableAdapter interface {
+    // Open arranca la fuente y devuelve un stream de eventos ya en el modelo común.
+    // El manifiesto declara el habitat: wasm | subprocess.
+    Open(ctx context.Context, cfg SourceConfig) (EventStream, error)
+}
+
+type EventStream interface {
+    Events() <-chan MetricEvent   // solo métricas redactadas; contratos de §6
+    Err() <-chan error
+    Close() error
+}
+```
+
+Habitat previsto (decisión futura, ambos compatibles con binario estático):
+- **WASM** con `wazero` (runtime puro-Go, mantiene `CGO_ENABLED=0`): el adapter es un módulo `.wasm` embebido o cargado de disco; sandbox de capacidad: sin FS ni red salvo los archivos fuente declarados.
+- **Subproceso**: binario del adapter con contrato JSONL por stdio, timeout, kill al cerrar, sin herencia de env, y **prohibida la red**. Requiere verificación de firma del binario del adapter (post-hito; ver §10.3).
+
+**Regla de hito:** un manifiesto con `exec:` distinto de `null` se rechaza al cargar (feature-flag ausente); el campo ya está reservado para no migrar formatos después.
+
+### 3.3 Manifiestos de ejemplo (uno por harness)
+
+**claude-code** (formato consolidado v1.1; los campos exactos de `allow` siguen marcados como incertidumbre a cerrar con fixtures):
+
+```yaml
+harness: claude-code
+versions: ["*"]            # cada versión validada por fixtures
+paths:
+  linux:   ["~/.claude/projects"]
+  darwin:  ["~/.claude/projects"]
+  windows: ["%USERPROFILE%\\.claude\\projects"]
+strategy: jsonl_line_schema
+allow: [timestamp, model, usage.input_tokens, usage.output_tokens, type]
+hash: [project_slug]
+capabilities: [observe]    # luego: pause, switch_model
+exec: null                 # reservado para WASM o subproceso
+```
+
+**opencode** (SQLite v≥1.2 como fuente primaria; legacy `storage/` como fallback pre-1.2):
+
+```yaml
+harness: opencode
+versions: ["1.2+"]
+paths:
+  linux:   ["~/.local/share/opencode"]        # XDG_DATA_HOME respetado
+  darwin:  ["~/.local/share/opencode"]
+  windows: ["%LOCALAPPDATA%\\opencode"]       # [A VERIFICAR contra la versión instalada]
+strategy: sqlite_table_scan                  # opencode.db; solo lectura (§3.1, reglas e-g)
+params:
+  tables:
+    session: { columns: [id, project_id, created_at, updated_at], orderBy: rowid }
+    message: { columns: [id, session_id, data], jsonColumns: { data: {
+      model: "model", tokensIn: "tokens.in", tokensOut: "tokens.out",
+      costUsd: "cost", role: "role" } }, orderBy: rowid }
+allow: [timestamp, model, usage.input_tokens, usage.output_tokens, type]
+hash: [project_slug]
+capabilities: [observe]
+exec: null
+# fallback pre-1.2: segundo manifiesto hermano con
+#   harness: opencode-legacy · versions: ["<1.2"] · strategy: json_dir_scan · paths: .../storage
+# el extractor prioriza la fuente SQLite si existe (§2.2)
+```
+
+**hermes** (SQLite `state.db` — schema **[A VERIFICAR]** con fixtures; construcción diferida, §12):
+
+```yaml
+harness: hermes
+versions: ["*"]
+paths:
+  linux:   ["~/.hermes"]
+  darwin:  ["~/.hermes"]
+  windows: ["%USERPROFILE%\\.hermes"]         # [A VERIFICAR]
+strategy: sqlite_table_scan                  # state.db; solo lectura (§3.1)
+params:
+  tables:
+    session: { columns: [id, created_at, updated_at, model, provider], orderBy: rowid, verify: pending }
+allow: [timestamp, model, usage.input_tokens, usage.output_tokens, type]
+hash: [project_slug]
+capabilities: [observe]
+exec: null
+```
+
+Nota: los `params` de hermes y las rutas Windows de opencode/hermes son las incertidumbres declaradas; `doctor` las lista como `verify: pending` (estado UNKNOWN con motivo `schema_unverified`) hasta que fixtures reales (§9.1) las validen.
+---
+
+## 4. Manifiesto de capacidades
+
+Cada manifiesto declara capacidades (`capabilities: [observe]` en el formato consolidado §3.1); el runtime las usa para (a) decidir qué acciones existen hoy (hito 1: ninguna además de observar) y (b) en el futuro, habilitar/deshabilitar comandos. El manifiesto de capacidades es el contrato que después usa la central/CLI para no ofrecer acciones que el harness no soporta (misma filosofía que `capabilities()` de ARCHITECTURE-FLEET §2.1).
+
+| Acción | claude-code | opencode | hermes | Hito 1 |
+|---|---|---|---|---|
+| `observe.sessions` | disk_scrape JSONL | disk_scrape SQLite/JSON | disk_scrape state.db | `enabled` |
+| `observe.usage` | tokens+costo (transcript) | tokens (+costo si DB lo expone) | tokens/costo según DB | `enabled` (mejor esfuerzo) |
+| `observe.model` | sí (campo transcript) | sí (message data) | sí (según DB) | `enabled` |
+| `observe.otlp` | posible (OTel nativo) | no documentado | frames ACP efímeros | **futuro** (fuente central) |
+| `pause` / `resume` | no implementado | no implementado | no implementado | `disabled` (reservado) |
+| `set_model` | no implementado | no implementado | no implementado | `disabled` (reservado) |
+| `deploy` / `spawn` | no | no | no | `disabled` (reservado) |
+
+Reglas:
+- Una acción `disabled` no aparece en la CLI ni en `status --json` como disponible; solo como `capability: disabled` para introspección.
+- En hito 1 el daemon escribe capacidades en `meta`/`agents` (JSON) — el campo que la central esperará en `/fleet/register` (§11). Las acciones reservadas corresponden a la tabla `commands` (§5), creada vacía y sin uso en este hito.
+
+---
+
+## 5. Esquema consolidado del buffer SQLite (v1.2)
+
+Archivo: `<datadir>/buffer.db` (WAL). Un solo escritor (daemon o CLI one-shot con lock). La CLI abre `mode=ro`; `busy_timeout: 2000 ms`. El esquema queda consolidado en **6 tablas de contrato + 1 auxiliar interna**:
+
+```sql
+-- meta: estado del sistema (v1.1: añade host_id y hash_key_id para el sync futuro)
+CREATE TABLE meta (
+  key   TEXT PRIMARY KEY,          -- 'schema_version', 'host_id', 'hash_key_id', 'daemon_lock_file', 'daemon_pid',
+                                   -- 'install_uid' (uuid estable p/ §11), 'last_reconcile'
+  value TEXT NOT NULL
+);
+
+-- agentes descubiertos (una fila por agente/sesión nativa de un harness)
+CREATE TABLE agents (
+  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (estable p/ §11; fuente-segura = ruta relativa con slug hasheado, C4)
+  harness       TEXT NOT NULL,
+  version       TEXT,              -- versión del harness inferida (si se pudo determinar)
+  project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro)
+  first_seen    INTEGER NOT NULL,  -- epoch ms
+  last_seen     INTEGER NOT NULL   -- epoch ms
+);
+CREATE INDEX idx_agents_harness ON agents(harness, last_seen DESC);
+
+-- muestras: cada medición de estado de un agente (el corazón del hito 1)
+CREATE TABLE samples (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- = sync_seq (monótono local, patrón fleet_events.seq)
+  agent_id    TEXT NOT NULL REFERENCES agents(agent_id),
+  ts          INTEGER NOT NULL,    -- epoch ms
+  model       TEXT,                -- nombre del modelo (allowlist)
+  tokens      INTEGER,             -- tokens del periodo de la muestra (in+out; desglose en attrs si existe)
+  estado      TEXT NOT NULL,       -- 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN'  (§1.5)
+  confidence  TEXT NOT NULL,       -- 'measured' | 'estimated'                    (§1.5)
+  attrs       TEXT                 -- JSON SOLO-MÉTRICAS (allowlist; ≤ 8 KB; incluye status_reason, cost_usd si la fuente lo da, conteo de tool calls). Nada de contenido.
+);
+CREATE INDEX idx_samples_agent_ts ON samples(agent_id, ts DESC);
+CREATE INDEX idx_samples_estado ON samples(estado, ts DESC);
+-- rollup horario (v1.2, C5): agregados derivados de samples ANTES de podar el crudo;
+-- el borrado del crudo a 7 días no pierde las series largas
+CREATE TABLE samples_rollup (
+  bucket_start INTEGER NOT NULL,      -- epoch ms alineado a 1 hora
+  agent_id     TEXT NOT NULL REFERENCES agents(agent_id),
+  tokens_in    INTEGER NOT NULL DEFAULT 0,   -- desglose si la fuente lo provee (attrs); si no, total en tokens_in
+  tokens_out   INTEGER NOT NULL DEFAULT 0,
+  cost_usd     REAL,                         -- si disponible en la fuente
+  max_estado   TEXT NOT NULL,                -- máxima severidad del bucket (OK < WARNING < CRITICAL; UNKNOWN se cuenta aparte)
+  samples      INTEGER NOT NULL,             -- nº de muestras del bucket
+  PRIMARY KEY (bucket_start, agent_id)
+);
+
+-- cursores del watcher/extractor (por fuente; el watch es por DIRECTORIO, el cursor por fuente)
+CREATE TABLE cursors (
+  fuente      TEXT PRIMARY KEY,    -- ruta RELATIVA al root vigilado con slug hasheado (p. ej. `<H1>/<uuid>.jsonl`) o identificador de tabla: NUNCA ruta absoluta en claro (C4)
+  cursor      TEXT NOT NULL,       -- offset de archivo | rowid/orderBy
+  inode       TEXT,                -- inodo/file-id del OS (sobrevive a renombres de transcript)
+  updated_at  INTEGER NOT NULL
+);
+
+-- RESERVADA Y VACÍA en hito 1: canal de control futuro (§4)
+-- (id, agente, acción, estado, ts). El daemon solo la crea; ningún comando la llena.
+CREATE TABLE commands (
+  id       TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  action   TEXT NOT NULL,          -- 'pause' | 'switch_model' | 'deploy' | ...
+  estado   TEXT NOT NULL,          -- 'pending' | 'accepted' | 'rejected' | 'done' | 'failed'
+  ts       INTEGER NOT NULL
+);
+
+-- outbox de sincronización futura (NO se envía en hito 1; solo se marca)
+CREATE TABLE sync_outbox (
+  sync_seq  INTEGER PRIMARY KEY,   -- samples.id u otros eventos push-ables
+  kind      TEXT NOT NULL,         -- 'sample' | 'state_change' | 'drift' | 'warning' | 'critical'
+  payload   TEXT NOT NULL,         -- JSON ya redactado y TRUNCADO A 8 KB (límite S6a)
+  ready_at  INTEGER NOT NULL,
+  sent_at   INTEGER                -- NULL = pendiente (para el push futuro)
+);
+
+-- AUXILIAR INTERNA (no parte del contrato de sync): registro de shapes observados
+-- para alimentar UNKNOWN: schema_drift y schema_unverified (A1) (§1.5, §9.5)
+CREATE TABLE schema_observations (
+  harness TEXT NOT NULL, strategy TEXT NOT NULL,
+  schema_hash TEXT NOT NULL,       -- hash estable del shape observado (claves de entries/columnas)
+  first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+  sample_ok INTEGER NOT NULL, sample_unknown INTEGER NOT NULL,
+  PRIMARY KEY (harness, strategy, schema_hash)
+);
+```
+
+**Diferencias v0.1 → v1.1:** `sessions`+`usage_events`+`interval_metrics`+`agent_instances`+`watch_state` se consolidan en `agents`+`samples`+`cursors` (el agregado por intervalo pasa a ser derivable de `samples`; el agregador mantiene contadores en memoria para los umbrales WARNING). `commands` se añade reservada y vacía. `meta` gana `host_id` y `hash_key_id`. `sync_outbox` se trunca a 8 KB.
+
+**Cambios v1.2:** `samples_rollup` añadida (C5) — el crudo a 7 días se agrega antes de borrarse; `cursors.fuente` y `agent_id` sin rutas en claro (C4); lock por archivo de lock con PID — jamás bloqueo SQLite (C2).
+
+**Retención y compactación (defaults configurables en `config.toml`):**
+- `samples`: crudo 7 días. La compactación nocturna (o al superar N filas, default 200k) agrega PRIMERO a `samples_rollup` (v1.2, C5) y luego borra el crudo: el borrado NO pierde las series largas. `samples_rollup`: retención larga configurable (default 365 días).
+- `agents`: `first_seen`/`last_seen` se retienen mientras haya muestras; filas sin muestras > 90 días se podan.
+- `sync_outbox`: en hito 1 se llena con todo lo push-able y se recorta a los últimos 30 días no enviados (disco acotado); cuando exista la central, el push marca `sent_at` y la retención cambia a post-envío.
+- `commands`: creada vacía; sin retención aplicable en hito 1.
+- `PRAGMA incremental_vacuum` + `auto_vacuum=incremental`; WAL checkpoint periódico (60 s) **solo sobre el buffer propio de agentwatch** — nunca sobre las BD de los harnesses (§3.1).
+- Tope de disco total configurable (default 200 MB): al superarlo, la compactación es agresiva y `doctor` lo reporta.
+
+---
+
+## 6. Agregador local y redacción
+
+### 6.1 Qué se agrega
+
+- El agregador mantiene **contadores en memoria por ventana** (tokens in/out, costo, tool calls, nº de eventos crudos, transiciones de estado) para evaluar los umbrales del contrato de estados (§1.5: WARNING por consumo sobre umbral; CRITICAL por presupuesto agotado).
+- **Cada evaluación produce una muestra persistida** (`samples`): modelo, tokens, estado + motivo, `confidence`. Las series largas se materializan en `samples_rollup` (agregado HORARIO, v1.2, C5) antes de podar el crudo a 7 días (§5); el detalle fino posterior sale del push a la escala central.
+- El ritmo de muestreo es dirigido por eventos (nueva actividad de fuente) con un tick de estado lento (default 60 s) para degradar OK→WARNING→CRITICAL por inactividad/liveness sin sondeo pesado.
+
+### 6.2 Política de redacción (allowlist estricta + redactor de segunda barrera + hash local)
+
+**El extractor solo puede emitir los campos declarados en `allow` del manifiesto.** Un campo no declarado en el JSON/fila se descarta sin entrar al modelo común. Todo pasa por `redact`, que aplica tres capas:
+
+1. **Allowlist cerrada:** solo los campos de `allow` sobreviven. **Permitido:** agent_id/session_id nativo, id de harness/fuente, nombre del modelo, timestamps y duraciones, números (tokens, costo, contadores), estado + motivo, `confidence`, hash de schema, versión del harness.
+2. **Hash local (v1.1):** los campos declarados en `hash: [project_slug]` (rutas y slugs de proyecto) **nunca se persisten en claro**: `redact` los convierte a `project_hash` = HMAC-SHA256(valor, clave_local) truncado (hex 16 bytes). La correlación local se mantiene (mismo proyecto → mismo hash en `agents.project_hash`).
+   - **Clave local:** 32 bytes generados con `crypto/rand` en el primer arranque del daemon; guardados en `<datadir>/hash.key` con permisos de solo-usuario (0600 en POSIX; ACL restrictiva en Windows). **La clave nunca viaja:** no está en el buffer, ni en logs, ni en `sync_outbox`, ni en backups del buffer.
+   - **`meta.hash_key_id`** guarda solo una huella (SHA-256 de la clave, truncada) para detectar mismatch o rotación de clave: si `doctor` encuentra que la huella no corresponde a la clave vigente, reporta que los `project_hash` existentes dejaron de ser correlacionables (riesgo R8).
+3. **Redactor de patrones (segunda barrera):** los strings que SÍ pasan la allowlist atraviesan un redactor de patrones (claves API `sk-…`, `mgf_…`, `Bearer …`, rutas con nombres de usuario domésticos, emails) que sustituye por `[redacted]` — misma intención que la regla R4 de ARCHITECTURE-FLEET.
+
+**NUNCA se guarda (ni en buffer ni en logs ni en attrs):**
+- Texto de mensajes/prompts/respuestas (contenido de transcript).
+- Argumentos y resultados de tool calls (solo el conteo por tipo).
+- Salidas de comandos, diffs o contenido de archivos (solo el hecho de que hubo file_change, sin paths de archivos individuales).
+- **Rutas y slugs de proyecto en claro** (v1.1: sustituidos por `project_hash`).
+- Rutas absolutas en claro en `cursors.fuente` o dentro de `agent_id` (v1.2, C4): la fuente se guarda como **ruta relativa al root vigilado con el slug de proyecto hasheado** — decisión justificada: estable entre reinicios, única dentro del root y depurable en `doctor` sin exponer nombres de proyectos; un hash completo de la ruta perdería la depurabilidad. El canario barre ESPECÍFICAMENTE `cursors` y `agent_id` (§9.2).
+- **Líneas crudas del transcript en errores del parser** (v1.2, D1): vía habitual de fuga de contenido a logs. Un error de parseo registra offset/hash de posición, NUNCA la línea que falló; el canario incluye el caso específico (§9.2).
+- Claves/creds/env de los harnesses (agentwatch jamás lee `~/.hermes/.env`, `settings.json` con secrets, ni nada similar — los manifiestos no declaran esas rutas).
+- La clave de hash local o cualquier material derivado de ella que no sea el hash del campo declarado.
+- Cualquier string libre proveniente del transcript que no esté en la allowlist.
+
+`doctor --privacy` imprime la allowlist vigente, los campos hasheados, la huella (`hash_key_id`) y una muestra de `attrs` para auditoría del usuario.
+---
+
+## 7. Contrato CLI (hito 1)
+
+Binario único `agentwatch`. Salida tabla por defecto, `--json` en todos los comandos (exit codes estables: 0 ok, 1 error, 2 uso incorrecto, 3 no instalado/parcial/UNKNOWN persistente).
+
+```
+agentwatch status [--harness ID] [--json]
+    Resumen del host: para cada harness — instalado?, daemon vivo? (lockfile con PID, C2),
+    "agentes" = sesiones activas dentro de `status.active_window` (default 24 h, A3;
+    el histórico completo queda para `export`),
+    estado por el contrato §1.5 RE-evaluado en lectura (C1): edad de la última muestra y
+    liveness del daemon → UNKNOWN `stale` / `daemon_not_running`; motivo y confidence por muestra,
+    tokens y costo hoy (ventana configurable, default 24 h), último schema_drift si existe.
+    Sin buffer previo: ejecuta un ciclo one-shot en-proceso antes de responder (camino frío, §13).
+
+agentwatch doctor [--json] [--privacy]
+    Chequeos activos: rutas por OS resueltas o no, permisos de lectura efectivos (incl.
+    los tres archivos .db/-wal/-shm de las BD de harness, D2),
+    harnesses detectados y shape observado vs hashes de fixtures (A1),
+    manifiestos cargados + verify pendientes, lock/liveness del daemon (C2) y frescura de
+    muestras (C1), salud del buffer (WAL, tamaño, retención), presupuesto de recursos
+    (RSS/CPU del propio proceso), privacidad (--privacy: allowlist, campos hasheados,
+    huella hash_key_id), schema_drifts recientes, correspondencia de la clave de hash (R8),
+    límites del watcher (RLIMIT_NOFILE, hot set, §2.5) y disponibilidad de la asociación
+    proceso↔sesión por cwd (A2: si no está disponible, qué se pierde).
+    Exit 3 si hay pendientes de verificación críticos o UNKNOWN sin resolver.
+
+agentwatch export [--format jsonl] [--since 24h] [--out PATH] [--json]
+    Volcado local del buffer/sync_outbox (solo-métricas ya redactadas y hasheadas) a un
+    archivo, para consumo externo o como base del push futuro a la central (post-hito).
+    Sin red: escribe al disco indicado, nada más.
+```
+
+Semántica residente vs one-shot:
+- **Residente** (`agentwatch watch`) posee el archivo de lock `<datadir>/daemon.lock` (`flock`/`LockFileEx`, PID dentro; C2: jamás bloqueo SQLite); escribe buffer; emite log a stderr (archivo de log rotado en datadir, post-hito). Al recibir señal (SIGINT/SIGTERM en POSIX, CTRL+C/CTRL_CLOSE en Windows) cierra limpio y libera el lock. Como servicio del usuario (§1.4): `systemd --user` / LaunchAgent / tarea programada por usuario en Windows, siempre headless.
+- **One-shot** (`watch --once` y el barrido implícito de `status` sin buffer) toma el mismo lock brevemente; si el daemon lo tiene, `status` simplemente lee (no barrido).
+- Ningún comando accede a red. `--config` apunta a `~/.config/agentwatch/config.toml` (D8): rutas extra de harnesses, `active_threshold`, umbrales del contrato de estados, `stale_after` (C1), `status.active_window` (A3), `watcher.hot_window` (C3), intervalos de muestreo/reconciliación, topes de recursos y retención, `privacy.allowlist_extra: []` (solo puede RESTRINGIR más, nunca ampliar).
+
+---
+
+## 8. Estructura de módulos Go y build
+
+### 8.1 Layout del repo
+
+```
+agentwatch/
+├── cmd/
+│   └── agentwatch/              # main.go: wiring de cobra + version embed
+├── internal/
+│   ├── cli/                     # comandos status/doctor/export/watch (cobra), render tabla/json
+│   ├── config/                  # carga TOML + defaults + validación
+│   ├── paths/                   # resolución de rutas por OS (datadir, configdir, hash.key, expansión env)
+│   ├── discovery/               # detección de harnesses: roots de manifiesto + process sampler
+│   ├── harness/
+│   │   ├── manifest/            # manifiesto consolidado (§3.1), carga embed + manifests.d, validación
+│   │   ├── parse/               # estrategias builtin: jsonl_line_schema, sqlite_table_scan, json_dir_scan
+│   │   ├── model/               # estados (§1.5), confidence, modelo común tipado
+│   │   └── exec/                # interface ExecutableAdapter (DISEÑADA, sin implementación)
+│   ├── watcher/                 # fsnotify por DIRECTORIO + hot set (§2.5) + reconciliación lenta
+│   ├── redact/                  # allowlist + hash local (hash.key) + redactor de patrones (R4-like)
+│   ├── aggregate/               # contadores en memoria → samples con estado y confidence
+│   ├── store/                   # buffer SQLite (esquema consolidado §5, WAL, outbox, retención)
+│   ├── resbudget/               # auto-medición RSS/CPU + líneas base para TestResourceBudget
+│   └── daemon/                  # ciclo residente: señales, lock, orquestación del pipeline
+├── manifests/                   # (embebidos) — duplicados en internal/harness/manifests vía go:embed
+├── testdata/
+│   └── fixtures/<harness>/<version>/...   # §9.1
+├── docs/DESIGN.md
+├── .goreleaser.yaml
+├── Makefile                     # build, test, test-contract, test-budget, fixtures-verify
+└── go.mod
+```
+
+### 8.2 Dependencias externas (todas permisivas, sin cgo)
+
+| Dependencia | Uso | Justificación / trade-off |
+|---|---|---|
+| `modernc.org/sqlite` | buffer | puro-Go → `CGO_ENABLED=0` y cross-compile trivial (D1). Con: binario +~10 MB y compilación lenta. |
+| `github.com/fsnotify/fsnotify` | eventos FS por directorio | API única sobre inotify/kqueue/RDCW; madura. Con: en macOS es kqueue por-directorio y abre un descriptor por archivo (FSEvents descartado: requiere cgo, incompatible con CGO_ENABLED=0) → hot set + reconciliación cubren (§2.5, D2/R3). |
+| `github.com/shirou/gopsutil/v4` | proceso sampler | abstrae /proc, sysctl, Toolhelp32; puro-Go. Con: superficie algo mayor que código a mano; aceptada por portabilidad. |
+| `github.com/spf13/cobra` | CLI | estándar de facto; ayuda/flags/subcomandos. |
+| `github.com/BurntSushi/toml` | config de usuario | simple y estable; config de usuario editable a mano. |
+| `gopkg.in/yaml.v3` | manifiestos | manifiestos son artefactos de ingeniería; YAML da comentarios y anidación legible. |
+| `go.uber.org/zap` (o `log/slog`) | logging | structured logging a stderr; `slog` (stdlib) si se quiere cero deps extra — decisión de implementación, no de diseño. |
+
+Sin HTTP servers, sin gRPC, sin SDKs de vendors: la superficie de dependencias es deliberadamente mínima porque el binario no habla con nadie.
+
+### 8.3 Build estático multi-OS
+
+- `CGO_ENABLED=0` siempre; `-trimpath -ldflags "-s -w -X main.version=..."` (versión inyectada en build; `agentwatch version`).
+- Matriz GOOS/GOARCH (vía `goreleaser`): `windows/amd64`, `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64` (windows/arm64 opcional). Binarios singulares `agentwatch_<os>_<arch>[.exe]`, sin empaquetado instalador en hito 1 (post-hito: MSI/PKG/deb según demanda).
+- macOS: binario sin firmar en hito 1; **notarización/firma post-hito** (Gatekeeper advertirá al primer run — riesgo documentado R6).
+- Reproducibilidad: lockfile de dependencias, build en CI, checksums publicados por release.
+---
+
+## 9. Estrategia de tests
+
+### 9.1 Fixtures de sesiones reales por harness y versión
+
+- `testdata/fixtures/<harness>/<version>/` contiene: transcript JSONL recortado y anonimizado (claude-code), dumps SQLite de `opencode.db` (dos generaciones: pre y post-1.2) y de `state.db` de hermes — **incluyendo un caso con `-wal` y `-shm` reales sobre BD viva (D2)** —, árboles `storage/` legacy, y un `manifest-expected.json` con las muestras (estado + confidence) que la extracción debe producir (golden).
+- **Procedimiento de captura:** un script (post-hito o manual documentado) corre contra instalaciones reales: copia los archivos de sesión a `testdata/` y reescribe strings sensibles con el redactor (los fixtures NUNCA contienen contenido real: al ser métricas-only, son naturalmente seguros).
+- Los fixtures son la fuente de verdad de los `[A VERIFICAR]`: un manifiesto `verify: pending` pasa a verificado cuando un fixture real de la versión instalada valida la extracción completa. Hasta entonces, el harness reporta estado **UNKNOWN con motivo `schema_unverified`** (§1.5). `doctor` refleja ese estado.
+- Detección de rotura por cambio de formato del harness (§9.5): `schema_observations` compara el hash del shape observado en vivo contra los hashes de fixtures conocidos; hash desconocido + tasa de líneas no reconocidas > umbral → estado UNKNOWN con motivo `schema_drift`, visible en `status`/`doctor`.
+
+### 9.2 Tests de extracción (contrato por harness)
+
+- Golden tests: fixture → pipeline completo (manifest load → parser → redact → aggregate) → compara contra `manifest-expected.json`. Corren en todos los OS (los fixtures son datos, no binarios).
+- Tests de parser tolerante: línea corrupta / campo faltante / entry type desconocido → `unknown_lines` + muestras UNKNOWN, nunca crash ni pérdida silenciosa de lo ya extraído.
+- **Prueba canario de privacidad (v1.1):** los fixtures llevan **secretos falsos sembrados deliberadamente** (tokens con formato realista `sk-…`/`mgf_…`, rutas personales, emails, texto de prompt) en sitios inesperados (attrs, nombres de archivo, columnas `data` de SQLite). El canario verifica que **NUNCA aparecen** en el buffer (`agents`, `samples`, `cursors`, `sync_outbox`, `schema_observations`) **ni en los logs del proceso** (barrido de la DB y del log capturado por los patrones sembrados). El canario corre en cada golden test y en CI por OS; es la barrera que se construye ANTES de cualquier parser (§12, orden 2). **Barrido específico (v1.2, C4):** además del barrido general, el canario barre `cursors` (columna `fuente`) y el campo `agent_id`, donde una ruta con slug de proyecto podría colarse.
+- **Caso canario de errores del parser (v1.2, D1):** fixture con una línea malformada que contiene un secreto sembrado y hace fallar el parseo → aserción de que el secreto NO aparece en ningún log del proceso: los errores de parser registran offset/hash de posición, jamás la línea cruda (§6.2).
+
+### 9.3 Tests de contrato por OS
+
+- Tabla de rutas esperadas por OS × harness (§2.4) ejecutada como test parametrizado: resuelve rutas con env sintético (`USERPROFILE`, `XDG_DATA_HOME`, `HOME`) y verifica la expansión.
+- Tests de watcher por OS: generar árbol de fixtures, escribir/apendar/truncar/renombrar archivos dentro de los directorios vigilados, aserción de que el pipeline produce los mismos resultados por la vía de eventos y por la vía de reconciliación (equivalencia eventos ↔ poll).
+- Test de coexistencia: daemon escribiendo + CLI leyendo concurrentemente (WAL, sin `SQLITE_BUSY` no resuelto); test de lectura de SQLite ajeno en WAL (§3.1) con el "harness" escribiendo concurrentemente.
+- **Matriz de CI: SIEMPRE las tres plataformas (windows/darwin/linux)** (GitHub Actions: `windows-latest`, `macos-latest`, `ubuntu-latest`). **Linux y macOS son los objetivos principales** del daemon: ahí se prioriza la optimización de rutas del FS (inotify/kqueue) y la integración de servicio (`systemd --user` / LaunchAgent). **Windows queda como entorno de desarrollo interactivo verificado.** La distinción "objetivos principales" define dónde va el esfuerzo de optimización e integración, no qué plataformas se testean. CI mac/linux es la condición para cerrar los `[A VERIFICAR]` de rutas, TCC/permisos en macOS y watchers kqueue/inotify.
+- **Verificación obligatoria en el runner de macOS (v1.2, C3):** test del watcher con 1000 sesiones (fixture) que fuerza el caso del límite de descriptores: aserción de que (a) el arranque sube `RLIMIT_NOFILE` (soft→hard) o degrada explícitamente al hot set con warning, (b) no hay fallos EMFILE silenciosos, (c) el hot set promueve/degrada directorios según actividad. Punto marcado como inseguro explícitamente por el propietario: no puede darse por verde sin ejecutarse en el runner de macOS.
+
+### 9.4 Test del presupuesto de recursos (RSS/CPU → test automático, v1.1)
+
+- `resbudget` mide: RSS del propio proceso (Windows: `GetProcessMemoryInfo` vía gopsutil; macOS: `ru_maxrss`; Linux: VmHWM de /proc) y CPU (delta de tiempo de CPU / tiempo de pared).
+- **Aserciones con márgenes RELATIVOS (v1.1):** el test mide primero una **línea base en el MISMO runner** (ejecución de referencia del propio binario: `doctor --once` sobre árbol vacío, mismo runtime, misma máquina) y las aserciones primarias son relativas a esa base:
+  1. Arranque `watch --once` sobre árbol sintético grande (generador: 50 proyectos × 20 sesiones × 2000 líneas JSONL + SQLite sintéticos) → aserción relativa: RSS pico ≤ línea_base × margen (default 1.25, en config), duración razonable (< 60 s).
+  2. Modo residente con tormenta de eventos (generador escribe durante 120 s a ritmo alto): muestreo RSS/CPU cada 1 s → aserciones relativas: RSS pico ≤ 1.25 × base; CPU promedio ≤ base + margen (config).
+  3. Ventana de reposo de 60 s sin eventos: aserción relativa de CPU casi nula (≤ base + margen mínimo) y RSS estable (sin fuga: delta de RSS < 5 MB entre inicio y fin).
+- **Topes duros como red de seguridad (config, no hardcoded):** además del margen relativo, el test verifica los topes absolutos configurables que actúan como cap de seguridad — defaults del propietario: **RSS pico < 50 MB, CPU < 1 % en reposo, < 2 % bajo tormenta**. Un runner anómalo (baseline débil) no puede ocular una regresión absoluta: el cap duro la atrapa (riesgo R9).
+- Todos los márgenes y capes viven en `config.toml` de test (política ajustable); el test falla si el binario excede.
+
+### 9.5 Detección de rotura de formato (drift)
+
+- `schema_observations` + fixture-suite: el test `TestFixtureCoverage` exige que todo hash de schema observado en CI contra fixtures de versiones soportadas exista en la suite; un fixture nuevo sin golden falla el test hasta que se escriba el expected.
+- `status`/`doctor` exponen el último drift con: harness, fuente, hash nuevo, % de líneas desconocidas, fecha, y el estado UNKNOWN resultante (§1.5). Es el contrato de "el harness cambió y agentwatch lo sabe antes que el usuario".
+---
+
+## 10. Decisiones (ADR breves) y riesgos
+
+### 10.1 ADRs
+
+| ADR | Decisión | Alternativa | Por qué |
+|---|---|---|---|
+| ADR-0001 | Binario único estático, CGO=0, `modernc.org/sqlite` | mattn/go-sqlite3 | cross-compile de matriz completa sin toolchain C por OS; write-light no nota la diferencia de rendimiento. |
+| ADR-0002 | CLI sin servidor: lee SQLite WAL | localhost gRPC/REST | cero superficie de red — sin red ni siquiera loopback (S7); un solo escritor; simplifica one-shot. Migrable a servidor local sin cambiar el buffer. |
+| ADR-0003 | Liveness primaria = actividad de transcript; procesos = corroboración | procesos como verdad | nombres/firmas de proceso varían por versión y OS; el transcript creciente es version-independiente. |
+| ADR-0004 | Adaptadores declarativos con 3 estrategias builtin; exec (WASM/subproc) diseñado pero fuera | scripting embebido | scripting rompe estático puro-Go o añade runtime; 3 estrategias cubren lo observado. Interface ejecutable ya reservada (`exec: null`). |
+| ADR-0005 | Sin receptor OTLP en hito 1 (aunque claude-code lo emite) | consumir OTel local | receptor implica socket de red (prohibido) o shared-memory custom (complejo); los transcripts ya contienen lo mismo que `disk_scrape`. OTLP queda para la escala central. |
+| ADR-0006 | Métricas-only sin excepciones; allowlist cerrada en manifiesto | modo `--verbose-contenido` opt-in | el contenido obliga a decisiones de privacidad y retención que no se quieren en hito 1; el S6a de managent ya marca el camino (metrics_only). |
+| ADR-0007 | Manifiestos embebidos + `manifests.d` override | solo embebidos | permite parchear una versión nueva de un harness sin recompilar, mientras llega el release; el override es revisable en `doctor`. |
+| ADR-0008 | Contrato de estados con UNKNOWN como estado de primera clase | UNKNOWN como error interno | la honestidad sobre lo no medible (formato desconocido, fuente ilegible, versión sin fixture) es más útil que fallar o inventar datos; el estado con motivo viaja hasta la central futura. |
+| ADR-0009 | Hash local (HMAC con clave en `hash.key`) para rutas/slugs de proyecto | rutas en claro / hash sin clave | la correlación local (mismo proyecto → mismo hash) con irreversibilidad externa (HMAC con clave que nunca sale del host) equilibra utilidad y privacidad. |
+| ADR-0010 | Watcher por directorios (unidad estable), cursor por fuente | watcher por archivos | los transcripts rotan/cambian de nombre; vigilar el directorio sobrevive a las rotaciones y simplifica la reconciliación. |
+| ADR-0011 | Daemon por usuario como servicio headless (systemd --user / LaunchAgent / tarea programada); sin servicios del sistema elevados | servicio del sistema (elevación) | el alcance es todo el usuario-local; elevación rompería el principio de mínimos permisos y complicaría el binario. Linux/macOS objetivos principales; Windows entorno de desarrollo interactivo. |
+
+### 10.2 Riesgos del hito
+
+| Riesgo | Impacto | Mitigación |
+|---|---|---|
+| R1 — Rutas/formatos cambian entre versiones de harness (opencode JSON→SQLite v1.2; claude-code entries; hermes state.db) | Alto: datos incompletos o cero | manifiestos versionados (`versions`), dual-source con prioridad, fixtures por versión, UNKNOWN visible en doctor/status, overrides en `manifests.d` como parche rápido. |
+| R2 — Permisos de lectura de perfiles (Windows: archivos con lock por el harness o AV/EDR; macOS: TCC sobre `~`) | Medio: fuentes inaccesibles | apertura con `FILE_SHARE_READ` y reintento corto; errores de acceso → estado UNKNOWN con motivo `source_unreadable` (no fallo silencioso); doctor lo reporta; reconciliación reintenta. |
+| R3 (actualizado v1.2) — Límites de descriptores en macOS: sin cgo el backend de fsnotify es **kqueue** (FSEvents DESCARTADO: requiere cgo), y kqueue abre un descriptor POR ARCHIVO dentro de los directorios vigilados — vigilar directorios NO evita ese costo; con el RLIMIT_NOFILE por defecto de macOS (soft 256) y ~1000 sesiones el watcher falla por EMFILE. | Alto en macOS | (a) subir RLIMIT_NOFILE al arrancar (soft→hard; si el hard limit no alcanza: hot set más agresivo + warning permanente en `doctor`, nunca EMFILE silencioso); (b) **hot set**: vigilar solo proyectos con actividad reciente (§2.5) y cubrir el resto con la reconciliación lenta; (c) verificación obligatoria en el runner de macOS de CI con fixture de 1000 sesiones (§9.3). |
+| R4 — Coexistencia daemon/CLI sobre SQLite | Bajo | WAL + busy_timeout; lock a nivel de SO sobre archivo de lock con PID (C2: jamás bloqueo SQLite); CLI readonly. |
+| R5 — Slugs de proyecto de claude-code (codificación de ruta) ambiguos | Bajo | el slug se hashea (nunca se reconstruye por transposición); el cwd interno del JSONL, si existe, alimenta el hash. |
+| R6 — macOS sin firmar → Gatekeeper | Bajo (UX) | documentado; firma/notarización post-hito (§10.3). |
+| R7 — Costo no presente en alguna fuente (hermes/opencode) | Bajo | `cost_source: none` explícito + costo estimable a posteriori vía `model_prices` cuando exista la central (patrón §2.3 de managent); `confidence: estimated` lo declara. |
+| **R8 (nuevo v1.1) — Pérdida o rotación de la clave de hash local** (datadir corrupto, reinstalación, borrado de `hash.key`) | Medio: los `project_hash` existentes dejan de correlacionar — el mismo proyecto aparece como proyecto distinto y la continuidad histórica se rompe; **irreversible por diseño** (la clave nunca sale del host, no hay forma de reconstruir hashes viejos sin la clave). | (a) la clave vive en `<datadir>/hash.key` con permisos de solo-usuario; se documenta su respaldo opcional (copia segura fuera del buffer); (b) `meta.hash_key_id` (huella) permite a `doctor` detectar el mismatch y reportarlo; (c) ante rotación consciente, se marca el corte en `samples` (attrs `hash_key_rotated: true`) para que la central futura no cruce series de claves distintas; (d) el canario de privacidad verifica que la clave nunca aparece en buffer/logs. |
+| **R9 (nuevo v1.1) — Márgenes relativos del resbudget pueden ocular regresiones si la línea base del runner es débil** (runner lento con baseline alta, o rápido con baseline baja). | Bajo: presupuesto "cumple" en un runner y falla en otro sin señal clara. | aserción dual: margen relativo (primario) + capes duros absolutos configurables (defaults 50 MB / 1 % / 2 %) que actúan de red de seguridad; la línea base se registra en el log de CI para comparabilidad entre runs. |
+| **R10 (nuevo v1.1) — Leer SQLite ajeno en WAL** (opencode.db/state.db en uso por el harness; reemplazo/eliminación de la BD a mitad de lectura). | Bajo: lecturas fallidas intermitentes. | solo-lectura por URI `mode=ro` + `busy_timeout`; sin checkpoints forzados ni escrituras (§3.1); WAL garantiza lectura concurrente sin bloquear al harness; error capturado → UNKNOWN con motivo `source_unreadable` + reintento diferido por reconciliación. |
+| R11 (nuevo v1.2) — El hot set difiere la detección de actividad en directorios fríos: un proyecto no vigilado solo se descubre en la reconciliación (default 60 s) → muestras y estados nuevos pueden retrasarse hasta ese intervalo. | Bajo/Medio en árboles grandes | promoción inmediata al hot set al detectar actividad en la reconciliación; ventanas del contrato de estados lo bastante holgadas; el criterio del camino frío (§13) se mide con esta latencia incluida. |
+| R12 (nuevo v1.2, A2) — Asociación proceso↔sesión NO garantizada: procesos `node`/`python` genéricos; sin `cwd` accesible, el CRITICAL por sesión degrada a corroboración por harness (se pierde "murió la sesión X" y solo se detecta "murió el harness"). | Medio | degradación EXPLÍCITA: `doctor` reporta la disponibilidad de la asociación y qué se pierde; CRITICAL por sesión solo con enlace verificado y `confidence: measured`, nunca `estimated`. |
+
+### 10.3 Explícitamente postpuesto (hito 1 fuera)
+
+- Push a central (ingesta OTLP, ClickHouse, multi-inquilino, `sync_outbox` → envío real).
+- Canal de comandos: pausar/reanudar, cambiar modelo, desplegar/spawn (la tabla `commands` queda reservada y vacía).
+- Capa ejecutable de adapters (WASM wazero / subproceso) — `exec` reservado, interface definida, sin implementación.
+- UI web embebida / TUI en vivo (la CLI de hito 1 es snapshot, no streaming).
+- Ingesta de OTel de claude-code (ADR-0005).
+- Instaladores gráficos y **servicios del sistema con elevación** (Windows Service / daemon root): el daemon corre como servicio del usuario (systemd --user / LaunchAgent / tarea programada por usuario), siempre sin elevación.
+- Firma/notarización de binarios.
+- Multi-usuario / permisos finos sobre el buffer (hito 1: buffer privado del usuario dueño del home).
+
+---
+
+## 11. Integración futura con managent (protocolo de flota §3.2)
+
+El diseño del buffer anticipa el mapeo **sin implementarlo** (ningún campo obliga a managent hoy):
+
+| Buffer agentwatch | managent fleet (ARCHITECTURE-FLEET §3.2) | Nota |
+|---|---|---|
+| `meta.install_uid` + `meta.host_id` + `meta.schema_version` | `fleet_instances.instance_uid` / `fleet_hosts` / versionado del daemon | estables por instalación; sobreviven reinicios; el push futuro declara el schema que emite. |
+| fila de `agents` (agent_id estable, harness, version, project_hash, capabilities en attrs) | `fleet_hosts` + `fleet_instances` (register) | register es upsert por instance_uid con bind token↔instancia (S4): el daemon tendrá un token `mgf_…` pineado a su host; se guardará cifrado en el buffer (post-hito, decisión propia con ADR). |
+| `samples` (tokens, estado con motivo, confidence, attrs ≤ 8 KB) | `heartbeat.metrics_delta {runs, tokens_in, tokens_out, cost_usd}` + spans espejo | ya nacen dentro del límite S6a de payload y de la regla metrics_only: el push futuro **no necesita redactar de nuevo**; los estados WARNING/CRITICAL → `fleet_events` (type `instance.status`). |
+| `sync_outbox` (payloads truncados a 8 KB) | envío real (post-hito) | el push agrega, no reenvía crudo (rate-limits: register 5/min, heartbeat 10/min, runs 60/min). |
+| `cursors`, `schema_observations` | sin mapeo | internos del host; no viajan. |
+| UNKNOWN/`schema_drift` | `fleet_events` | la central gana visibilidad de roturas de formato de la flota. |
+
+Diferencias conscientes que el push futuro deberá resolver (anotadas, no diseñadas aquí): (a) la central exige `agent_slug`/agente conocido — agentwatch solo sabe harness+`project_hash`; el mapeo a slugs de managent es una decisión de ese hito (el hash local permite al usuario, y solo a él, revelar en su instancia de managent qué proyecto es cada hash); (b) rate-limits por endpoint de la central frente al volumen crudo del buffer → el push agregará; (c) bind localhost S7: agentwatch no escucha nada, con lo cual cumple por diseño; el push será cliente HTTP saliente único, cfg opt-in.
+
+---
+
+## 12. Plan de construcción (orden y paquetes de trabajo)
+
+| # | Unidad de trabajo | Paquetes | Notas |
+|---|---|---|---|
+| 1 | Contrato de estados (con UNKNOWN) y esquema consolidado | `internal/harness/model`, `internal/store` | definir OK/WARNING/CRITICAL/UNKNOWN + `confidence` y el DDL de §5 **antes** de cualquier extractor. |
+| 2 | `redact` (allowlist + hash local) y prueba canario de privacidad — **ANTES de cualquier parser** | `internal/redact`, `internal/paths` (hash.key) | nada entra al buffer sin pasar por redact; el canario fija la barrera desde el día 1. |
+| 3 | claude-code: fixtures, parser y manifiesto | `internal/harness/{parse,manifest}`, `testdata/fixtures/claude-code` | primer harness punta a punta (§2.1, §3.3). |
+| 4 | watcher (por directorios) + aggregate + store | `internal/{watcher,aggregate,store}` | pipeline residente completo (D9, §6; incluye `samples_rollup`, C5). |
+| 5 | `agentwatch status` y `doctor` | `internal/cli`, `internal/paths` | criterio de éxito medible (§13); doctor incluye verificación de hash_key_id (R8). |
+| 6 | resbudget (márgenes relativos) y CI en las tres plataformas | `internal/resbudget`, CI windows/darwin/linux | la matriz de CI testea SIEMPRE las 3 plataformas (§9.3); Linux/macOS objetivos principales de optimización e integración de servicio. |
+| 7 | Segundo harness: opencode | `internal/harness/parse` (sqlite_table_scan), `testdata/fixtures/opencode` | **hermes queda para el siguiente hito del propietario**: el MVP se decidió con 3 harnesses, pero el plan de construcción prioriza claude-code → opencode; hermes entra después de que los dos primeros funcionen (queda especificado en §2.3 y §3.3 desde ya). |
+
+---
+
+## 13. Criterio de éxito
+
+> "agentwatch status muestra agentes reales de los harnesses seleccionados en menos de un segundo, dentro del presupuesto de recursos, en las tres plataformas windows, mac y linux."
+La cita original se cumple **en el camino caliente**; el criterio se formula con dos caminos (v1.2, A4):
+- **Camino caliente (criterio de éxito):** buffer disponible con daemon vivo (o daemon muerto pero buffer y liveness verificados) → `status` responde leyendo el buffer: **< 1 s**, dentro del presupuesto de recursos, en las tres plataformas windows, mac y linux.
+- **Camino frío (objetivo, NO garantía):** `status` sin buffer previo ejecuta el barrido one-shot en-proceso → **objetivo < 30 s con un árbol de hasta 1000 sesiones**; depende del tamaño del árbol, del hot set (§2.5) y de la latencia de reconciliación (R11); se mide en CI por OS.
