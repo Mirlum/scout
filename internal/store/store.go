@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS agents (
   harness       TEXT NOT NULL,
   version       TEXT,              -- versión del harness inferida (si se pudo determinar)
   project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro)
+  parent_agent_id TEXT,            -- D6/X2 (v1.5): relación raíz→subagente (opencode: parent_id de session_v2); NULL = sesión raíz; el conteo de "agentes" en status es de SESIONES RAÍZ (presentación, X2)
   first_seen    INTEGER NOT NULL,  -- epoch ms
   last_seen     INTEGER NOT NULL   -- epoch ms
 );

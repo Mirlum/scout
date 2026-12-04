@@ -1,5 +1,5 @@
 === agents
-CREATE TABLE agents ( agent_id TEXT PRIMARY KEY, -- '<harness>:<fuente-segura>:<id-nativo>' (estable p/ §11; fuente-segura = ruta relativa con slug hasheado, C4) harness TEXT NOT NULL, version TEXT, -- versión del harness inferida (si se pudo determinar) project_hash TEXT, -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro) first_seen INTEGER NOT NULL, -- epoch ms last_seen INTEGER NOT NULL -- epoch ms )
+CREATE TABLE agents ( agent_id TEXT PRIMARY KEY, -- '<harness>:<fuente-segura>:<id-nativo>' (estable p/ §11; fuente-segura = ruta relativa con slug hasheado, C4) harness TEXT NOT NULL, version TEXT, -- versión del harness inferida (si se pudo determinar) project_hash TEXT, -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro) parent_agent_id TEXT, -- D6/X2 (v1.5): relación raíz→subagente (opencode: parent_id de session_v2); NULL = sesión raíz; el conteo de "agentes" en status es de SESIONES RAÍZ (presentación, X2) first_seen INTEGER NOT NULL, -- epoch ms last_seen INTEGER NOT NULL -- epoch ms )
 === commands
 CREATE TABLE commands ( id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, action TEXT NOT NULL, -- 'pause' | 'switch_model' | 'deploy' | ... estado TEXT NOT NULL, -- 'pending' | 'accepted' | 'rejected' | 'done' | 'failed' ts INTEGER NOT NULL )
 === cursors
