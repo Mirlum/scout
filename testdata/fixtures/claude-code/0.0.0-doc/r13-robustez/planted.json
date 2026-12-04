@@ -1,0 +1,13 @@
+{
+  "doc": "Marcadores falsos sembrados DELIBERADAMENTE en el transcript (§9.2, D1). El canario JSONL barre la salida del parser (samples/attrs/agents/cursors/errores), los bytes crudos del buffer y el log capturado: NINGUNO de estos marcadores puede aparecer. El secreto de la línea malformada jamás se registra (D1: offset+hash, no línea cruda).",
+  "markers": [
+    "sk-fake-CANARY_Kj8mQ2xZ",
+    "mgf_fake_CANARIO_xR9s",
+    "p4ssCANARIO-7k2mQ",
+    "TRANSCRIPT_CANARIO_9f3d",
+    "FAKE_CANARIO_TOKEN_lq2m",
+    "correo@cliente-interno.com",
+    "/home/dev/CLIENTES/acme-corp",
+    "gitfix/CANARIO-branch"
+  ]
+}

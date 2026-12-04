@@ -27,5 +27,7 @@ Estructura por fixture (§9.1):
 Estado actual: **opencode implementado (§12 paso 3, v1.5)** — fixtures
 reales-shape en `opencode/2.4.3/` con golden + canario + G1/G2/C4/drift; el
 README de la carpeta detalla la procedencia y el generador determinista.
-`claude-code/` sigue en placeholder (paso 7: documental hasta captura real,
-`schema_unverified`); `hermes/` diferido al siguiente hito.
+**claude-code implementado (§12 paso 7, v1.5)** — fixtures DOCUMENTALES en
+`claude-code/0.0.0-doc/` (host sin claude-code, ORD v1.3): golden + canario
+D1 + H1 dedup + H2 subagentes + R13 robustez; `schema_unverified` hasta
+captura real (§9.3, nota honesta). `hermes/` diferido al siguiente hito.

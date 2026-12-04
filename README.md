@@ -35,4 +35,4 @@ El binario responde `agentwatch --version` / `agentwatch version`.
 - **Módulo:** el path del módulo Go es el placeholder `agentwatch` (ver `go.mod`). Si el repo se publica, reemplazar por `github.com/<org>/agentwatch` (y sus imports en `internal/...`).
 - Los stubs de `internal/` están marcados con `// TODO(M1.x): ...` referenciando el paso del plan de construcción (§12) que los implementa.
 - Los manifiestos embebidos en `internal/harness/manifests/` son: `claude-code` (exacto según §3.3) y placeholders `[A VERIFICAR]` para `opencode` y `hermes` (se construyen en pasos 7+ del §12).
-- `testdata/fixtures/` es solo estructura + READMEs; los fixtures reales llegan en M1.3 (§9.1).
+- `testdata/fixtures/claude-code/` — **fixturados (paso 7, M1.5)**: documentales hasta captura real (`schema_unverified`); el README de la carpeta detalla procedencia y casos.

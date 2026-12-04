@@ -11,3 +11,7 @@
 *.gif binary
 *.ico binary
 *.db binary
+
+# Fixtures JSONL de claude-code: bytes EXACTOS (el caso R13b prueba BOM+CRLF
+# y R13d una última línea SIN terminador — la normalización los rompería).
+testdata/fixtures/claude-code/**/*.jsonl -text

@@ -1,0 +1,36 @@
+{
+  "doc": "Golden claude-code DOCUMENTAL (§9.1/§9.2): muestras esperadas del pipeline parser→redact→aggregate. Fixtures derivados de análisis documental (host sin claude-code, ORD v1.3): el hash registrado valida el MECANISMO; en producción solo se registran hashes de captura real (schema_unverified hasta entonces). REGENERADO con AGENTWATCH_GOLDEN_UPDATE=1.",
+  "fixture_version": "0.0.0-doc",
+  "generated": "AGENTWATCH_GOLDEN_UPDATE=1",
+  "now_ms": 1796090400000,
+  "active_after_ms": 90000,
+  "schema_hash": "db210045b798d52d5c477418835be2c72ea9a64502c3542cd6a3cf686108c03f",
+  "tolerated": [
+    "manifest-expected.json"
+  ],
+  "sources": [
+    {
+      "agent_id": "claude-code:f6a7b8c9-d0e1-4f6a-8b7c-8d9e0a1b2c3d.jsonl:f6a7b8c9-d0e1-4f6a-8b7c-8d9e0a1b2c3d",
+      "estado": "OK",
+      "reason": "actividad_reciente",
+      "confidence": "measured",
+      "model": "claude-sonnet-4-5",
+      "tokens": 268,
+      "check": {
+        "tokens_input": 205,
+        "tokens_output": 63,
+        "tokens_cache_read": 1100,
+        "tokens_cache_creation": 460,
+        "turns": 2,
+        "tool_calls": 0,
+        "parent_agent_id": "",
+        "is_sidechain": false
+      },
+      "flags": {
+        "truncated": false,
+        "unknown_lines": 0,
+        "parse_errors": 0
+      }
+    }
+  ]
+}
