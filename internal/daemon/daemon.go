@@ -27,6 +27,7 @@ import (
 
 	"agentwatch/internal/aggregate"
 	"agentwatch/internal/config"
+	"agentwatch/internal/harness/parse"
 	"agentwatch/internal/logging"
 	"agentwatch/internal/paths"
 	"agentwatch/internal/redact"
@@ -185,6 +186,10 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	w.Start(ctx)
+	// Ritmo EVENTO-dirigido (§1.1 principio 2): actividad del FS → escaneo
+	// inmediato de la fuente afectada; el tick de reconciliación queda como
+	// red de seguridad (D2), no como mecanismo primario.
+	go d.consumeEvents(ctx)
 
 	// Señales: shutdown limpio (SIGINT/SIGTERM; Windows: CTRL+C por consola).
 	ctx, cancel := context.WithCancel(ctx)
@@ -276,6 +281,50 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 		}
 	})
 	return t
+}
+
+// consumeEvents reacciona a los eventos del watcher (§1.2 flujo 1): escanea
+// SOLO la fuente afectada (el root vigilado + rel = dir de slug para jsonl,
+// el root mismo para sqlite). Un fallo puntual no aborta el daemon: la
+// reconciliación reintenta.
+func (d *Daemon) consumeEvents(ctx context.Context) {
+	for ev := range d.watcher.Events() {
+		if ctx.Err() != nil {
+			return
+		}
+		var hp *harnessPipeline
+		for _, cand := range d.pipelines {
+			for _, root := range cand.roots {
+				if root == ev.Root {
+					hp = cand
+				}
+			}
+		}
+		if hp == nil || !hp.installed {
+			continue
+		}
+		now := time.Now()
+		var err error
+		switch hp.man.Strategy {
+		case parse.StrategyJSONLLineSchema:
+			slugDir := ev.Root
+			if ev.Rel != "" {
+				slugDir = filepath.Join(ev.Root, filepath.FromSlash(ev.Rel))
+			}
+			if st, serr := os.Stat(slugDir); serr != nil || !st.IsDir() {
+				continue // fuente eliminada (rotación): la reconciliación la olvida, D9
+			}
+			_, err = d.cicloJSONLTarget(ctx, hp, slugDir, now)
+		case parse.StrategySQLiteTableScan:
+			_, err = d.cicloSQLiteTarget(ctx, hp, ev.Root, now)
+		default:
+			continue
+		}
+		if err != nil {
+			d.log.Logger().Debug("daemon: escaneo por evento con error (reintento por reconciliación)",
+				"harness", hp.man.Harness, "err", err.Error())
+		}
+	}
 }
 
 // compactSiToca ejecuta la compactación cuando toca (§5: nocturna o por

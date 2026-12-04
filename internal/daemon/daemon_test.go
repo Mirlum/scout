@@ -412,6 +412,94 @@ func TestCanarioDaemonLogSinRutas(t *testing.T) {
 	}
 }
 
+// TestConsumoEventosDisparaEscaneo: el ritmo es EVENTO-dirigido (§1.1
+// principio 2) — actividad del FS en la fuente → muestra nueva en el buffer
+// SIN esperar al tick de reconciliación.
+func TestConsumoEventosDisparaEscaneo(t *testing.T) {
+	home := t.TempDir()
+	installFixtureOpenCode(t, home)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
+	t.Setenv("HOME", home)
+	ps := tmpPathSet(t)
+	cfg := config.Defaults()
+	cfg.Watcher.ReconcileEnabled = false // SOLO eventos: el tick no corre
+
+	logSink, err := logging.Open(filepath.Join(ps.Datadir, "agentwatch.log"), logging.Options{Level: "info"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{Config: &cfg, Paths: &ps, Log: logSink})
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+
+	// El primer ciclo deja N muestras; tocar el -wal del fixture (latido O7)
+	// genera un evento → escaneo inmediato → +N muestras sin tick.
+	var n1 int
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st, oerr := store.Open(ps.Buffer, store.ModeReadOnly)
+		if oerr == nil {
+			oerr = st.DB().QueryRow(`SELECT count(*) FROM samples`).Scan(&n1)
+			st.Close()
+			if oerr == nil && n1 > 0 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("primer ciclo no produjo buffer legible con muestras (último err %v)", oerr)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n1 == 0 {
+		t.Fatal("primer ciclo no produjo muestras")
+	}
+
+	dbPath := filepath.Join(home, ".local", "share", "opencode", "opencode.db-wal")
+	fh, err := os.OpenFile(dbPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fh.Write([]byte{0}); err != nil {
+		fh.Close()
+		t.Fatal(err)
+	}
+	fh.Close()
+
+	// Espera al escaneo por evento (sin reconciliación: si no llega, falla).
+	var n2 int
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		st2, oerr := store.Open(ps.Buffer, store.ModeReadOnly)
+		if oerr == nil {
+			oerr = st2.DB().QueryRow(`SELECT count(*) FROM samples`).Scan(&n2)
+			st2.Close()
+			if oerr == nil && n2 >= 2*n1 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			break // fallará abajo con el detalle
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n2 < 2*n1 {
+		if b, rerr := os.ReadFile(filepath.Join(ps.Datadir, "agentwatch.log")); rerr == nil {
+			t.Logf("log del daemon:\n%s", b)
+		}
+		t.Fatalf("escaneo por evento no llegó: muestras %d → %d (want ≥ %d)", n1, n2, 2*n1)
+	}
+}
 // daemonRunOnce centraliza la llamada Run(Once) para los tests.
 func daemonRunOnce(t *testing.T, ps paths.PathSet, cfg *config.Config) error {
 	t.Helper()
