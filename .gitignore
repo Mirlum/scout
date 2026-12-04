@@ -27,6 +27,12 @@ buffer.db*
 # --- Logs ---
 *.log
 
+# Los fixtures de testdata SÍ pueden incluir -wal/-shm sintéticos (§9.1, D2):
+!testdata/**/*.db-wal
+!testdata/**/*.db-shm
+!testdata/**/*.lock
+!testdata/**/*.log
+
 # --- IDE / editor ---
 .idea/
 .vscode/
