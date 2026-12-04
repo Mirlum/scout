@@ -112,6 +112,14 @@ func (u JSONLUsage) Add(o JSONLUsage) JSONLUsage {
 // pasadas (H1 entre deltas: un turno API repartido entre dos pasadas sigue
 // deduplicando correcto). El paso 4 lo persiste junto al cursor — el parser
 // NO persiste (frontera igual que opencode).
+//
+// Crecimiento del estado (riesgo equivalente al de crecimiento lineal del
+// estado del diseño): `Usage` retiene ~100 B/turno/fuente SIN evicción — es
+// el precio de los totales acumulados en sesiones con resume (H5), donde un
+// mismo transcript abarca días o miles de turnos y cada id debe seguir
+// deduplicando (el último valor por message.id gana). La política de
+// cap/compaction (compactar ids antiguos, etc.) se decide en el wiring del
+// paso 4 (persistencia del estado, §12); el parser solo produce el estado.
 type JSONLSourceState struct {
 	Fuente string `json:"fuente"` // ruta relativa al root (nombre-uuid; sin slug ni cwd, C4/H4)
 	// Usage: dedup por message.id (H1) — ÚLTIMO valor visto por id, acumulado.

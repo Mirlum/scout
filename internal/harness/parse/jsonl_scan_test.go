@@ -398,7 +398,8 @@ func TestStreamingOffsetCursor(t *testing.T) {
 
 	// Append concurrente: un turno más (LÍNEA GIGANTE, R13a) + última línea
 	// TRUNCADA (sin terminador).
-	writeSeg(turn("t3", 50, 5, true), `{"type":"assistant","message":{"id":"t4","usage":{"input_tokens":999`)
+	truncada := `{"type":"assistant","message":{"id":"t4","usage":{"input_tokens":999`
+	writeSeg(turn("t3", 50, 5, true), truncada)
 	_, p2 := jsonlScanDir(t, dir, JSONLScanOptions{Cursors: map[string]int64{fuente: cursor1}, States: map[string]*JSONLSourceState{fuente: state1}}, goldenNowMS)
 	fr2 := p2.Files[0]
 	if !fr2.Truncated {
@@ -417,14 +418,16 @@ func TestStreamingOffsetCursor(t *testing.T) {
 
 	// El harness completa la línea truncada y añade otro turno: la pasada 3
 	// continúa DESDE el cursor2 (el delta anterior no se re-cuenta). El
-	// completado ESCRIBE desde el offset del cursor (el truncado de antes
-	// queda cubierto por el resto del JSON).
-	resto := []byte(`,"output_tokens":40,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}` + "\n")
+	// completado escribe el resto del JSON al FIN de los bytes truncados
+	// (cursor2 + len(truncada)), NO sobre el inicio (cursor2, R13d): la
+	// línea queda como JSON válido completo y será re-parseada en la
+	// pasada 3 (t4: 999+40).
+	resto := []byte(`,"output_tokens":40,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}` + "\n")
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteAt(resto, cursor2); err != nil {
+	if _, err := f.WriteAt(resto, cursor2+int64(len(truncada))); err != nil {
 		f.Close()
 		t.Fatal(err)
 	}
@@ -440,14 +443,31 @@ func TestStreamingOffsetCursor(t *testing.T) {
 	if got, want := *p3.Samples[0].Tokens, *fresh.Samples[0].Tokens; got != want {
 		t.Fatalf("pasada 3: tokens = %d, want %d (fresh) — el cursor por offset perdió/duplicó datos", got, want)
 	}
+	// Igualdad NO-trivial (R13d): la línea t4 completada SÍ se cuenta en la
+	// pasada 3 (re-parseada desde cursor2). Total esperado:
+	// 330 (t1+t2) + 55 (t3) + 1039 (t4: 999+40) + 12 (t5) = 1436.
+	const wantTokens = 1436
+	if got := *p3.Samples[0].Tokens; got != wantTokens {
+		t.Fatalf("pasada 3: tokens = %d, want %d — t4 (la truncada completada) NO se contó en el delta: R13d roto", got, wantTokens)
+	}
+	if got := *fresh.Samples[0].Tokens; got != wantTokens {
+		t.Fatalf("fresh: tokens = %d, want %d — t4 (la truncada completada) NO se contó en la lectura completa", got, wantTokens)
+	}
+	if _, ok := p3.States[fuente].Usage["t4"]; !ok {
+		t.Errorf("pasada 3: t4 no está en el estado dedup del delta (la truncada re-parseada no se contó, R13d)")
+	}
+	if _, ok := fresh.States[fuente].Usage["t4"]; !ok {
+		t.Errorf("fresh: t4 no está en el estado dedup de la lectura completa")
+	}
 	if int64(numAttr(p3.Samples[0].Attrs, "turns")) != int64(numAttr(fresh.Samples[0].Attrs, "turns")) {
 		t.Errorf("turns difieren entre delta acumulado y fresh (H1 con estado entre pasadas)")
 	}
 	if int64(numAttr(p3.Samples[0].Attrs, "tool_calls")) != int64(numAttr(fresh.Samples[0].Attrs, "tool_calls")) {
 		t.Errorf("tool_calls difieren entre delta acumulado y fresh")
 	}
-	// El delta re-cuenta: cursor2 → fin; el total acumulado (estado entre
-	// pasadas) es igual a la lectura completa (H1 sin doble conteo).
+	// El delta re-parsea la truncada completada (cursor2 → fin): t4 entra UNA
+	// vez en ambas vías; el total acumulado (estado entre pasadas) es igual
+	// a la lectura completa (H1 sin doble conteo, R13d).
 }
 
 // TestResumeCursorContinua (H5): el RESUME REABRE el mismo archivo con
