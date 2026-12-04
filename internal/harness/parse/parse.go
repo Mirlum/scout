@@ -13,10 +13,13 @@ const (
 // C3, solo-v2 C4, proyección explícita o, G1/G2 como tests, estados E1 D5,
 // R14, D6/X2). Los tests de contrato viven en sqlite_scan_test.go.
 
-// TODO(M1.5, §12 paso 7): jsonl_line_schema con params entries/usageEntry y
-// tolerant: true (líneas no reconocidas → contador unknown_lines, nunca error
-// fatal; alimenta UNKNOWN). Errores de parseo registran offset/hash de
-// posición, JAMÁS la línea cruda (D1).
-//
-// TODO(post-opencode): json_dir_scan para opencode legacy storage/ (§3.1,
+// jsonl_line_schema (§12 paso 7, M1.5): IMPLEMENTADA — ver
+// jsonl_line_schema.go (streaming por offset R13a, tolerancia por línea R13
+// con BOM/CRLF/truncada/D1, dedup H1 con estado acumulado entre pasadas,
+// rutas H3 con candidatas C1, subagentes H2 vía toolUseResult.agentId,
+// known_discarded H5, filtro de non-transcripts H6d, hash de shape A1) y
+// jsonl_line_reader.go (lector streaming). Los tests de contrato viven en
+// jsonl_scan_test.go (fixtures documentales en testdata/fixtures/claude-code).
+
+// TODO(post-claude-code): json_dir_scan para opencode legacy storage/ (§3.1,
 // estrategia de COMPATIBILIDAD D2: desactivada sin dirs JSON de sesiones).
