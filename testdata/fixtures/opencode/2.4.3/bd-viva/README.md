@@ -20,5 +20,9 @@ BD viva en WAL con los datos SOLO en -wal (nunca checkpointeada: wal_autocheckpo
   SOLO en opencode.db-wal (O7: el lector debe ver el WAL; jamás checkpoint
   forzado).
 - **Regeneración:** `go run testdata/fixtures/opencode/gen/gen.go` (sintético,
-  determinista; no requiere la BD del host).
+  determinista; no requiere la BD del host). Matiz sobre "determinista":
+  cierto para el CONTENIDO LÓGICO (mismas filas, ids y métricas en cada
+  regeneración), NO a nivel de BYTES del `-wal` — el header del WAL lleva un
+  salt aleatorio que SQLite escribe al crearlo, así que dos regeneraciones
+  producen WALs que difieren byte a byte (comparar por contenido, no por hash).
 - **Golden:** manifest-expected.json (regenerable con AGENTWATCH_GOLDEN_UPDATE=1).

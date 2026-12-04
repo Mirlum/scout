@@ -621,6 +621,14 @@ func (s *SQLiteScan) assemble(sess SQLiteSession, res *SQLiteScanResult, now tim
 //	         medida en la BD del harness, NO depende del vínculo proceso↔sesión
 //	         de R12).
 //	UNKNOWN  lo deciden los schema issues ANTES de llamar aquí (§1.5).
+//
+// ORDEN DE EVALUACIÓN (nota de revisión): PartsRunning se evalúa ANTES que
+// idle_outcome=failed → un turno fallido reciente con partes colgadas reporta
+// WARNING (running_sin_avance) y enmascara el CRITICAL agent_turn_failed.
+// Trade-off aceptado a propósito: mientras haya partes running la sesión
+// "sigue en curso", y el fallo previo no se eleva por encima de esa señal.
+// El reorden (CRITICAL primero) se decide en el paso 4 SOLO si los fixtures
+// lo justifican; hoy se documenta el comportamiento, no se cambia.
 func deriveEstadoE1(sess *SQLiteSession, nowMs int64, th Thresholds) (model.Estado, string) {
 	fresh := func(ts int64) bool { return ts > 0 && nowMs-ts <= th.StaleAfter.Milliseconds() }
 	switch {
@@ -733,6 +741,13 @@ func fileExists(p string) bool {
 // El -shm se copia solo si existe (su ausencia es el caso G2 del destino, no
 // del snapshot). Es la utilidad para captura de fixtures/doctor; el parser en
 // vivo NUNCA copia: lee la BD in situ en mode=ro.
+//
+// RIESGO (nota de revisión): la copia NO es atómica — los TRES archivos se
+// copian secuencialmente, de modo que un escritor vivo del harness ENTRE
+// copias puede desincronizar .db/-wal (frontera de commits distinta en cada
+// archivo). Por eso solo se usa en captura de fixtures/doctor (momento
+// controlado), jamás en la ruta del parser en vivo; el snapshot resultante se
+// valida por shape/cardinalidad, no por equivalencia byte a byte.
 func CopySQLiteSnapshot(srcDir, dstDir, dbName string) error {
 	src := filepath.Join(srcDir, dbName)
 	if !fileExists(src) {

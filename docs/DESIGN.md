@@ -1,11 +1,50 @@
 # agentwatch — Diseño técnico · Hito 1: "Escala 1, solo local"
 
-- **Estado:** v1.2 — 4 de diciembre de 2026 (v1.1 → v1.2: correcciones de la revisión adversarial del propietario)
+- **Estado:** v1.5 — 4 de diciembre de 2026 (v1.4 → v1.5: decisiones del propietario sobre el análisis opencode — columnas-candidatas, json_extract, deny dura, estados E1, X1/X2, G1/G2)
 - **Alcance del hito:** daemon + CLI en Go, binario único estático, que descubre y reporta el estado de agentes locales de IA corriendo en **claude-code**, **opencode** y **hermes**. Solo lectura. Sin central. Windows / macOS / Linux.
 - **Fuera de alcance (explícito):** push a central (OTLP/ClickHouse, multi-inquilino), canal de comandos (pausar/cambiar modelo/desplegar), adapters ejecutables (WASM/subproceso) implementados, UI web embebida, ingesta OTLP.
 - **Referencias obligatorias:** `managent/RESEARCH-HARNESSES.md` (landscape de harnesses; rutas de sesiones y formatos), `managent/ARCHITECTURE-FLEET.md` §1.3 (contrato de responsabilidad), §2.3 (mapeo de eventos y telemetría, límites S6a, `disk_scrape`), §3.2 (protocolo register/heartbeat/runs), §9 (riesgos y decisiones S1/S7/S11).
-- **Nota sobre rutas:** todas las rutas y formatos de sesión citados provienen de RESEARCH-HARNESSES.md y de la documentación pública de cada harness. Lo no verificado contra una instalación real está marcado **[A VERIFICAR]**; el mecanismo de verificación es la suite de fixtures (§9).
+- **Nota sobre rutas:** todas las rutas y formatos de sesión citados provienen de RESEARCH-HARNESSES.md y de la documentación pública de cada harness. Lo no verificado contra una instalación real está marcado **[A VERIFICAR]**; el mecanismo de verificación es la suite de fixtures (§9). Los hallazgos v1.3 de claude-code (H1–H6) provienen de análisis documental/fuentes verificadas: el host de desarrollo NO tiene claude-code instalado (§12, ORD). Los hallazgos v1.4 de opencode (O1–O7) provienen de análisis empírico REAL del host (sesiones reales en `~/.local/share/opencode`). v1.5 fija las decisiones del propietario sobre ese análisis (D1–D7, C1–C5, X1–X2, G1–G2).
 
+### Changelog v1.4 → v1.5 (decisiones del propietario sobre el análisis opencode)
+| # | Cambio | Sección |
+|---|---|---|
+| D1 | `~/.local/share/opencode` en los TRES sistemas respetando `XDG_DATA_HOME`; `%LOCALAPPDATA%\opencode` = ruta SECUNDARIA solo para detectar "instalado sin datos" | §2.2, §3.3 |
+| D2 | `sqlite_table_scan` = fuente primaria; `json_dir_scan` = estrategia de COMPATIBILIDAD, desactivada si no existen directorios JSON | §2.2, §3.1, §3.3 |
+| D3 | "Instalado" = existencia de DATOS (no PATH ni binario); el muestreo de procesos incluye la app de escritorio | §2.2 |
+| D4 | `confidence: measured` para opencode; `cost = 0.0` se guarda como 0 REAL (dato válido), no como "sin dato" | §2.2, §3.3 |
+| D5/C5 | Estados E1 específicos opencode (OK / WARNING / CRITICAL con motivo propio `agent_turn_failed` / UNKNOWN) | §1.5, §2.2 |
+| D6 | Subagentes vía `parent_id` resueltos en el modelo (`agents.parent_agent_id`) | §5, §7 |
+| D7 | Introspección con `PRAGMA table_info` en runtime; criterio de versión REEMPLAZADO por capacidades del esquema | §3.1, §2.2 |
+| C1 | Columnas con alternativas (listas ordenadas) + plan de lectura; `versions` pierde sentido → hash del schema; aplicado también a claude-code | §3.1, §3.3 |
+| C2 | Extracción DENTRO de SQLite (`json_extract` en la propia SQL; contenido jamás en memoria); [A VERIFICAR] JSON1 en modernc + plan B | §3.1, §3.3, R16 |
+| C3 | Deny-list dura + regla de carga rechazante; canario ampliado (`credential.value`, `service.json` password) | §3.1, §9.2 |
+| C4 | Solo tablas v2 (congeladas PROHIBIDAS); test de regresión de no-duplicación | §2.2, §3.1, §9.2 |
+| X1 | Puerto solo desde cmdline o tablas del sistema leídas SIN conectar (netstat sí, conectar no — alineación S11) | §2.2, R15 |
+| X2 | "Agentes" en `status` = sesiones RAÍZ; hijos anidados bajo su padre (`--all`); el modelo conserva la relación | §5, §7 |
+| G1 | Las reglas de lectura quedan como TESTS de la estrategia | §9.3, §3.1 |
+| G2 | Fixture `-wal` SIN `-shm` (harness cerrado) + pre-check FAIL-CLOSED (hallazgo verificado en el host: modernc en mode=ro SÍ abre y CREA el `-shm` — recuperación wal-index; re-verificación por plataforma en CI [A VERIFICAR]) | §9.1, §3.1, R10 |
+### Changelog v1.3 → v1.4 (análisis empírico REAL de opencode en el host)
+| # | Cambio | Sección |
+|---|---|---|
+| O1 | Ruta del data dir: XDG POSIX incluso en Windows, resuelto sobre `%USERPROFILE%` (`~/.local/share/opencode` — VERIFICADO); `%LOCALAPPDATA%` DESCARTADO como data dir; CLI embebida en `%APPDATA%\ai.opencode.desktop\cli\<version>` (no en PATH); puerto de `serve` DINÁMICO (por PID→netstat, nunca asumir 4096) | §2.2, §2.4, §3.3, R15 |
+| O2 | Fuente viva = SQLite único (migración JSON→SQLite COMPLETA; `storage/` = detrito); contenido real del data dir (db 78 MB WAL, -wal 17 MB activo, log/, snapshot/, shell/, bin/); `json_dir_scan` queda LEGACY pre-1.2 fuera del hito | §2.2, §3.3 |
+| O3 | Doble mundo v1/v2: `session`/`message`/`part` congeladas al migrar, vivas `session_v2`/`session_message`/`session_part`; NO unir (ids `ses_` duplicados); leer SOLO v2 | §2.2, §3.3, R14 |
+| O4 | Introspección de schema en runtime (`PRAGMA table_info`; 4 sistemas de marcado de migración: `migration` 65 ids, `__drizzle_migrations` 6, `kv.migration.v1-v2`, `storage/migration`); jamás DDL fijo ni `SELECT *` (proyección explícita) | §3.1, §9.2 |
+| O5 | Shape real (`session_v2`/`session_message`/`session_part`/`project`) y manifiesto opencode REAL con allow/deny quirúrgicos (deny: secretos, contenido, kv, tablas v1, event/event_sequence, blobs) | §2.2, §3.3, §9.2 |
+| O6 | Estado derivado: vida histórica (time_busy+idle+idle_outcome), en ejecución AHORA (part tool running / job running / idle outcome), sesión viva por proceso + mtime del `-wal` como latido; subagentes por `parent_id` | §2.2 |
+| O7 | BD viva en WAL: acceso a `-wal`/`-shm` obligatorio (solo `.db` pierde el WAL — confirmado: 17 MB activos); `-wal` huérfanos = datos atrás en el tiempo; NUNCA checkpoint forzado; `time_*` en epoch-ms | §3.1, R10 |
+| — | Regla de tokens: columnas de `session_v2` = PRIMARY (ya agregadas por sesión); `session_message` solo serie temporal por mensaje (NO doble-contar) | §2.2, §3.3, R14 |
+### Changelog v1.2 → v1.3 (hallazgos empírico/documentales de claude-code + reordenación del plan)
+| # | Cambio | Sección |
+|---|---|---|
+| ORD | Reordenación del plan: opencode PRIMER parser (sesiones reales en el host Windows: `~/.local/share/opencode`); claude-code segundo con fixtures documentales marcados `schema_unverified` hasta captura real (el host NO tiene claude-code instalado) | §12, §9.1, §9.3, §2 (intro) |
+| H1 | Deduplicación de `usage` por `message.id` (un turno API = N líneas `assistant` con el MISMO usage; sumar naive multiplica por nº de bloques — error de orden de magnitud): `params.dedup_key` | §2.1, §3.1, §3.3, §9.1 |
+| H2 | Subagentes reubicados: `<session-uuid>/subagents/agent-<agentId>.jsonl` (`isSidechain: true`); enlace por `toolUseResult.agentId` (no `sourceToolAssistantUUID`); subtrabajo = existencia/crecimiento del subdirectorio; fuente adicional en el manifiesto | §2.1, §3.3 |
+| H3 | Rutas de campos reales: `message.model`, `message.usage` (input/output/cache_read/cache_creation); `cost`/`duration` NO existen → `cost_source: none`; `allow` candidata documental | §2.1, §3.3 |
+| H4 | Slug de proyecto con PÉRDIDA TOTAL (todo no-alfanumérico → `-`, truncate 200 + hash base-36; colisionable): `project_hash` desde `cwd`, nunca desde el slug; cursor/`agent_id` por archivo | §2.1, §3.3, §6.2, R5 |
+| H5 | Sin registro terminal de sesión; resume REABRE el mismo archivo; "terminado" = mtime; doble semántica `type: user`; tipos bookkeeping conocidos-pero-descartados | §2.1, §3.1 |
+| H6 | Robustez del parser JSONL: streaming por offset (líneas de cientos de KB/MB), BOM/CRLF, última línea truncada, non-transcripts filtrados, subagentes ausentes = dato | §3.1, §9.1, R13 |
 ### Changelog v1.1 → v1.2 (revisión adversarial del propietario)
 | # | Cambio | Sección |
 |---|---|---|
@@ -140,6 +179,7 @@ Cada muestra (`samples.estado`) lleva uno de cuatro estados. Es el contrato visi
 Reglas del contrato:
 - **UNKNOWN es honestidad, no error:** un estado UNKNOWN nunca se degrada a OK por silencio; `status`/`doctor` lo muestran con su motivo (`status_reason`: `schema_unverified` | `schema_drift` | `source_unreadable` | `daemon_not_running` | `stale`).
 - **El estado no quedó congelado con la muestra (v1.2, C1):** el estado se calcula al escribir la muestra, pero `status`/`doctor` lo re-evalúan en LECTURA: (a) edad de la última muestra vs `stale_after` (config) → UNKNOWN con motivo `stale`; (b) lock/liveness del daemon (archivo de lock con PID, C2) → UNKNOWN con motivo `daemon_not_running`. Sin daemon vivo NINGUNA lectura muestra OK eterno. Las filas de `samples` conservan el estado original (la historia no se reescribe); la re-evaluación es de presentación.
+- **Motivos específicos por harness (v1.5, E1/D5):** los 5 motivos globales (`schema_unverified` | `schema_drift` | `source_unreadable` | `daemon_not_running` | `stale`) describen por qué una LECTURA no es confiable. Un harness puede aportar motivos PROPIOS con base medida en su propia BD: opencode define **`agent_turn_failed`** (CRITICAL por `idle_outcome = failed` en un turno reciente — fallo del AGENTE, no del observador; NO depende del vínculo proceso↔sesión de R12: mejora real frente a claude-code). Conviven: un motivo global anula la confianza de la muestra; uno específico describe el estado del agente con datos del harness.
 - La razón (por qué ese estado) viaja siempre junto al estado; el estado sin motivo no es una muestra válida.
 - `confidence` acompaña a cada muestra (§5): `measured` (valores leídos directamente de la fuente) o `estimated` (derivados: p. ej. tokens reconstruidos por diferencia de acumulados, costo estimado por pricing, liveness inferida por reconciliación en lugar de evento observado).
 - **Asociación proceso↔sesión (v1.2, A2):** los procesos de los harnesses son `node`/`python` genéricos: (a) la corroboración a nivel de HARNESS ("¿hay algún proceso vivo de este harness?") está garantizada; (b) la asociación por SESIÓN es best-effort y SOLO cuando el `cwd` del proceso permite enlazarla — el `cwd` puede no estar disponible (permisos/OS); (c) `doctor` reporta explícitamente cuándo la asociación por sesión no está disponible y qué se pierde: el CRITICAL por sesión degrada a corroboración por harness (nunca se emite un CRITICAL por sesión sin enlace verificado; si se emite, es `confidence: measured`).
@@ -148,7 +188,7 @@ Reglas del contrato:
 
 ## 2. Matriz de descubrimiento: harness × OS
 
-> Prioridad de implementación (Plan de construcción, §12): **claude-code → opencode → hermes**. Hermes queda especificado aquí desde ya, pero entra después de que los dos primeros estén validados (decisión del propietario: MVP de 3 harnesses, construcción escalonada).
+> Prioridad de implementación (Plan de construcción, §12; v1.3 ORD): **opencode → claude-code → hermes** — el host de desarrollo Windows NO tiene claude-code instalado (sus fixtures serían documentales) pero SÍ tiene sesiones reales de opencode (`~/.local/share/opencode`); hermes queda especificado desde ya y entra después de que los dos primeros estén validados (MVP de 3 harnesses, construcción escalonada).
 
 ### 2.0 Reglas transversales de resolución de rutas
 
@@ -161,31 +201,35 @@ Reglas del contrato:
 
 | Aspecto | Detalle |
 |---|---|
-| **Detectar que corre** | (1) *Señal primaria:* actividad FS en `~/.claude/projects/<proyecto>/*.jsonl` con mtime < umbral `active_threshold` (default 90 s, configurable). (2) *Corroboración:* proceso cuyo nombre de ejecutable o línea de comando matchea `claude` (node wrapper; patrones **[A VERIFICAR]** contra instalación real: `claude`, `claude.exe`, `node .../claude`). Ambas señales se registran; `status` usa la FS como verdad. |
+| **Detectar que corre** | (1) *Señal primaria:* actividad FS en `~/.claude/projects/<proyecto>/*.jsonl` (y `<session-uuid>/subagents/*.jsonl`, H2) con mtime < umbral `active_threshold` (default 90 s, configurable). (2) *Corroboración:* proceso cuyo nombre de ejecutable o línea de comando matchea `claude` (node wrapper; patrones **[A VERIFICAR]** contra instalación real: `claude`, `claude.exe`, `node .../claude`). Ambas señales se registran; `status` usa la FS como verdad. |
 | **Rutas Windows** | Transcripts: `%USERPROFILE%\.claude\projects\<proyecto>\<session-uuid>.jsonl`. Config: `%USERPROFILE%\.claude\settings.json`. **[A VERIFICAR]** que no exista variante bajo `%LOCALAPPDATA%` según instalador/npm. |
 | **Rutas macOS/Linux** | `~/.claude/projects/<proyecto>/*.jsonl` (idéntico). **[A VERIFICAR]** en macOS permisos TCC si el directorio del usuario está protegido (no debería para `~/.claude`, pero se verifica en CI mac). |
-| **`<proyecto>` (slug)** | Codificación de la ruta del proyecto (separadores sustituidos). La regla exacta **[A VERIFICAR]**: el extractor NUNCA persiste el slug en claro — lo convierte a `project_hash` con la clave local (§6.2); si el JSONL expone `cwd` en sus entradas, se usa como insumo del hash, no como texto persistido. |
-| **Fuente** | JSONL: un archivo por sesión; append-only. Cursor = offset por archivo (resume sin reparse); el watcher vigila el directorio contenedor. |
-| **Campos extraídos (allowlist)** | session_id (nombre de archivo), modelo (campo `model` de las entradas con usage), tokens in/out por entrada de uso y acumulados, costo USD si el transcript lo expone (si no: 0 + `cost_source: none`), timestamps de inicio/última actividad, conteo de tool calls por tipo de entry, estado del contrato §1.5, `project_hash` (nunca la ruta en claro). `source: disk_scrape` (denominación de ARCHITECTURE-FLEET §2.3). |
+| **`<proyecto>` (slug) — v1.3, H4** | El slug sustituye TODO carácter no alfanumérico por `-` (y si excede 200 chars trunca + hash base-36): **IRREVERSIBLE** — un `-` del nombre es indistinguible de un separador y dos rutas distintas pueden colisionar en el mismo slug. NORMA: `project_hash` se computa desde el `cwd` de las líneas (nunca desde el slug); el cursor/`agent_id` es por ARCHIVO (session-uuid), jamás por slug. |
+| **Fuente (v1.3, H5)** | JSONL: un archivo por sesión; append-only. **Sin registro terminal:** no hay entrada de "resultado final"; el archivo simplemente deja de crecer, y al hacer resume se REABRE el mismo archivo (mismo session-uuid; el JSONL puede abarcar días) → "terminado" solo significa "hace > threshold que no crece" (mtime). Cursor = offset por archivo (session-uuid), jamás por slug (H4); el watcher vigila el directorio contenedor. |
+| **Campos extraídos (allowlist) — v1.3, H3** | session_id (nombre de archivo, = `sessionId`), modelo en `message.model` (NO top-level), `usage` en `message.usage` con CUATRO contadores enteros: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` — con dedup por `message.id` (H1). **`cost`/`duration` NO existen en el transcript** → `cost_source: none` + cómputo local por tabla de precios si se quiere. Otros top-level reales: `type`, `uuid`, `parentUuid`, `timestamp` (ISO 8601 con ms y Z), `sessionId`, `cwd` (insumo del hash, jamás persistido en claro), `gitBranch`, `version` (del CLI que escribió la línea — insumo de drift), `isSidechain`. Estado del contrato §1.5. `source: disk_scrape` (ARCHITECTURE-FLEET §2.3). |
+| **Subagentes (v1.3, H2)** | Builds 2.1.x NO intercalan sidechains en el archivo principal: todas las líneas del principal llevan `isSidechain: false` y cada subagente vive en `<session-uuid>/subagents/agent-<agentId>.jsonl` (líneas con `isSidechain: true`; `agentId` = nombre de archivo). El enlace padre→subagente está en `toolUseResult.agentId` del tool_result de la llamada `Agent` (antes `Task`); **`sourceToolAssistantUUID` NO es el puntero de spawn**. Leer solo el principal subestima el trabajo silenciosamente → el manifiesto declara el subdirectorio `subagents/` como fuente adicional del mismo harness (el watcher por directorios ya lo cubre); subtrabajo = existencia/crecimiento del subdirectorio. |
+| **Tipos de entrada (v1.3, H5)** | El set de tipos cambia entre versiones (≈15; ~10 son bookkeeping sin métricas: `summary`, `attachment`, `ai-title`, `custom-title`, `agent-name`, `permission-mode`, `file-history-snapshot`, …) → `params.entries` los lista como conocidos-pero-descartados para no inflar `unknown_lines`. Doble semántica de `type: user`: prompt humano (`message.content` string) vs tool_result (`message.content[0].type = tool_result` + `toolUseResult` top-level) — el fieldmap lo declara aunque solo se extraigan métricas. |
 | **OTel** | Claude Code exporta `claude_code.token.usage` y `claude_code.cost.usage` vía OpenTelemetry. En hito 1 NO se consume (implica receptor de red). Queda registrado como fuente futura para la central. |
-| **Riesgo de versión** | El schema por línea del JSONL cambia entre versiones (campos de usage, tipos de entry). Mitigación: parser `jsonl_line_schema` tolerante (§3.1), fixtures por versión (§9.1), estado UNKNOWN con motivo `schema_drift` (§1.5, §9.5). |
+| **Riesgo de versión** | El schema por línea del JSONL cambia entre versiones (campos de usage, tipos de entry); el top-level `version` (del CLI que escribió la línea) es insumo directo de drift (H3). H1/H2/H3/H5 son dependientes de versión y se validan por fixtures; **H1 es crítico: sin dedup los tokens se multiplican por el nº de bloques de stream**. Mitigación: parser `jsonl_line_schema` tolerante (§3.1), fixtures por versión (§9.1), estado UNKNOWN con motivo `schema_drift` (§1.5, §9.5). |
 
 ### 2.2 opencode (Anomaly)
 
 | Aspecto | Detalle |
 |---|---|
-| **Detectar que corre** | (1) *Señal primaria:* actividad FS en el data dir (`opencode.db` WAL / `storage/*.json`). (2) *Corroboración:* proceso `opencode` (incluye modo `opencode serve`). No se sondea el puerto HTTP local: prohibición de red; el modo serve se infiere de la línea de comando del proceso si coincide. |
-| **Rutas Windows** | Data dir: `%LOCALAPPDATA%\opencode\` **[A VERIFICAR contra la versión real instalada]** — la investigación documenta `~/.local/share/opencode` (Linux/macOS); en Windows la resolución del data dir por el binario npm no está verificada. |
-| **Rutas macOS/Linux** | `~/.local/share/opencode/` (respeta `XDG_DATA_HOME`). Dos generaciones de persistencia: legacy `storage/` (un JSON por session/message/part) y, **desde v1.2**, SQLite `opencode.db` con tablas `session`, `message` (columna `data` JSON), `part` (data JSON), `todo`, `permissions`, `projects`, `events`. |
-| **Estrategia dual JSON/SQLite** | El manifiesto declara **ambas** fuentes con `if_exists: skip`; el extractor prioriza `opencode.db` si existe y usa `storage/` como fallback (instalaciones pre-1.2). La selección se reevalúa en cada reconciliación (migración in-place de un harness actualizándose). |
-| **Campos extraídos (allowlist)** | session_id, `project_hash` (del project_id/ruta — nunca en claro), modelo (del `data` JSON del message), tokens in/out, costo si disponible, timestamps, conteo de parts por tipo (proxy de tool calls), estado del contrato §1.5. |
-| **Riesgo de versión** | El punto de mayor riesgo del hito: transición JSON→SQLite (v1.2) y schema interno de tablas no cubierto por contrato público. Mitigación: fixtures de ambas generaciones, UNKNOWN por drift, manifiestos versionados (`versions: ["1.2+"]` y fallback pre-1.2). |
+| **Detectar que corre (v1.4, O1)** | (1) *Señal primaria:* actividad FS en `~/.local/share/opencode/opencode.db` y su `-wal` (mtime del WAL = mejor "latido": datos recientes pueden vivir SOLO en el WAL). (2) *Corroboración:* opencode en Windows NO está en PATH — la instalación viva es la desktop app con CLI embebida en `%APPDATA%\ai.opencode.desktop\cli\<version>\opencode-cli.exe` (patrones: `opencode-cli.exe`, `OpenCode.exe`, `opencode-pty.exe`, tolerantes a versión). El puerto de `serve` es DINÁMICO y solo es señal si sale de la LÍNEA DE COMANDOS del proceso (cmdline legible) o de tablas del SISTEMA leídas sin conectar — netstat SÍ (lee tablas del SO), conectarse al puerto NO (X1/S11); jamás asumir 4096 ni abrir una conexión para "descubrir" el puerto: si solo se puede saber conectando, queda fuera. La FS sigue siendo la verdad. **"Instalado" (D3) = existencia de DATOS** (`~/.local/share/opencode` con `opencode.db`), no PATH ni binario; el muestreo incluye la app de escritorio (`OpenCode.exe`). |
+| **Rutas Windows — v1.4, O1 (VERIFICADO en el host)** | opencode usa paths estilo XDG POSIX **incluso en Windows**, resueltos sobre `%USERPROFILE%`: data dir real `~/.local/share/opencode` (= `%USERPROFILE%\.local\share\opencode`), cache `~/.cache/opencode`, config `~/.config/opencode`. **D1:** `~/.local/share/opencode` se resuelve en los TRES sistemas respetando `XDG_DATA_HOME`; `%LOCALAPPDATA%\opencode` queda como ruta SECUNDARIA solo para detectar "instalado sin datos" (contiene una instalación vieja de binarios sin datos). |
+| **Rutas macOS/Linux (v1.4, O2)** | `~/.local/share/opencode/` (respeta `XDG_DATA_HOME`). Contenido real del data dir: `opencode.db` (78 MB, `journal_mode=wal`), `-wal` ACTIVO no checkpointeado (17 MB), `-shm`, `log/` (texto plano con `run=<id>`, no JSON), `snapshot/` (blobs git), `shell/` (.out por sesión), `bin/` (cache tooling). La migración JSON→SQLite está COMPLETA: `storage/` es solo detrito (marcador de migración "2", `session_diff` vacíos). |
+| **Doble mundo v1/v2 (v1.4, O3)** | Las tablas `session`, `message`, `part` quedaron CONGELADAS al instante de la migración (timestamps idénticos); las vivas son `session_v2`, `session_message`, `session_part`. **NO unir v1+v2**: los ids `ses_` de v1 existen también como filas v2 migradas → duplicados. Regla del parser (C4): **leer SOLO `session_v2`, `session_message`, `session_part`**; las congeladas `session`, `message`, `part` quedan PROHIBIDAS — test de regresión de no-duplicación (§9.2). `json_dir_scan` queda como estrategia de COMPATIBILIDAD pre-1.2 (D2): desactivada si no existen directorios JSON de sesiones (en el host no existen); se conserva especificada como capacidad de la capa declarativa (§3.1). |
+| **Shape real (v1.4, O5)** | `session_v2` (57 filas, tabla plana — vive casi todo): `id` (`ses_…`, 30 chars), `project_id` (FK 40-hex o `global`), `parent_id` (subagentes/child; 45/57 poblado), `directory` (FORWARD slashes incluso en Windows — no normalizar asumiendo `\`), `title`, `version`, `agent`, `model`, `cost` (REAL DEFAULT 0 — agregado por sesión; **D4: `cost = 0.0` es DATO VÁLIDO (0 REAL, no "sin dato") y `confidence: measured` para opencode**; no asumir >0), `tokens_input/_output/_reasoning/_cache_read/_cache_write` (ya agregados por sesión), `time_*` en epoch MILISEGUNDOS, `idle_outcome` (`succeeded`\|`failed`), `time_archived` NO poblado aquí (no confiar en él para "terminada"). `session_message` (5801): `id` (`msg_…`), `session_id` FK, `type` (enum: assistant/user/idle/synthetic/system/agent-switched/model-switched/compaction), `seq`, `time_*` epoch-ms, `data` JSON (time{...}, model{providerID,id,variant} — modelo POR MENSAJE, content LISTA — jamás, tokens{input,output,reasoning,cache{read,write}} — sin total en v2, cost INT, finish/rawFinish, outcome solo en `idle`, snapshot) — parseo QUIRÚRGICO de claves declaradas, jamás el objeto completo. `session_part` (1191): PK (message_id, ordinal), `type` (tool/reasoning/text), `call_id`, data JSON tool `{id, name, executed, state.status}` — jamás `state.input/content/error/text`. `project`: id, worktree (forward-slashes), vcs (NULL\|git), time_*. **Deny OBLIGATORIO:** `credential.value`, `account.*_token`/secrets, `session_share.secret`, todo lo de contenido (`content`, `text`, `state.input/content/error`, `todo.content`), `kv` completo, tablas v1 congeladas, `event`/`event_sequence`, blobs. |
+| **Estado derivado (v1.4, O6)** | El estado de sesión NO es un campo: se deriva de (a) vida histórica: `time_busy` + `time_idle`+`idle_outcome` (fin de turno observado) + `time_created`/`time_updated`; (b) en ejecución AHORA: part `tool` con `state.status='running'`, `job.status='running'` (kind subagent), `session_message.type='idle'` con `outcome` como fin de turno; (c) sesión viva por proceso: `opencode-cli.exe`/`OpenCode.exe`/`opencode-pty.exe` + puerto solo vía cmdline del proceso o netstat leído SIN conectar (X1/S11) + mtime del `-wal` como proxy de actividad de escritura. Subagentes: `parent_id` (v2; **D6:** resueltos en el modelo como `parent_agent_id`, §5). |
+| **Estados E1 (v1.5, D5/C5 — específicos opencode, a validar con fixtures)** | **OK:** hay partes `running`, o el WAL/`time_idle` muestran actividad reciente, o la sesión terminó con `succeeded`. **WARNING:** partes `running` sin avance del WAL por más del umbral — NOTA (v1.5): el "avance del WAL" se mide por-SESIÓN usando `time_updated` de la sesión como PROXY (no el mtime global del archivo `-wal`: es por-sesión y evita acoplar el estado de una sesión al latido de otras). **CRITICAL:** `idle_outcome = failed` en un turno reciente — motivo PROPIO **`agent_turn_failed`** (fallo del AGENTE, no del proceso; base medida en la propia BD, NO depende del vínculo proceso↔sesión de R12: mejora real frente a claude-code — los estados específicos por harness se derivan de datos que el harness expone). **UNKNOWN:** esquema no reconocido o fuente ilegible. |
+| **Riesgo de versión (v1.4, O4)** | El schema de opencode evoluciona con columnas añadidas inline y tiene CUATRO sistemas de marcado de migración (tabla `migration` con 65 ids, `__drizzle_migrations` con 6, `kv.migration.v1-v2`, archivo `storage/migration`) → el DDL es instable por diseño. Mitigación: introspección en runtime y REEMPLAZO del criterio de versión por CAPACIDADES del esquema (D7; §3.1 h/k), validación por presencia, fixtures reales del host (1.2.24→2.4.3), UNKNOWN por `schema_drift`/`schema_unverified`. |
 
 ### 2.3 hermes (Nous Research)
 
 | Aspecto | Detalle |
 |---|---|
-| **Nota de prioridad** | Especificado completo aquí; la **construcción entra después de claude-code y opencode** (§12). |
+| **Nota de prioridad** | Especificado completo aquí; la **construcción entra después de opencode y claude-code** (§12). |
 | **Detectar que corre** | (1) *Señal primaria:* actividad FS en `~/.hermes` (state.db / WAL). (2) *Corroboración:* proceso `hermes` (python; incluye `hermes acp`). |
 | **Rutas Windows** | `%USERPROFILE%\.hermes\state.db` **[A VERIFICAR]** — hermes es Python; asume convención `~/.hermes`, no confirmado en Windows. |
 | **Rutas macOS/Linux** | `~/.hermes/state.db` (SQLite; sesiones listables/reanudables — RESEARCH §2.6), `~/.hermes/config.yaml`, `~/.hermes/.env`. |
@@ -198,7 +242,7 @@ Reglas del contrato:
 | | Windows | macOS | Linux |
 |---|---|---|---|
 | **claude-code** | `%USERPROFILE%\.claude\projects\...` JSONL; proceso `claude` [A VERIFICAR] | `~/.claude/projects/...` JSONL (TCC a verificar en CI) | `~/.claude/projects/...` JSONL |
-| **opencode** | `%LOCALAPPDATA%\opencode\` [A VERIFICAR]; dual JSON/SQLite | `~/.local/share/opencode/` dual JSON/SQLite | `~/.local/share/opencode/` dual JSON/SQLite |
+| **opencode** | `~/.local/share/opencode/` SQLite v2 (XDG sobre USERPROFILE — O1, **VERIFICADO**; `%LOCALAPPDATA%` descartado) | `~/.local/share/opencode/` SQLite v2 (dual solo como legacy) | `~/.local/share/opencode/` SQLite v2 (dual solo como legacy) |
 | **hermes** | `%USERPROFILE%\.hermes\state.db` [A VERIFICAR] | `~/.hermes/state.db` SQLite | `~/.hermes/state.db` SQLite |
 | **Eventos FS** | ReadDirectoryChangesW (recursivo nativo, por directorio) | kqueue vía fsnotify (SIN FSEvents: requiere cgo); hot set + reconciliación (§2.5) | inotify vía fsnotify (por directorio + hot set) |
 | **Procesos** | Toolhelp32 vía gopsutil | sysctl/KINFO vía gopsutil | /proc vía gopsutil |
@@ -221,7 +265,7 @@ Estructura consolidada del manifiesto (v1.1):
 
 ```yaml
 harness: <id>                       # claude-code | opencode | hermes
-versions: ["*"]                     # rangos de versión del harness; CADA versión se valida por fixtures (§9.1)
+versions: ["*"]                     # OPCIONAL (v1.5, C1): el criterio real es el HASH DEL ESQUEMA observado contra fixtures (schema_observations)
 paths:                              # directorios raíz por OS — el watcher vigila DIRECTORIOS, no archivos
   linux:   [...]
   darwin:  [...]
@@ -229,15 +273,15 @@ paths:                              # directorios raíz por OS — el watcher vi
 strategy: jsonl_line_schema | sqlite_table_scan | json_dir_scan   # ver estrategias abajo
 params: {...}                       # parámetros de la estrategia (por harness)
 allow: [<campos permitidos>]        # allowlist: todo lo demás se descarta en redact (§6.2)
-hash: [project_slug]                # campos que redact convierte a hash con la clave local (§6.2)
+hash: [<campos>]                    # campos que redact convierte a hash con la clave local (§6.2; claude-code: `cwd`, H4)
 capabilities: [observe]             # luego: pause, switch_model (§4)
 exec: null                          # reservado para WASM o subproceso (§3.2); != null → rechazado en hito 1
 ```
 
 **Estrategias de parser builtin** (lo declarativo NO es un lenguaje de scripting; son 3 estrategias Go parametrizables que cubren el 80 %):
 
-1. `jsonl_line_schema` — JSONL de transcript (claude-code). Parámetros: `entries` (map `entry.type → fieldmap`), `usageEntry` (qué tipo de entrada contiene usage/costo), `tolerant: true` (líneas no reconocidas → contador `unknown_lines`, nunca error fatal; alimenta estado UNKNOWN).
-2. `sqlite_table_scan` — SQLite de sesión (opencode.db, state.db). Parámetros: `tables` (nombre + columnas), `jsonColumns` (columnas JSON con fieldmap interno), `orderBy` (columna incremental para cursor: rowid/timestamp). **Reglas de acceso a SQLite ajeno (v1.1):** (a) apertura **solo lectura** con URI `file:...?mode=ro`; (b) `busy_timeout` (default 2000 ms, configurable); (c) **nunca** se ejecutan pragmas que escriben ni checkpoints forzados (`wal_checkpoint`, `journal_mode`, `VACUUM` prohibidos); (d) **nunca** se escribe en la BD del harness (ni siquiera tablas temporales en ella); (e) como las BD de los harnesses están en modo **WAL**, la lectura concurrente **no bloquea** al proceso del harness ni es bloqueada por él: agentwatch lee una snapshot consistente sin pedir lock exclusivo; (f) si la BD no está en WAL (journal rollback) y está bloqueada por el harness → error capturado → muestra UNKNOWN con motivo `source_unreadable` + reintento diferido por la reconciliación (sin retry agresivo); (g) leer una BD VIVA en WAL exige acceso de lectura también a `-wal` y `-shm`: agentwatch requiere permisos de lectura sobre los TRES archivos (`.db`, `-wal`, `-shm`) — POSIX (chmod/grupo/directorio), Windows (FILE_SHARE_READ), macOS (TCC si aplica); **`immutable=1` está PROHIBIDO sobre BD vivas** (solo válido para snapshots congeladas, p. ej. fixtures); si faltan `-wal`/`-shm` o el permiso → UNKNOWN `source_unreadable` (D2).
+1. `jsonl_line_schema` — JSONL de transcript (claude-code). Parámetros: `entries` (map `entry.type → fieldmap`; los tipos bookkeeping sin métricas se declaran como conocidos-pero-descartados para no inflar `unknown_lines`, H5), `usageEntry`, `dedup_key` (v1.3, H1: campo de deduplicación del usage, default `message.id`), `tolerant: true` (líneas no reconocidas → contador `unknown_lines`, nunca error fatal; alimenta estado UNKNOWN). **Reglas del extractor (v1.3, H1/H6):** (a) **deduplicación de `usage`**: un turno de API se escribe como varias líneas `assistant` consecutivas (una por bloque de stream) y TODAS repiten el mismo `usage` — sumar naive multiplica por el nº de bloques (error de orden de magnitud; ratio cache_read/output real llega a cientos): el extractor agrupa por `dedup_key` (default `message.id`) y se queda con el ÚLTIMO valor visto; (b) **parseo streaming por offset**, jamás cargar el archivo entero (líneas normales de cientos de KB/MB con contenido completo); redacción por campos, nunca sobre la línea cruda (D1); (c) tolerar BOM inicial y CRLF/LF sin romper los offsets del cursor; (d) última línea truncada (append concurrente) → re-parseo desde el offset guardado en la próxima reconciliación; (e) archivos non-transcript compartiendo el directorio del slug → filtrar `*.jsonl` con nombre-uuid y tolerar el resto sin alarmar; (f) subagentes ausentes silenciosamente → su ausencia es dato, no fallo (H2).
+2. `sqlite_table_scan` — SQLite de sesión (opencode.db, state.db). Parámetros: `tables` (nombre + columnas), `jsonColumns` (columnas JSON con fieldmap interno), `orderBy` (columna incremental para cursor: rowid/timestamp). **Reglas de acceso a SQLite ajeno (v1.1):** (a) apertura **solo lectura** con URI `file:...?mode=ro`; (b) `busy_timeout` (default 2000 ms, configurable); (c) **nunca** se ejecutan pragmas que escriben ni checkpoints forzados (`wal_checkpoint`, `journal_mode`, `VACUUM` prohibidos); (d) **nunca** se escribe en la BD del harness (ni siquiera tablas temporales en ella); (e) como las BD de los harnesses están en modo **WAL**, la lectura concurrente **no bloquea** al proceso del harness ni es bloqueada por él: agentwatch lee una snapshot consistente sin pedir lock exclusivo; (f) si la BD no está en WAL (journal rollback) y está bloqueada por el harness → error capturado → muestra UNKNOWN con motivo `source_unreadable` + reintento diferido por la reconciliación (sin retry agresivo); (g) leer una BD VIVA en WAL exige acceso de lectura también a `-wal` y `-shm`: agentwatch requiere permisos de lectura sobre los TRES archivos (`.db`, `-wal`, `-shm`) — POSIX (chmod/grupo/directorio), Windows (FILE_SHARE_READ), macOS (TCC si aplica); **`immutable=1` está PROHIBIDO sobre BD vivas** (solo válido para snapshots congeladas, p. ej. fixtures); si faltan `-wal`/`-shm` o el permiso → UNKNOWN `source_unreadable` (D2); (h) **introspección de schema en runtime (v1.4, O4):** `PRAGMA table_info` + validación por PRESENCIA de tablas/columnas esperadas, jamás DDL hardcodeado (opencode evoluciona con columnas añadidas inline y tiene CUATRO sistemas de marcado de migración); falta lo esperado → UNKNOWN `schema_drift`/`schema_unverified`; (i) **jamás `SELECT *` (v1.4, O4/O5):** proyección explícita de columnas (hay JSON de 14 MB en `kv` y `part.data` con textos de 14k+ chars) y parseo quirúrgico de SOLO las claves JSON declaradas, jamás el objeto completo; (j) **-wal huérfanos (v1.4, O7):** si el proceso del harness murió dejando `-wal`/`-shm`, el read-only puede no ver los datos del WAL → datos "atrás en el tiempo" hasta que alguien checkpointee; NUNCA forzar checkpoint (prohibición de (c) se mantiene); timestamps epoch-ms en todas las columnas `time_*`; (k) **columnas candidatas, no DDL (v1.5, C1/D7):** el manifiesto describe cada dato como lista ORDENADA de columnas candidatas; al arrancar, el parser inspecciona (`PRAGMA table_info`) qué existe y construye un PLAN DE LECTURA — columna crítica faltante → UNKNOWN con motivo `schema_drift`; opcional faltante → campo vacío; el campo `versions` del manifiesto pierde sentido (los datos reales mezclan 1.2.24→2.4.3): el criterio es el HASH DEL ESQUEMA contra los fixtures conocidos (`schema_observations`); (l) **extracción DENTRO de SQLite (v1.5, C2):** consultas con columnas explícitas y los campos de `session_message.data`/`session_part.data` obtenidos con `json_extract` EN LA PROPIA CONSULTA SQL — el contenido (texto, input) NUNCA llega a la memoria del daemon; `kv` fuera de las tablas permitidas (resuelve el JSON de 14 MB). **[A VERIFICAR]:** que el driver puro-Go (`modernc.org/sqlite`) exponga las funciones JSON de SQLite — plan B si no (comportamiento por defecto hasta confirmar): parseo quirúrgico en Go tras proyección de columnas, lo ya especificado; el diseño NO depende del check sin verificarlo (R16); (m) **deny-list dura (v1.5, C3):** además de la allowlist, deny explícito (`credential`, `account`, `session_share`, `kv`, `auth.json`, `service.json`); REGLA DE CARGA: se rechaza cualquier manifiesto que referencie esas tablas/archivos (en allow, hash, tables o json_keys); (n) **solo tablas v2 (v1.5, C4):** leer únicamente `session_v2`, `session_message`, `session_part`; PROHIBIDAS las congeladas `session`, `message`, `part`; test de regresión obligatorio de no-duplicación (§9.2); (o) **las reglas de lectura (a)–(j) son TESTS de la estrategia (v1.5, G1, §9.3), no solo notas de diseño; (p) **harness cerrado (v1.5, G2):** con el proceso del harness muerto y WAL sin checkpoint, el `-shm` puede NO existir — HALLAZGO VERIFICADO en el host: `modernc.org/sqlite` en `mode=ro` SÍ abre la BD y CREA el `-shm` (recuperación del wal-index; SQLite upstream devolvería `SQLITE_READONLY_RECOVERY` — diferencia específica del driver puro-Go, re-verificable en CI en mac/linux: **[A VERIFICAR en CI por plataforma]**). Comportamiento ELEGIDO: **fail-closed** — la estrategia NO delega en el driver ni permite la recreación del `-shm` (sería escribir en el árbol del harness): pre-check de acceso a los TRES archivos ANTES de abrir; falta `-wal`/`-shm` → UNKNOWN con motivo `source_unreadable` + reintento por reconciliación (los datos recientes viven SOLO en el WAL: una lectura parcial no se reporta como confiable). El fixture G2 (§9.1) fija el comportamiento elegido y aserciona que los datos del WAL jamás se reportan como frescos.
 3. `json_dir_scan` — legacy opencode `storage/` (un JSON por session/message/part). Parámetros: `layout` (session/message/part), `fieldmaps` por tipo.
 
 Todo lo que no quepa en estas 3 estrategias queda para la **capa ejecutable** (3.2), no se fuerza.
@@ -269,45 +313,161 @@ Habitat previsto (decisión futura, ambos compatibles con binario estático):
 
 ### 3.3 Manifiestos de ejemplo (uno por harness)
 
-**claude-code** (formato consolidado v1.1; los campos exactos de `allow` siguen marcados como incertidumbre a cerrar con fixtures):
-
+**claude-code** (v1.3, H1–H4; el host de desarrollo NO tiene claude-code instalado → manifiesto derivado de análisis documental/fuentes verificadas; la `allow` es la lista CANDIDATA del análisis, incertidumbre a cerrar con fixtures → `schema_unverified` hasta captura real):
 ```yaml
 harness: claude-code
-versions: ["*"]            # cada versión validada por fixtures
+# (v1.5, C1: sin versions — el criterio es el hash del schema observado contra fixtures (schema_observations); ~15 tipos que cambian entre builds)
 paths:
   linux:   ["~/.claude/projects"]
   darwin:  ["~/.claude/projects"]
   windows: ["%USERPROFILE%\\.claude\\projects"]
 strategy: jsonl_line_schema
-allow: [timestamp, model, usage.input_tokens, usage.output_tokens, type]
-hash: [project_slug]
+params:
+  glob: "*.jsonl"                     # nombre-uuid; non-transcripts del dir del slug → tolerados sin alarmar (H6d)
+  dedup_key: message.id               # H1: un turno API = N líneas `assistant` con el MISMO usage → dedup por id, último valor gana
+  usage_at: message.usage             # H3: usage NO es top-level
+  entries:
+    assistant:
+      model: [message.model]             # C1: lista ORDENADA de candidatos (por presencia)
+      usage: [message.usage, usage]      # C1: candidatos (usage top-level en versiones viejas)
+    user: { kind: "doble-semantica" } # H5: prompt humano (content string) vs tool_result (content[0].type + toolUseResult)
+    known_discarded: [summary, attachment, ai-title, custom-title, agent-name,
+                      permission-mode, file-history-snapshot]   # H5: bookkeeping → no inflan unknown_lines
+extra_paths:                          # H2: subagentes del MISMO harness
+  - "<session-uuid>/subagents/agent-<agentId>.jsonl"   # isSidechain: true; agentId = nombre de archivo
+allow: [timestamp, uuid, sessionId, type, isSidechain, agentId, message.id, version,
+        message.model, message.usage.input_tokens, message.usage.output_tokens,
+        message.usage.cache_read_input_tokens, message.usage.cache_creation_input_tokens,
+        toolUseResult.agentId]
+hash: [cwd]                # H4: project_hash desde el CWD de las líneas; NUNCA desde el slug (irreversible/colisionable)
 capabilities: [observe]    # luego: pause, switch_model
 exec: null                 # reservado para WASM o subproceso
+cost_source: none          # H3: cost/duration NO existen en el transcript (cómputo local por tabla de precios si se quiere)
 ```
 
-**opencode** (SQLite v≥1.2 como fuente primaria; legacy `storage/` como fallback pre-1.2):
-
+**opencode** (v1.5, D1–D7/C1–C5: manifiesto REAL con columnas-candidatas, `json_extract` en la SQL, deny dura y estados E1):
 ```yaml
 harness: opencode
-versions: ["1.2+"]
-paths:
-  linux:   ["~/.local/share/opencode"]        # XDG_DATA_HOME respetado
+# (v1.5, C1: sin versions — los datos reales del host mezclan 1.2.24→2.4.3; el criterio es el HASH DEL
+#  ESQUEMA observado contra los fixtures conocidos (schema_observations); el DDL no es contrato)
+installed_check:                         # D3: "instalado" = existencia de DATOS, no PATH ni binario
+  primary:   ["~/.local/share/opencode"]              # datos (D1: se resuelve en las 3 OS respetando XDG_DATA_HOME)
+  secondary: ["%LOCALAPPDATA%\\opencode"]             # D1: SOLO para detectar "instalado sin datos"
+paths:                     # XDG sobre USERPROFILE incluso en Windows (O1, verificado)
+  linux:   ["~/.local/share/opencode"]
   darwin:  ["~/.local/share/opencode"]
-  windows: ["%LOCALAPPDATA%\\opencode"]       # [A VERIFICAR contra la versión instalada]
-strategy: sqlite_table_scan                  # opencode.db; solo lectura (§3.1, reglas e-g)
+  windows: ["~/.local/share/opencode"]
+strategy: sqlite_table_scan                # D2: fuente primaria
 params:
+  db: "opencode.db"                          # journal_mode=wal activo; -wal de 17 MB no checkpointeado (O2/O7)
+  read_only_uri: "file:opencode.db?mode=ro"  # + busy_timeout; exige acceso a -wal/-shm (O7); reglas = tests G1 (§9.3)
+  introspect: true                           # D7/O4: PRAGMA table_info en runtime; jamás DDL fijo
+  columns_as_candidates: true                # C1: cada dato = lista ORDENADA de columnas candidatas → plan de lectura
+  json_extract: true                         # C2: json_extract EN la SQL (contenido jamás en memoria del daemon)
+  json_extract_fallback: surgical            # C2 plan B [A VERIFICAR] JSON1 en modernc (R16): proyección de columnas
+                                             # + parseo quirúrgico en Go de SOLO data
+  tokens_source: session_v2_columns          # O5: PRIMARY = columnas agregadas; session_message solo serie temporal (R14)
   tables:
-    session: { columns: [id, project_id, created_at, updated_at], orderBy: rowid }
-    message: { columns: [id, session_id, data], jsonColumns: { data: {
-      model: "model", tokensIn: "tokens.in", tokensOut: "tokens.out",
-      costUsd: "cost", role: "role" } }, orderBy: rowid }
-allow: [timestamp, model, usage.input_tokens, usage.output_tokens, type]
-hash: [project_slug]
-capabilities: [observe]
-exec: null
-# fallback pre-1.2: segundo manifiesto hermano con
-#   harness: opencode-legacy · versions: ["<1.2"] · strategy: json_dir_scan · paths: .../storage
-# el extractor prioriza la fuente SQLite si existe (§2.2)
+    session_v2:                              # tabla plana: vive casi todo (O5)
+      columns:                               # C1: nombre → lista ORDENADA de columnas candidatas
+        id: [id]
+        project_id: [project_id]
+        parent_id: [parent_id]               # subagentes/child (D6 → parent_agent_id en el modelo)
+        directory: [directory, directory_path]   # ejemplo de candidatas si renombra entre builds
+        title: [title]
+        version: [version]
+        agent: [agent]
+        model: [model]                       # NO es texto plano: es una columna JSON (ver json_extract abajo)
+        cost: [cost]
+        tokens_input: [tokens_input]
+        tokens_output: [tokens_output]
+        tokens_reasoning: [tokens_reasoning]
+        tokens_cache_read: [tokens_cache_read]
+        tokens_cache_write: [tokens_cache_write]
+        time_created: [time_created, created_at]   # ejemplo de alternativa histórica
+        time_updated: [time_updated, updated_at]
+        time_busy: [time_busy]
+        time_idle: [time_idle]
+        idle_outcome: [idle_outcome]
+        time_suspended: [time_suspended]
+        resume_attempts: [resume_attempts]
+        time_compacting: [time_compacting]
+      optional: [tokens_reasoning, tokens_cache_read, tokens_cache_write,
+                 time_suspended, resume_attempts, time_compacting]
+      # C1: columnas NO listadas en `optional` son CRÍTICAS (faltantes → UNKNOWN schema_drift)
+      # Refinamiento documentado (hallazgo de la implementación M1.3b contra datos reales
+      # del host): session_v2.model NO es texto plano — es JSON {"id","providerID","variant"}
+      # → se extrae por json_column (json_extract sobre la PROPIA columna `model`), no
+      # sobre $.data; por eso model sigue en `columns` y las claves van en `json_extract`.
+      json_extract:
+        model_id: { column: model, path: "$.id" }
+        model_provider: { column: model, path: "$.providerID" }
+        model_variant: { column: model, path: "$.variant" }   # [A VERIFICAR con fixtures: presencia de variant entre builds]
+    session_message:                         # serie temporal POR MENSAJE (no fuente de agregados)
+      columns:
+        id: [id]
+        session_id: [session_id]
+        type: [type]
+        seq: [seq]
+        time_created: [time_created]
+        time_updated: [time_updated]
+      json_extract:                          # C2: leído por json_extract EN la SQL (quirúrgico)
+        agent: "$.agent"
+        model_provider: "$.model.providerID"
+        model_id: "$.model.id"
+        model_variant: "$.model.variant"     # [A VERIFICAR con fixtures: presencia de variant]
+        cost: "$.cost"
+        tokens_input: "$.tokens.input"
+        tokens_output: "$.tokens.output"
+        tokens_reasoning: "$.tokens.reasoning"
+        tokens_cache_read: "$.tokens.cache.read"
+        tokens_cache_write: "$.tokens.cache.write"
+        finish: "$.finish"
+        raw_finish: "$.rawFinish"
+        outcome: "$.outcome"                 # solo en type='idle' (fin de turno; E1)
+        time_created: "$.time.created"
+        time_completed: "$.time.completed"
+        time_streamed: "$.time.streamed"
+        time_first_token: "$.time.firstToken"
+      # C2: toda clave fuera de esta lista no existe para el parser (content jamás se proyecta)
+    session_part:                            # actividad de tools (jamás state.input/content/error)
+      columns:
+        message_id: [message_id]
+        ordinal: [ordinal]
+        session_id: [session_id]
+        type: [type]
+        call_id: [call_id]
+      json_extract:
+        part_type: "$.type"
+        name: "$.name"
+        executed: "$.executed"
+        state_status: "$.state.status"
+    project:
+      columns:
+        id: [id]
+        worktree: [worktree]
+        vcs: [vcs]
+        time_created: [time_created]
+        time_updated: [time_updated]
+      json_extract: {}
+deny: [credential, account, session_share, kv, auth.json, service.json,
+       event, event_sequence, session, message, part, storage/*]
+  # C3 deny dura: REGLA DE CARGA — se rechaza cualquier manifiesto que referencie estas tablas/archivos
+  # (en allow, hash, tables o json_keys). C4: session/message/part congeladas PROHIBIDAS.
+allow: [id, version, agent, model, model_id, model_provider, model_variant,
+        cost_usd, tokens_input, tokens_output, tokens_reasoning,
+        tokens_cache_read, tokens_cache_write, time_created, time_updated,
+        time_busy, time_idle, idle_outcome, parent_agent_id, parts_running,
+        tool_calls, seq_last, schema_hash, tokens_source]
+hash: [directory, project_id]                # directory con FORWARD slashes incluso en Windows (O1) — no normalizar asumiendo \
+states: opencode_e1                          # D5/C5: estados específicos (§2.2) — CRITICAL por idle_outcome=failed
+                                             # con motivo propio `agent_turn_failed`
+capabilities: [observe]                      # luego: pause, switch_model
+exec: null                                   # reservado para WASM o subproceso
+cost_source: session_column                  # O5/D4: cost REAL agregado por sesión; 0.0 es DATO VÁLIDO
+confidence: measured                         # D4: opencode expone valores directos
+# json_dir_scan (storage/ JSON) = ESTRATEGIA DE COMPATIBILIDAD (D2): desactivada sin dirs JSON de
+# sesiones (en el host no existen; migración completa)
 ```
 
 **hermes** (SQLite `state.db` — schema **[A VERIFICAR]** con fixtures; construcción diferida, §12):
@@ -329,7 +489,7 @@ capabilities: [observe]
 exec: null
 ```
 
-Nota: los `params` de hermes y las rutas Windows de opencode/hermes son las incertidumbres declaradas; `doctor` las lista como `verify: pending` (estado UNKNOWN con motivo `schema_unverified`) hasta que fixtures reales (§9.1) las validen.
+Nota: el manifiesto claude-code es DOCUMENTAL (ORD v1.3: `schema_unverified` hasta captura real); el manifiesto opencode es REAL (v1.4, O1–O5: verificado contra datos del host); los `params` de hermes y la ruta Windows de hermes son las incertidumbres declaradas restantes; `doctor` las lista como `verify: pending` (estado UNKNOWN con motivo `schema_unverified`) hasta que fixtures reales (§9.1) las validen.
 ---
 
 ## 4. Manifiesto de capacidades
@@ -370,6 +530,7 @@ CREATE TABLE agents (
   harness       TEXT NOT NULL,
   version       TEXT,              -- versión del harness inferida (si se pudo determinar)
   project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro)
+  parent_agent_id TEXT,            -- D6/X2 (v1.5): relación raíz→subagente (opencode: parent_id de session_v2); NULL = sesión raíz; el conteo de "agentes" en status es de SESIONES RAÍZ (presentación, X2)
   first_seen    INTEGER NOT NULL,  -- epoch ms
   last_seen     INTEGER NOT NULL   -- epoch ms
 );
@@ -443,6 +604,8 @@ CREATE TABLE schema_observations (
 
 **Cambios v1.2:** `samples_rollup` añadida (C5) — el crudo a 7 días se agrega antes de borrarse; `cursors.fuente` y `agent_id` sin rutas en claro (C4); lock por archivo de lock con PID — jamás bloqueo SQLite (C2).
 
+**Cambios v1.5:** `agents.parent_agent_id` añadida (D6/X2) — relación raíz→subagente (opencode: `parent_id` de `session_v2`); NULL = sesión raíz; el conteo de "agentes" en `status` es de SESIONES RAÍZ (presentación, X2); los hijos anidan bajo su padre y el modelo conserva la relación.
+
 **Retención y compactación (defaults configurables en `config.toml`):**
 - `samples`: crudo 7 días. La compactación nocturna (o al superar N filas, default 200k) agrega PRIMERO a `samples_rollup` (v1.2, C5) y luego borra el crudo: el borrado NO pierde las series largas. `samples_rollup`: retención larga configurable (default 365 días).
 - `agents`: `first_seen`/`last_seen` se retienen mientras haya muestras; filas sin muestras > 90 días se podan.
@@ -466,7 +629,7 @@ CREATE TABLE schema_observations (
 **El extractor solo puede emitir los campos declarados en `allow` del manifiesto.** Un campo no declarado en el JSON/fila se descarta sin entrar al modelo común. Todo pasa por `redact`, que aplica tres capas:
 
 1. **Allowlist cerrada:** solo los campos de `allow` sobreviven. **Permitido:** agent_id/session_id nativo, id de harness/fuente, nombre del modelo, timestamps y duraciones, números (tokens, costo, contadores), estado + motivo, `confidence`, hash de schema, versión del harness.
-2. **Hash local (v1.1):** los campos declarados en `hash: [project_slug]` (rutas y slugs de proyecto) **nunca se persisten en claro**: `redact` los convierte a `project_hash` = HMAC-SHA256(valor, clave_local) truncado (hex 16 bytes). La correlación local se mantiene (mismo proyecto → mismo hash en `agents.project_hash`).
+2. **Hash local (v1.1):** los campos declarados en `hash: [...]` (rutas y `cwd` de proyecto) **nunca se persisten en claro** (v1.3, H4: en claude-code el insumo del hash es el `cwd` de las líneas, NUNCA el slug — slug con pérdida total/colisionable): `redact` los convierte a `project_hash` = HMAC-SHA256(valor, clave_local) truncado (hex 16 bytes). La correlación local se mantiene (mismo proyecto → mismo hash en `agents.project_hash`).
    - **Clave local:** 32 bytes generados con `crypto/rand` en el primer arranque del daemon; guardados en `<datadir>/hash.key` con permisos de solo-usuario (0600 en POSIX; ACL restrictiva en Windows). **La clave nunca viaja:** no está en el buffer, ni en logs, ni en `sync_outbox`, ni en backups del buffer.
    - **`meta.hash_key_id`** guarda solo una huella (SHA-256 de la clave, truncada) para detectar mismatch o rotación de clave: si `doctor` encuentra que la huella no corresponde a la clave vigente, reporta que los `project_hash` existentes dejaron de ser correlacionables (riesgo R8).
 3. **Redactor de patrones (segunda barrera):** los strings que SÍ pasan la allowlist atraviesan un redactor de patrones (claves API `sk-…`, `mgf_…`, `Bearer …`, rutas con nombres de usuario domésticos, emails) que sustituye por `[redacted]` — misma intención que la regla R4 de ARCHITECTURE-FLEET.
@@ -492,8 +655,10 @@ Binario único `agentwatch`. Salida tabla por defecto, `--json` en todos los com
 ```
 agentwatch status [--harness ID] [--json]
     Resumen del host: para cada harness — instalado?, daemon vivo? (lockfile con PID, C2),
-    "agentes" = sesiones activas dentro de `status.active_window` (default 24 h, A3;
-    el histórico completo queda para `export`),
+    "agentes" = SESIONES RAÍZ activas dentro de `status.active_window` (default 24 h, A3):
+    las sesiones hijas (parent_id poblado = subagentes, D6) se muestran ANIDADAS bajo su padre y
+    NO infla el conteo (X2: el inventario no suma las ~45/57 sesiones hijas); `--all` (o flag de
+    config) muestra todas; el histórico completo queda para `export`,
     estado por el contrato §1.5 RE-evaluado en lectura (C1): edad de la última muestra y
     liveness del daemon → UNKNOWN `stale` / `daemon_not_running`; motivo y confidence por muestra,
     tokens y costo hoy (ventana configurable, default 24 h), último schema_drift si existe.
@@ -583,7 +748,7 @@ Sin HTTP servers, sin gRPC, sin SDKs de vendors: la superficie de dependencias e
 
 ### 9.1 Fixtures de sesiones reales por harness y versión
 
-- `testdata/fixtures/<harness>/<version>/` contiene: transcript JSONL recortado y anonimizado (claude-code), dumps SQLite de `opencode.db` (dos generaciones: pre y post-1.2) y de `state.db` de hermes — **incluyendo un caso con `-wal` y `-shm` reales sobre BD viva (D2)** —, árboles `storage/` legacy, y un `manifest-expected.json` con las muestras (estado + confidence) que la extracción debe producir (golden).
+- `testdata/fixtures/<harness>/<version>/` contiene: transcript JSONL de claude-code **derivado de documentación/fuentes verificadas** (el host de desarrollo NO tiene claude-code: fixtures `schema_unverified` hasta captura real, ORD) — incluyendo los casos H1 (N líneas `assistant` del mismo turno con el mismo `usage` → dedup por `message.id`) y H2 (`<session-uuid>/subagents/agent-<agentId>.jsonl`), dumps SQLite de `opencode.db` **REALES del host (v1.4, O2/O5: generaciones 1.2.24→2.4.3; tablas v1 congeladas + v2 vivas con el caso O3 de no-unir; incluye `kv` con JSON de 14 MB y `part.data` con textos 14k+ para el parseo quirúrgico; **caso G2 (v1.5): `-wal` SIN `-shm` (más el normal con ambos) para fijar el comportamiento ante harness cerrado**)** y de `state.db` de hermes — **incluyendo un caso con `-wal` y `-shm` reales sobre BD viva (D2)** —, árboles `storage/` legacy, y un `manifest-expected.json` con las muestras (estado + confidence) que la extracción debe producir (golden).
 - **Procedimiento de captura:** un script (post-hito o manual documentado) corre contra instalaciones reales: copia los archivos de sesión a `testdata/` y reescribe strings sensibles con el redactor (los fixtures NUNCA contienen contenido real: al ser métricas-only, son naturalmente seguros).
 - Los fixtures son la fuente de verdad de los `[A VERIFICAR]`: un manifiesto `verify: pending` pasa a verificado cuando un fixture real de la versión instalada valida la extracción completa. Hasta entonces, el harness reporta estado **UNKNOWN con motivo `schema_unverified`** (§1.5). `doctor` refleja ese estado.
 - Detección de rotura por cambio de formato del harness (§9.5): `schema_observations` compara el hash del shape observado en vivo contra los hashes de fixtures conocidos; hash desconocido + tasa de líneas no reconocidas > umbral → estado UNKNOWN con motivo `schema_drift`, visible en `status`/`doctor`.
@@ -592,15 +757,19 @@ Sin HTTP servers, sin gRPC, sin SDKs de vendors: la superficie de dependencias e
 
 - Golden tests: fixture → pipeline completo (manifest load → parser → redact → aggregate) → compara contra `manifest-expected.json`. Corren en todos los OS (los fixtures son datos, no binarios).
 - Tests de parser tolerante: línea corrupta / campo faltante / entry type desconocido → `unknown_lines` + muestras UNKNOWN, nunca crash ni pérdida silenciosa de lo ya extraído.
-- **Prueba canario de privacidad (v1.1):** los fixtures llevan **secretos falsos sembrados deliberadamente** (tokens con formato realista `sk-…`/`mgf_…`, rutas personales, emails, texto de prompt) en sitios inesperados (attrs, nombres de archivo, columnas `data` de SQLite). El canario verifica que **NUNCA aparecen** en el buffer (`agents`, `samples`, `cursors`, `sync_outbox`, `schema_observations`) **ni en los logs del proceso** (barrido de la DB y del log capturado por los patrones sembrados). El canario corre en cada golden test y en CI por OS; es la barrera que se construye ANTES de cualquier parser (§12, orden 2). **Barrido específico (v1.2, C4):** además del barrido general, el canario barre `cursors` (columna `fuente`) y el campo `agent_id`, donde una ruta con slug de proyecto podría colarse.
+- **Prueba canario de privacidad (v1.1):** los fixtures llevan **secretos falsos sembrados deliberadamente** (tokens con formato realista `sk-…`/`mgf_…`, rutas personales, emails, texto de prompt) en sitios inesperados (attrs, nombres de archivo, columnas `data` de SQLite). El canario verifica que **NUNCA aparecen** en el buffer (`agents`, `samples`, `cursors`, `sync_outbox`, `schema_observations`) **ni en los logs del proceso** (barrido de la DB y del log capturado por los patrones sembrados). El canario corre en cada golden test y en CI por OS; es la barrera que se construye ANTES de cualquier parser (§12, orden 2). **Barrido específico (v1.2, C4):** además del barrido general, el canario barre `cursors` (columna `fuente`) y el campo `agent_id`, donde una ruta con slug de proyecto podría colarse. **Ampliación (v1.5, C3):** sembrar secretos falsos en `credential.value` y en el campo `password` de `service.json` de los fixtures opencode — el canario cubre los puntos exactos que la realidad reveló; la regla de carga rechaza cualquier manifiesto que los referencie (§3.1 m).
 - **Caso canario de errores del parser (v1.2, D1):** fixture con una línea malformada que contiene un secreto sembrado y hace fallar el parseo → aserción de que el secreto NO aparece en ningún log del proceso: los errores de parser registran offset/hash de posición, jamás la línea cruda (§6.2).
+- **Caso canario opencode (v1.4, O5):** fixture con `kv` (JSON de 14 MB) y `part.data` (textos 14k+) sembrados con secretos falsos → aserción de que la proyección quirúrgica los excluye del buffer y de los logs (jamás `SELECT *`; las claves fuera de `json_keys` no existen para el parser).
+- **Test de regresión v1/v2 (v1.5, C4):** fixture con ambos mundos (tablas congeladas `session`/`message`/`part` + v2) → contar sesiones y verificar que NO se duplican (solo v2 se lee).
 
 ### 9.3 Tests de contrato por OS
 
 - Tabla de rutas esperadas por OS × harness (§2.4) ejecutada como test parametrizado: resuelve rutas con env sintético (`USERPROFILE`, `XDG_DATA_HOME`, `HOME`) y verifica la expansión.
 - Tests de watcher por OS: generar árbol de fixtures, escribir/apendar/truncar/renombrar archivos dentro de los directorios vigilados, aserción de que el pipeline produce los mismos resultados por la vía de eventos y por la vía de reconciliación (equivalencia eventos ↔ poll).
 - Test de coexistencia: daemon escribiendo + CLI leyendo concurrentemente (WAL, sin `SQLITE_BUSY` no resuelto); test de lectura de SQLite ajeno en WAL (§3.1) con el "harness" escribiendo concurrentemente.
+- **Reglas de lectura como TESTS (v1.5, G1):** la estrategia `sqlite_table_scan` lleva tests propios por OS: apertura `mode=ro` (nunca rw), `-shm`/`-wal` accesibles en BD viva, `immutable=1` rechazado sobre BD viva, y prohibición de copiar el `.db` sin su `-wal` (snapshot que pierde datos — O7). Fallan si se violan: no son notas de diseño.
 - **Matriz de CI: SIEMPRE las tres plataformas (windows/darwin/linux)** (GitHub Actions: `windows-latest`, `macos-latest`, `ubuntu-latest`). **Linux y macOS son los objetivos principales** del daemon: ahí se prioriza la optimización de rutas del FS (inotify/kqueue) y la integración de servicio (`systemd --user` / LaunchAgent). **Windows queda como entorno de desarrollo interactivo verificado.** La distinción "objetivos principales" define dónde va el esfuerzo de optimización e integración, no qué plataformas se testean. CI mac/linux es la condición para cerrar los `[A VERIFICAR]` de rutas, TCC/permisos en macOS y watchers kqueue/inotify.
+- **Nota honesta (v1.3, ORD):** la afirmación "Windows = entorno de desarrollo interactivo verificado" NO se sostiene para claude-code hasta capturar una instalación real: el host de desarrollo no lo tiene, sus fixtures son documentales y el harness queda `schema_unverified`. opencode SÍ tiene sesiones reales en el host (`~/.local/share/opencode`) y es el primer parser verificable al 100 % contra datos reales.
 - **Verificación obligatoria en el runner de macOS (v1.2, C3):** test del watcher con 1000 sesiones (fixture) que fuerza el caso del límite de descriptores: aserción de que (a) el arranque sube `RLIMIT_NOFILE` (soft→hard) o degrada explícitamente al hot set con warning, (b) no hay fallos EMFILE silenciosos, (c) el hot set promueve/degrada directorios según actividad. Punto marcado como inseguro explícitamente por el propietario: no puede darse por verde sin ejecutarse en el runner de macOS.
 
 ### 9.4 Test del presupuesto de recursos (RSS/CPU → test automático, v1.1)
@@ -645,14 +814,18 @@ Sin HTTP servers, sin gRPC, sin SDKs de vendors: la superficie de dependencias e
 | R2 — Permisos de lectura de perfiles (Windows: archivos con lock por el harness o AV/EDR; macOS: TCC sobre `~`) | Medio: fuentes inaccesibles | apertura con `FILE_SHARE_READ` y reintento corto; errores de acceso → estado UNKNOWN con motivo `source_unreadable` (no fallo silencioso); doctor lo reporta; reconciliación reintenta. |
 | R3 (actualizado v1.2) — Límites de descriptores en macOS: sin cgo el backend de fsnotify es **kqueue** (FSEvents DESCARTADO: requiere cgo), y kqueue abre un descriptor POR ARCHIVO dentro de los directorios vigilados — vigilar directorios NO evita ese costo; con el RLIMIT_NOFILE por defecto de macOS (soft 256) y ~1000 sesiones el watcher falla por EMFILE. | Alto en macOS | (a) subir RLIMIT_NOFILE al arrancar (soft→hard; si el hard limit no alcanza: hot set más agresivo + warning permanente en `doctor`, nunca EMFILE silencioso); (b) **hot set**: vigilar solo proyectos con actividad reciente (§2.5) y cubrir el resto con la reconciliación lenta; (c) verificación obligatoria en el runner de macOS de CI con fixture de 1000 sesiones (§9.3). |
 | R4 — Coexistencia daemon/CLI sobre SQLite | Bajo | WAL + busy_timeout; lock a nivel de SO sobre archivo de lock con PID (C2: jamás bloqueo SQLite); CLI readonly. |
-| R5 — Slugs de proyecto de claude-code (codificación de ruta) ambiguos | Bajo | el slug se hashea (nunca se reconstruye por transposición); el cwd interno del JSONL, si existe, alimenta el hash. |
+| R5 (actualizado v1.3, H4) — Slug de proyecto de claude-code con PÉRDIDA TOTAL: sustituye todo carácter no alfanumérico por `-` (y si excede 200 chars trunca + hash base-36): un `-` del nombre es indistinguible de un separador y dos rutas distintas pueden colisionar en el mismo slug. | Medio (si se usara el slug) | NORMA: `project_hash` desde el `cwd` de las líneas (nunca desde el slug); cursor/`agent_id` por archivo (session-uuid); el slug solo sirve para localizar el directorio. |
 | R6 — macOS sin firmar → Gatekeeper | Bajo (UX) | documentado; firma/notarización post-hito (§10.3). |
 | R7 — Costo no presente en alguna fuente (hermes/opencode) | Bajo | `cost_source: none` explícito + costo estimable a posteriori vía `model_prices` cuando exista la central (patrón §2.3 de managent); `confidence: estimated` lo declara. |
 | **R8 (nuevo v1.1) — Pérdida o rotación de la clave de hash local** (datadir corrupto, reinstalación, borrado de `hash.key`) | Medio: los `project_hash` existentes dejan de correlacionar — el mismo proyecto aparece como proyecto distinto y la continuidad histórica se rompe; **irreversible por diseño** (la clave nunca sale del host, no hay forma de reconstruir hashes viejos sin la clave). | (a) la clave vive en `<datadir>/hash.key` con permisos de solo-usuario; se documenta su respaldo opcional (copia segura fuera del buffer); (b) `meta.hash_key_id` (huella) permite a `doctor` detectar el mismatch y reportarlo; (c) ante rotación consciente, se marca el corte en `samples` (attrs `hash_key_rotated: true`) para que la central futura no cruce series de claves distintas; (d) el canario de privacidad verifica que la clave nunca aparece en buffer/logs. |
 | **R9 (nuevo v1.1) — Márgenes relativos del resbudget pueden ocular regresiones si la línea base del runner es débil** (runner lento con baseline alta, o rápido con baseline baja). | Bajo: presupuesto "cumple" en un runner y falla en otro sin señal clara. | aserción dual: margen relativo (primario) + capes duros absolutos configurables (defaults 50 MB / 1 % / 2 %) que actúan de red de seguridad; la línea base se registra en el log de CI para comparabilidad entre runs. |
-| **R10 (nuevo v1.1) — Leer SQLite ajeno en WAL** (opencode.db/state.db en uso por el harness; reemplazo/eliminación de la BD a mitad de lectura). | Bajo: lecturas fallidas intermitentes. | solo-lectura por URI `mode=ro` + `busy_timeout`; sin checkpoints forzados ni escrituras (§3.1); WAL garantiza lectura concurrente sin bloquear al harness; error capturado → UNKNOWN con motivo `source_unreadable` + reintento diferido por reconciliación. |
+| **R10 (nuevo v1.1) — Leer SQLite ajeno en WAL** (opencode.db/state.db en uso por el harness; reemplazo/eliminación de la BD a mitad de lectura). | Bajo: lecturas fallidas intermitentes. | solo-lectura por URI `mode=ro` + `busy_timeout`; sin checkpoints forzados ni escrituras (§3.1); WAL garantiza lectura concurrente sin bloquear al harness; error capturado → UNKNOWN con motivo `source_unreadable` + reintento diferido por reconciliación. Confirmado en la práctica (v1.4, O7): abrir solo el `.db` da un snapshot que pierde hasta el WAL completo (17 MB activos en el host); con `-wal`/`-shm` huérfanos los datos quedan "atrás en el tiempo" hasta un checkpoint externo — comportamiento documentado, NUNCA checkpoint forzado por agentwatch. |
 | R11 (nuevo v1.2) — El hot set difiere la detección de actividad en directorios fríos: un proyecto no vigilado solo se descubre en la reconciliación (default 60 s) → muestras y estados nuevos pueden retrasarse hasta ese intervalo. | Bajo/Medio en árboles grandes | promoción inmediata al hot set al detectar actividad en la reconciliación; ventanas del contrato de estados lo bastante holgadas; el criterio del camino frío (§13) se mide con esta latencia incluida. |
 | R12 (nuevo v1.2, A2) — Asociación proceso↔sesión NO garantizada: procesos `node`/`python` genéricos; sin `cwd` accesible, el CRITICAL por sesión degrada a corroboración por harness (se pierde "murió la sesión X" y solo se detecta "murió el harness"). | Medio | degradación EXPLÍCITA: `doctor` reporta la disponibilidad de la asociación y qué se pierde; CRITICAL por sesión solo con enlace verificado y `confidence: measured`, nunca `estimated`. |
+| **R13 (nuevo v1.3, H6) — Robustez del parser JSONL de claude-code:** líneas gigantes normales (cientos de KB/MB con contenido completo), BOM inicial y CRLF/LF, última línea truncada por append concurrente, archivos non-transcript compartiendo el directorio del slug, subagentes ausentes silenciosamente. | Medio (memoria/latencia si se parseara mal; subestimación silenciosa de trabajo si se ignora `subagents/`) | (a) parseo streaming por offset, jamás el archivo entero; redacción por campos, nunca sobre la línea cruda (D1); (b) BOM + CRLF/LF tolerados sin romper offsets; (c) última línea truncada → re-parseo en la próxima reconciliación; (d) filtro `*.jsonl` nombre-uuid, resto tolerado sin alarmar; (e) ausencia de subagentes es dato, no fallo (H2). |
+| **R14 (nuevo v1.4, O3/O5) — Doble mundo v1/v2 y doble conteo de tokens:** las tablas v1 (`session`/`message`/`part`) quedan CONGELADAS con ids `ses_` que también existen como filas v2 → unir v1+v2 produce duplicados; y los tokens por sesión ya vienen agregados en columnas de `session_v2` → si el parser además suma `session_message.data.tokens`, DOBLE-cuenta. | Alto (métricas infladas 2x o duplicadas) | (a) leer SOLO tablas v2 (regla del parser, O3); (b) fuente de tokens/costo = columnas de `session_v2` como PRIMARY; `session_message` solo serie temporal por mensaje (no agregable); (c) golden tests con fixture del host que validen los totales contra las columnas agregadas. |
+| **R15 (nuevo v1.4, O1) — Descubrimiento frágil del binario y del puerto en Windows:** opencode NO está en PATH (CLI embebida de la desktop app en `%APPDATA%\ai.opencode.desktop\cli\<version>\opencode-cli.exe`; versiones que rotan) y el puerto de `serve` es DINÁMICO. | Bajo (la FS es la verdad; la corroboración es best-effort) | corroboración por patrón de proceso (`opencode-cli.exe`/`OpenCode.exe`/`opencode-pty.exe`) tolerante a versiones; puerto solo desde la cmdline del proceso o de tablas del SISTEMA leídas SIN conectar (netstat: SÍ — lee tablas del SO; conectarse al puerto: NO — X1/S11); jamás asumir 4096; si el puerto solo se puede conocer conectando → queda fuera y la FS es la única verdad (mtime de `opencode.db`/`-wal`). |
+| **R16 (nuevo v1.5, C2) — Dependencia de JSON1 en el driver puro-Go:** el diseño fuerte (`json_extract` dentro de la SQL; contenido jamás en memoria) depende de que `modernc.org/sqlite` exponga las funciones JSON de SQLite — **[A VERIFICAR]** (compilación de la amalgamation con JSON1 habilitado / disponibilidad en runtime). | Medio: sin JSON1 se cae al plan B (proyección de columnas + parseo quirúrgico en Go de solo `data` — lo ya especificado), con coste de memoria mayor pero permitido. | check automático en CI (test de `json_extract` sobre fixture); el manifiesto declara `json_extract_fallback: surgical`; fail-safe: plan B es el comportamiento por defecto HASTA confirmar el check — el diseño no depende de él sin verificarlo. |
 
 ### 10.3 Explícitamente postpuesto (hito 1 fuera)
 
@@ -690,11 +863,12 @@ Diferencias conscientes que el push futuro deberá resolver (anotadas, no diseñ
 |---|---|---|---|
 | 1 | Contrato de estados (con UNKNOWN) y esquema consolidado | `internal/harness/model`, `internal/store` | definir OK/WARNING/CRITICAL/UNKNOWN + `confidence` y el DDL de §5 **antes** de cualquier extractor. |
 | 2 | `redact` (allowlist + hash local) y prueba canario de privacidad — **ANTES de cualquier parser** | `internal/redact`, `internal/paths` (hash.key) | nada entra al buffer sin pasar por redact; el canario fija la barrera desde el día 1. |
-| 3 | claude-code: fixtures, parser y manifiesto | `internal/harness/{parse,manifest}`, `testdata/fixtures/claude-code` | primer harness punta a punta (§2.1, §3.3). |
+| 3 | **Primer parser: opencode** | `internal/harness/{parse,manifest}` (sqlite_table_scan), `testdata/fixtures/opencode` | **v1.3, ORD:** el host Windows tiene sesiones reales de opencode (`~/.local/share/opencode`) → verificable al 100 % contra datos reales (v1.4: manifiesto REAL basado en O1–O5, no placeholder); claude-code NO está instalado aquí (v1.5: secuencia CONFIRMADA — opencode → claude-code, ambos construidos en el hito). |
 | 4 | watcher (por directorios) + aggregate + store | `internal/{watcher,aggregate,store}` | pipeline residente completo (D9, §6; incluye `samples_rollup`, C5). |
 | 5 | `agentwatch status` y `doctor` | `internal/cli`, `internal/paths` | criterio de éxito medible (§13); doctor incluye verificación de hash_key_id (R8). |
 | 6 | resbudget (márgenes relativos) y CI en las tres plataformas | `internal/resbudget`, CI windows/darwin/linux | la matriz de CI testea SIEMPRE las 3 plataformas (§9.3); Linux/macOS objetivos principales de optimización e integración de servicio. |
-| 7 | Segundo harness: opencode | `internal/harness/parse` (sqlite_table_scan), `testdata/fixtures/opencode` | **hermes queda para el siguiente hito del propietario**: el MVP se decidió con 3 harnesses, pero el plan de construcción prioriza claude-code → opencode; hermes entra después de que los dos primeros funcionen (queda especificado en §2.3 y §3.3 desde ya). |
+| 7 | **Segundo parser: claude-code** | `internal/harness/parse` (jsonl_line_schema), `testdata/fixtures/claude-code` | **v1.3, ORD:** fixtures documentales marcados `schema_unverified` hasta capturar una instalación real (`doctor` lo reporta); incluye dedup de `usage` (H1), subagentes `subagents/` (H2) y robustez del parser (H6); C1: fieldmaps como listas ordenadas de candidatos. |
+- **hermes queda para el siguiente hito del propietario:** el MVP se decidió con 3 harnesses, pero el plan prioriza opencode → claude-code; hermes entra después de que los dos primeros funcionen (especificado en §2.3 y §3.3 desde ya).
 
 ---
 
