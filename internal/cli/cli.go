@@ -31,7 +31,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.SetVersionTemplate("agentwatch version {{.Version}}\n")
-	root.AddCommand(newVersionCmd())
+	root.AddCommand(newVersionCmd(), newWatchCmd())
 	return root
 }
 

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"agentwatch/internal/harness/model"
+	"agentwatch/internal/logging"
 	"agentwatch/internal/store"
 )
 
@@ -71,11 +72,16 @@ func TestCanarioPrivacidad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// NOTA DE REENGANCHE (§9.2/D1, pasos 4-5 de §12): el "log del proceso" que
-	// se barre hoy es este builder de test. Cuando exista el sink de logging
-	// real del daemon, el barrido del canario debe re-enganchárselo: barre lo
-	// que el daemon ESCRIBE de verdad, no un builder de test.
-	var logs strings.Builder // "log del proceso" capturado (§9.2)
+	// REENGANCHE DEL CANARIO (§9.2/D1, paso 4 de §12 — cerrado): el "log del
+	// proceso" que se barre ahora es el SINK REAL del daemon (log/slog a
+	// archivo en el datadir, internal/logging): el canario barre lo que el
+	// daemon ESCRIBE de verdad.
+	sink, err := logging.Open(filepath.Join(dir, "agentwatch.log"), logging.Options{Level: "debug"})
+	if err != nil {
+		t.Fatalf("sink de logging real: %v", err)
+	}
+	defer sink.Close()
+	logger := sink.Logger()
 	var muestras []map[string]any
 	var parseErrors []string
 	offset := int64(0)
@@ -88,7 +94,9 @@ func TestCanarioPrivacidad(t *testing.T) {
 		var fields map[string]any
 		if err := json.Unmarshal([]byte(line), &fields); err != nil {
 			pe := NewParseError(offset, []byte(line), err)
-			logs.WriteString(pe.Error() + "\n") // lo que IRÍA al log (D1)
+			// Lo que el daemon ESCRIBE de verdad al log (D1): solo
+			// offset/hash, jamás la línea cruda.
+			logger.Error("parse error (D1: offset/hash, jamás la línea cruda)", "err", pe.Error())
 			parseErrors = append(parseErrors, pe.Error())
 			offset += n
 			continue
@@ -166,8 +174,18 @@ func TestCanarioPrivacidad(t *testing.T) {
 	}
 
 	// --- 3) Barrido (§9.2): bytes crudos de buffer.db + -wal + -shm, volcado
-	// de TODAS las tablas vía lector readonly (como la CLI, D5), y el log
-	// capturado. NINGÚN marcador sembrado puede aparecer.
+	// de TODAS las tablas vía lector readonly (como la CLI, D5), y el archivo
+	// de log REAL del sink (§9.2: barrido de los logs del proceso). El sink
+	// se cierra antes del barrido para que todo lo bufferizado esté en el
+	// archivo. NINGÚN marcador sembrado puede aparecer.
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logBytes, err := os.ReadFile(sink.Path())
+	if err != nil {
+		t.Fatalf("archivo de log del sink real ausente: %v", err)
+	}
+	logs := string(logBytes)
 	dbDump, err := dumpBuffer(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +213,7 @@ func TestCanarioPrivacidad(t *testing.T) {
 		}
 		rawFiles = append(rawFiles, string(b))
 	}
-	rawAll := dbDump + "\n" + strings.Join(rawFiles, "\n") + "\n" + logs.String()
+	rawAll := dbDump + "\n" + strings.Join(rawFiles, "\n") + "\n" + logs
 
 	keyHex := hex.EncodeToString(key.bytes) // la clave en cualquier representación
 	for _, marker := range append(spec.Markers, keyHex) {
@@ -252,10 +270,10 @@ func TestCanarioPrivacidad(t *testing.T) {
 		t.Fatalf("D1: el error no registra el hash del elemento: %s", pe)
 	}
 	// El marcador Bearer de la línea malformada tampoco debe haber alcanzado
-	// el buffer por otra vía (ya cubierto arriba) ni el "log".
+	// el buffer por otra vía (ya cubierto arriba) ni el LOG REAL del sink.
 	for _, marker := range spec.Markers {
-		if strings.Contains(logs.String(), marker) {
-			t.Fatalf("D1: el secreto %q apareció en el log del proceso", marker)
+		if strings.Contains(logs, marker) {
+			t.Fatalf("D1: el secreto %q apareció en el log del proceso (sink real slog, §9.2)", marker)
 		}
 	}
 
