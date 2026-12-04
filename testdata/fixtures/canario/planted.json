@@ -1,0 +1,14 @@
+{
+  "doc": "Marcadores sembrados deliberadamente en canario.jsonl (§9.2). El canario de privacidad barre buffer.db/-wal/-shm, el log capturado del proceso y los errores persistidos: NINGUNO de estos marcadores puede aparecer. Si alguien amplía la allowlist del manifiesto y deja pasar un campo con secretos, ESTE test falla — es el GATE.",
+  "project_slug_en_claro": "projects/-Users-dev-CLIENTES-acme-corp",
+  "markers": [
+    "sk-fake-CANARY_Kj8mQ2xZ",
+    "mgf_fake_CANARIO_xR9s",
+    "p4ssCANARIO-7k2mQ",
+    "TRANSCRIPT_CANARIO_9f3d",
+    "FAKE_CANARIO_TOKEN_lq2m",
+    "correo@cliente-interno.com",
+    "acme-corp",
+    "-Users-dev-CLIENTES-acme-corp"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "doc": "Allowlist del canario — espejo del manifiesto claude-code de §3.3. La frontera se testea aquí: todo campo no declarado muere en redact (§6.2).",
+  "allow": ["timestamp", "model", "usage.input_tokens", "usage.output_tokens", "type"],
+  "hash": ["project_slug"]
+}

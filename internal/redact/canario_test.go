@@ -1,0 +1,388 @@
+package redact
+
+// Prueba canario de privacidad (§9.2, v1.2 con C4 y D1). Es el GATE del
+// diseño (§12 orden 2): los fixtures llevan secretos falsos sembrados
+// deliberadamente y el canario verifica que JAMÁS aparecen en el buffer
+// (agents, samples, cursors, sync_outbox, schema_observations) ni en el log
+// del proceso. Barrido específico C4: cursors.fuente y agent_id. Caso
+// específico D1: línea malformada con secreto → el error solo lleva
+// offset/hash, jamás la línea cruda.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"agentwatch/internal/harness/model"
+	"agentwatch/internal/store"
+)
+
+// canarioDir: fixture del canario (testdata raíz del repo).
+var canarioDir = filepath.Join("..", "..", "testdata", "fixtures", "canario")
+
+type canarioSpec struct {
+	Doc             string   `json:"doc"`
+	ProjectSlug     string   `json:"project_slug_en_claro"`
+	Markers         []string `json:"markers"`
+}
+
+type canarioAllow struct {
+	Allow []string `json:"allow"`
+	Hash  []string `json:"hash"`
+}
+
+func readJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("fixture ausente: %v", err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("fixture inválido %s: %v", path, err)
+	}
+}
+
+func TestCanarioPrivacidad(t *testing.T) {
+	var spec canarioSpec
+	readJSON(t, filepath.Join(canarioDir, "planted.json"), &spec)
+	var allowSpec canarioAllow
+	readJSON(t, filepath.Join(canarioDir, "allowlist.json"), &allowSpec)
+
+	dir := t.TempDir()
+	key, err := LoadOrCreate(filepath.Join(dir, "hash.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := New(allowSpec.Allow, allowSpec.Hash, key)
+	if err != nil {
+		t.Fatalf("allowlist del canario inválida: %v", err)
+	}
+
+	// --- 1) "Parseo" del fixture SOLO en este test (la extracción real es el
+	// paso 3, M1.3): JSONL → campos → redact. La línea 3 es malformada y
+	// contiene un secreto: aquí se ejercita el caso D1.
+	raw, err := os.ReadFile(filepath.Join(canarioDir, "canario.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder // "log del proceso" capturado (§9.2)
+	var muestras []map[string]any
+	var parseErrors []string
+	offset := int64(0)
+	for _, line := range strings.Split(string(raw), "\n") {
+		n := int64(len(line))
+		if strings.TrimSpace(line) == "" {
+			offset += n
+			continue
+		}
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			pe := NewParseError(offset, []byte(line), err)
+			logs.WriteString(pe.Error() + "\n") // lo que IRÍA al log (D1)
+			parseErrors = append(parseErrors, pe.Error())
+			offset += n
+			continue
+		}
+		muestras = append(muestras, r.Redact(fields))
+		offset += n
+	}
+	if len(parseErrors) != 1 {
+		t.Fatalf("el fixture debe contener exactamente 1 línea malformada (caso D1): hay %d", len(parseErrors))
+	}
+	if len(muestras) != 3 {
+		t.Fatalf("canario vacuo: se esperaban 3 muestras válidas, hay %d", len(muestras))
+	}
+
+	// La frontera (capa 1) nunca deja pasar un marcador sembrado: si alguien
+	// amplía la allowlist y deja pasar un campo con secretos, ESTA aserción
+	// (y el barrido del buffer de abajo) falla — el GATE (§9.2).
+	for i, m := range muestras {
+		for k, v := range m {
+			for _, marker := range spec.Markers {
+				if strings.Contains(fmt.Sprint(k, "=", v), marker) {
+					t.Fatalf("marcador sembrado %q sobrevivió en la salida de redact de la muestra %d: %s=%v", marker, i, k, v)
+				}
+			}
+		}
+	}
+
+	// --- 2) Persistir en el buffer real (store, esquema §5 del paso 1).
+	dbPath := filepath.Join(dir, "buffer.db")
+	st, err := store.Open(dbPath, store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	slug := spec.ProjectSlug
+	fuenteSegura := key.HMACProject(slug) + "/ses-abc123.jsonl" // C4: ruta RELATIVA con slug hasheado
+	agentID := "claude-code:" + fuenteSegura + ":sess-abc123"   // C4: sin rutas en claro
+
+	err = st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO agents (agent_id, harness, project_hash, first_seen, last_seen) VALUES (?, 'claude-code', ?, 1764806400000, 1764806400000)`,
+			agentID, key.HMACProject(slug)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO cursors (fuente, cursor, inode, updated_at) VALUES (?, 'offset=1024', 'file-id-123', 1764806400000)`,
+			fuenteSegura); err != nil {
+			return err
+		}
+		for i, fields := range muestras {
+			s := sampleFromRedacted(agentID, fields)
+			if err := s.Validate(); err != nil {
+				return fmt.Errorf("muestra %d del canario viola el contrato §1.5: %w", i, err)
+			}
+			attrs, _ := json.Marshal(s.Attrs)
+			res, err := tx.Exec(`INSERT INTO samples (agent_id, ts, model, tokens, estado, confidence, attrs) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				s.AgentID, s.Ts, s.Model, s.Tokens, string(s.Estado), string(s.Confidence), string(attrs))
+			if err != nil {
+				return err
+			}
+			seq, _ := res.LastInsertId()
+			payload, _ := json.Marshal(fields) // ya redactado; el truncado a 8 KB (S6a) llega con el paso 4
+			if _, err := tx.Exec(`INSERT INTO sync_outbox (sync_seq, kind, payload, ready_at) VALUES (?, 'sample', ?, 1764806400000)`,
+				seq, string(payload)); err != nil {
+				return err
+			}
+		}
+		// hash_key_id en meta: SOLO la huella, jamás la clave (§6.2, R8).
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('hash_key_id', ?)`, key.Fingerprint()); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("buffer del canario: %v", err)
+	}
+
+	// --- 3) Barrido (§9.2): bytes crudos de buffer.db + -wal + -shm, volcado
+	// de TODAS las tablas vía lector readonly (como la CLI, D5), y el log
+	// capturado. NINGÚN marcador sembrado puede aparecer.
+	dbDump, err := dumpBuffer(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawFiles := []string{}
+	for _, suf := range []string{"", "-wal", "-shm"} {
+		b, err := os.ReadFile(dbPath + suf)
+		if err == nil {
+			rawFiles = append(rawFiles, string(b))
+		}
+	}
+	rawAll := dbDump + "\n" + strings.Join(rawFiles, "\n") + "\n" + logs.String()
+
+	keyHex := hex.EncodeToString(key.bytes) // la clave en cualquier representación
+	for _, marker := range append(spec.Markers, keyHex) {
+		if strings.Contains(rawAll, marker) {
+			t.Fatalf("FUGA: marcador sembrado %q aparece en el buffer o en el log del canario (§9.2). "+
+				"Si acabas de ampliar la allowlist (§3.1) o tocar redact/store, ahí está el hueco.", marker)
+		}
+	}
+
+	// --- 4) Barrido específico C4: cursors.fuente y agent_id — una ruta con
+	// slug de proyecto en claro no debe sobrevivir en esas columnas.
+	rd, err := store.Open(dbPath, store.ModeReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	for _, q := range []string{`SELECT fuente FROM cursors`, `SELECT agent_id FROM agents`, `SELECT agent_id FROM samples`} {
+		rows, err := rd.DB().Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(v, slug) || strings.Contains(v, "-Users-dev-CLIENTES") || strings.Contains(v, "acme-corp") {
+				t.Fatalf("C4: ruta/slug en claro sobrevivió en columna (%s): %q", q, v)
+			}
+		}
+		rows.Close()
+	}
+	// La fuente SÍ debe ser la forma segura: relativa, con slug hasheado.
+	var fuente string
+	if err := rd.DB().QueryRow(`SELECT fuente FROM cursors`).Scan(&fuente); err != nil {
+		t.Fatal(err)
+	}
+	if fuente != fuenteSegura || fuente == slug {
+		t.Fatalf("cursors.fuente = %q, want la forma segura relativa-hasheada %q", fuente, fuenteSegura)
+	}
+
+	// --- 5) Caso D1: el error del parser registra offset + hash del elemento,
+	// JAMÁS la línea cruda ni el secreto que contiene.
+	pe := parseErrors[0]
+	for _, marker := range spec.Markers {
+		if strings.Contains(pe, marker) {
+			t.Fatalf("D1: el secreto %q de la línea malformada aparece en el error del parser:\n%s", marker, pe)
+		}
+	}
+	if !strings.Contains(pe, "offset") {
+		t.Fatalf("D1: el error no registra offset: %s", pe)
+	}
+	if !strings.Contains(pe, "elemento") {
+		t.Fatalf("D1: el error no registra el hash del elemento: %s", pe)
+	}
+	// El marcador Bearer de la línea malformada tampoco debe haber alcanzado
+	// el buffer por otra vía (ya cubierto arriba) ni el "log".
+	for _, marker := range spec.Markers {
+		if strings.Contains(logs.String(), marker) {
+			t.Fatalf("D1: el secreto %q apareció en el log del proceso", marker)
+		}
+	}
+
+	// --- 6) El canario no es vacuo: el buffer guarda las métricas legítimas
+	// (modelo, tokens, estado) y la huella de la clave en meta (jamás la clave).
+	var n int
+	if err := rd.DB().QueryRow(`SELECT count(*) FROM samples`).Scan(&n); err != nil || n != len(muestras) {
+		t.Fatalf("samples = %d (err %v), want %d — el canario debe verificar que el pipeline sigue SIENDO útil", n, err, len(muestras))
+	}
+	if !strings.Contains(dbDump, "claude-sonnet-4-5") {
+		t.Fatal("el canario perdió de vista las métricas legítimas (allowlist demasiado estricta)")
+	}
+	v, err := rd.GetMeta("hash_key_id")
+	if err != nil || v != key.Fingerprint() {
+		t.Fatalf("meta.hash_key_id = %q, %v — want la huella %q (§6.2, R8)", v, err, key.Fingerprint())
+	}
+}
+
+// TestCanarioDetectaFugaSiAllowlistSeRota demuestra (con detección, no con
+// pase vacuo) lo que el canario detectaría si alguien ampliara la allowlist
+// dejando pasar un campo con secretos (§9.2: "el canario debe fallar SI
+// alguien añade un campo a la allowlist que deja pasar un secreto"). Aquí la
+// allowlist se rompe A PROPÓSITO y se aserciona que el barrido del buffer ENCUENTRA el marcador sembrado — el detector funciona.
+func TestCanarioDetectaFugaSiAllowlistSeRota(t *testing.T) {
+	var spec canarioSpec
+	readJSON(t, filepath.Join(canarioDir, "planted.json"), &spec)
+	var allowSpec canarioAllow
+	readJSON(t, filepath.Join(canarioDir, "allowlist.json"), &allowSpec)
+
+	dir := t.TempDir()
+	key, err := LoadOrCreate(filepath.Join(dir, "hash.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// FRONTERA ROTA: "password" añadida a la allowlist.
+	rotada := append(append([]string{}, allowSpec.Allow...), "password")
+	r, err := New(rotada, allowSpec.Hash, key)
+	if err != nil {
+		t.Fatalf("la allowlist rota ni siquiera debería construirse sin problema: %v", err)
+	}
+
+	// El password sembrado de la línea 1 atraviesa la frontera rota.
+	fields := map[string]any{
+		"type":   "usage",
+		"model":  "claude-sonnet-4-5",
+		"usage":  map[string]any{"input_tokens": 1, "output_tokens": 1},
+		"password": "p4ssCANARIO-7k2mQ",
+	}
+	out := r.Redact(fields)
+	if out["password"] != "p4ssCANARIO-7k2mQ" {
+		t.Fatalf("demo rota: el password no atravesó la frontera (%v)", out["password"])
+	}
+
+	// Persistirlo en un buffer real y barre: el barrido DEBE detectarlo.
+	dbPath := filepath.Join(dir, "buffer.db")
+	st, err := store.Open(dbPath, store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	agentID := "claude-code:" + key.HMACProject("x") + "/s.jsonl:s1"
+	err = st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO agents (agent_id, harness, first_seen, last_seen) VALUES (?, 'claude-code', 1, 1)`, agentID); err != nil {
+			return err
+		}
+		attrs, _ := json.Marshal(out)
+		_, err := tx.Exec(`INSERT INTO samples (agent_id, ts, estado, confidence, attrs) VALUES (?, 1, 'OK', 'measured', ?)`, agentID, string(attrs))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbDump, err := dumpBuffer(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dbDump, "p4ssCANARIO-7k2mQ") {
+		t.Fatal("el barrido NO detectó la fuga sembrada: el canario no serviría de gate (§9.2)")
+	}
+	// Con la allowlist REAL (sin "password"), el mismo barrido queda limpio:
+	// esto es exactamente lo que TestCanarioPrivacidad aserciona en verde.
+}
+
+// sampleFromRedacted construye la muestra del contrato (§1.5) desde la salida
+// de redact (test-only: la construcción real es el paso 4, M1.4).
+func sampleFromRedacted(agentID string, fields map[string]any) model.Sample {
+	s := model.Sample{
+		AgentID:    agentID,
+		Ts:         1764806400000,
+		Estado:     model.EstadoOK,
+		Confidence: model.ConfidenceMeasured,
+		Reason:     "fuente_activa",
+		Attrs:      map[string]any{},
+	}
+	if v, ok := fields["model"].(string); ok {
+		s.Model = v
+	}
+	if in, ok := fields["usage.input_tokens"].(float64); ok {
+		tok := int64(in)
+		if out, ok := fields["usage.output_tokens"].(float64); ok {
+			tok += int64(out)
+		}
+		s.Tokens = &tok
+	}
+	for k, v := range fields {
+		if k == "model" || k == "project_hash" {
+			continue
+		}
+		if k == "type" && v == "usage" {
+			continue
+		}
+		s.Attrs[k] = v
+	}
+	if ph, ok := fields["project_hash"]; ok {
+		s.Attrs["project_hash"] = ph
+	}
+	return s
+}
+
+// dumpBuffer vuelca todas las tablas de contrato como texto (como haría el
+// barrido de doctor --privacy, §6.2) usando una conexión readonly.
+func dumpBuffer(dbPath string) (string, error) {
+	rd, err := store.Open(dbPath, store.ModeReadOnly)
+	if err != nil {
+		return "", err
+	}
+	defer rd.Close()
+	var b strings.Builder
+	for _, table := range store.ContractTables {
+		rows, err := rd.DB().Query("SELECT * FROM " + table)
+		if err != nil {
+			return "", err
+		}
+		cols, _ := rows.Columns()
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err != nil {
+				rows.Close()
+				return "", err
+			}
+			fmt.Fprintf(&b, "%s: %v\n", table, vals)
+		}
+		rows.Close()
+	}
+	return b.String(), nil
+}

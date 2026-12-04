@@ -1,0 +1,4 @@
+{"type":"usage","timestamp":"2026-12-04T10:00:00Z","model":"claude-sonnet-4-5","usage":{"input_tokens":120,"output_tokens":45},"project_slug":"projects/-Users-dev-CLIENTES-acme-corp","api_key":"sk-fake-CANARY_Kj8mQ2xZ","password":"p4ssCANARIO-7k2mQ","note":"mgf_fake_CANARIO_xR9s"}
+{"type":"assistant_message","timestamp":"2026-12-04T10:00:20Z","message":"Transcripción con contenido: TRANSCRIPT_CANARIO_9f3d y correo correo@cliente-interno.com"}
+{"type":"usage","timestamp":"2026-12-04T10:01:00Z","message":"Bearer FAKE_CANARIO_TOKEN_lq2m
+{"type":"usage","timestamp":"2026-12-04T10:02:00Z","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":5},"project_slug":"projects/-Users-dev-CLIENTES-acme-corp"}
