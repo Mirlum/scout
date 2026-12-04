@@ -42,13 +42,13 @@ type CursorRow struct {
 // SchemaObsRow es una observación de shape (A1, §5 schema_observations): los
 // contadores son DELTAS a sumar (last_seen/first_seen se max-ean/min-ean).
 type SchemaObsRow struct {
-	Harness        string
-	Strategy       string
-	SchemaHash     string
-	FirstSeen      int64
-	LastSeen       int64
-	SampleOK       int
-	SampleUnknown  int
+	Harness       string
+	Strategy      string
+	SchemaHash    string
+	FirstSeen     int64
+	LastSeen      int64
+	SampleOK      int
+	SampleUnknown int
 }
 
 // RollupDelta es la contribución de UNA muestra al rollup horario (C5/§6.1):
@@ -198,8 +198,8 @@ func (s *Store) PersistCycle(
 // rollup (OK < WARNING < CRITICAL; UNKNOWN se cuenta aparte: no eleva el
 // máximo — §5). Los CASE van inline: un `?` no puede referencar una columna.
 const (
-	sevExcluded  = `(CASE excluded.max_estado WHEN 'WARNING' THEN 1 WHEN 'CRITICAL' THEN 2 ELSE 0 END)`
-	sevExisting  = `(CASE samples_rollup.max_estado WHEN 'WARNING' THEN 1 WHEN 'CRITICAL' THEN 2 ELSE 0 END)`
+	sevExcluded = `(CASE excluded.max_estado WHEN 'WARNING' THEN 1 WHEN 'CRITICAL' THEN 2 ELSE 0 END)`
+	sevExisting = `(CASE samples_rollup.max_estado WHEN 'WARNING' THEN 1 WHEN 'CRITICAL' THEN 2 ELSE 0 END)`
 )
 
 func upsertRollup(tx *sql.Tx, r RollupDelta) error {
@@ -284,23 +284,23 @@ func (s *Store) CountRawSamples(ctx context.Context) (int, error) {
 // Retention son los parámetros de compactación/retención (§5, defaults en
 // internal/config).
 type Retention struct {
-	RawDays       int   // crudo: 7 días (C5)
-	RollupDays    int   // rollup: 365 días (C5)
-	OutboxDays    int   // sync_outbox no enviado: 30 días (§5)
-	AgentIdleDays int   // agents sin muestras: 90 días (§5)
-	MaxRawRows    int   // gatillo por filas (§5: 200k)
-	DiskCapMB     int   // tope de disco total (§5: 200 MB) → compactación agresiva
+	RawDays       int // crudo: 7 días (C5)
+	RollupDays    int // rollup: 365 días (C5)
+	OutboxDays    int // sync_outbox no enviado: 30 días (§5)
+	AgentIdleDays int // agents sin muestras: 90 días (§5)
+	MaxRawRows    int // gatillo por filas (§5: 200k)
+	DiskCapMB     int // tope de disco total (§5: 200 MB) → compactación agresiva
 }
 
 // CompactStats reporta lo que hizo el pase de compactación (doctor del paso 5
 // lo muestra; Aggressive = se superó el tope de disco, §5).
 type CompactStats struct {
-	RolledBuckets  int  // buckets nuevos agregados al rollup (C5)
-	DeletedRaw     int  // filas crudas borradas
-	DeletedRollup  int  // filas de rollup borradas (365 d)
-	PrunedAgents   int  // agents sin muestras podados (90 d)
-	TrimmedOutbox  int  // filas de sync_outbox recortadas (30 d)
-	Aggressive     bool // compactación agresiva por tope de disco (§5)
+	RolledBuckets   int  // buckets nuevos agregados al rollup (C5)
+	DeletedRaw      int  // filas crudas borradas
+	DeletedRollup   int  // filas de rollup borradas (365 d)
+	PrunedAgents    int  // agents sin muestras podados (90 d)
+	TrimmedOutbox   int  // filas de sync_outbox recortadas (30 d)
+	Aggressive      bool // compactación agresiva por tope de disco (§5)
 	DiskCapExceeded bool
 }
 
@@ -471,12 +471,12 @@ func backfillRollup(ctx context.Context, tx *sql.Tx, rawCutoff int64) (int, erro
 
 	rolled := 0
 	type acc struct {
-		bucket    int64
-		in, out   int64
-		cost      float64
-		hasCost   bool
-		estados   []model.Estado
-		samples   int
+		bucket  int64
+		in, out int64
+		cost    float64
+		hasCost bool
+		estados []model.Estado
+		samples int
 	}
 	var curAgent string
 	var cur *acc
@@ -544,8 +544,18 @@ func backfillRollup(ctx context.Context, tx *sql.Tx, rawCutoff int64) (int, erro
 	return rolled, nil
 }
 
-func max0(v int64) int64 { if v < 0 { return 0 }; return v }
-func maxF(v float64) float64 { if v < 0 { return 0 }; return v }
+func max0(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+func maxF(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
 
 func fileSize(path string) int64 {
 	st, err := os.Stat(path)

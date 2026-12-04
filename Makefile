@@ -9,7 +9,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 # Matriz GOOS/GOARCH del diseño (§8.3); windows/arm64 opcional, excluida en hito 1.
 TARGETS := windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 
-.PHONY: build matrix test vet clean test-contract test-budget fixtures-verify
+.PHONY: build matrix test vet fmt fmt-fix clean test-contract test-budget fixtures-verify
 
 build: ## Compila el binario local (bin/)
 	@mkdir -p bin
@@ -30,6 +30,13 @@ test: ## go test ./...
 
 vet: ## go vet ./...
 	CGO_ENABLED=0 $(GO) vet ./...
+
+fmt: ## Verifica formato: gofmt -l -s . debe salir vacío
+	@files=$$(gofmt -l -s .); if [ -n "$$files" ]; then \
+		echo "gofmt pendiente (usa 'make fmt-fix'):"; echo "$$files"; exit 1; fi
+
+fmt-fix: ## Aplica gofmt -w a TODO el repo
+	gofmt -w .
 
 clean: ## Borra bin/
 	rm -rf bin

@@ -62,21 +62,21 @@ type InstalledCheck struct {
 
 // Manifest es el manifiesto consolidado (§3.1, formato v1.1 + v1.5).
 type Manifest struct {
-	Harness        string              `yaml:"harness"`                    // claude-code | opencode | hermes
-	Versions       []string            `yaml:"versions"`                   // OPCIONAL (v1.5, C1): el criterio real es el HASH del schema observado contra fixtures (schema_observations); el DDL no es contrato
-	InstalledCheck *InstalledCheck     `yaml:"installed_check,omitempty"`  // v1.5, D3: instalado = existencia de DATOS
-	Paths          map[string][]string `yaml:"paths"`                      // directorios raíz por OS (linux|darwin|windows): el watcher vigila DIRECTORIOS (D9)
-	ExtraPaths     []string            `yaml:"extra_paths,omitempty"`      // fuentes adicionales del MISMO harness (v1.3, H2: claude-code <session-uuid>/subagents/agent-<agentId>.jsonl; el watcher por directorios ya las cubre)
-	Strategy       string              `yaml:"strategy"`                   // jsonl_line_schema | sqlite_table_scan | json_dir_scan (§3.1)
-	Params         map[string]any      `yaml:"params,omitempty"`           // parámetros de la estrategia
-	Allow          []string            `yaml:"allow"`                      // allowlist: todo lo demás se descarta en redact (§6.2)
-	Hash           []string            `yaml:"hash"`                       // campos que redact convierte a hash con la clave local (§6.2)
-	Deny           []string            `yaml:"deny,omitempty"`             // v1.5, C3: deny dura documental; la REGLA DE CARGA está en Validate
-	States         string              `yaml:"states,omitempty"`           // v1.5, E1: derivación de estado por harness (opencode_e1)
-	CostSource     string              `yaml:"cost_source,omitempty"`      // v1.5, D4: none | session_column
-	Confidence     string              `yaml:"confidence,omitempty"`       // v1.5, D4: measured | estimated (opencode expone valores directos)
-	Capabilities   []string            `yaml:"capabilities"`               // luego: pause, switch_model (§4)
-	Exec           *string             `yaml:"exec"`                       // null en hito 1; != null → rechazado al cargar (§3.2)
+	Harness        string              `yaml:"harness"`                   // claude-code | opencode | hermes
+	Versions       []string            `yaml:"versions"`                  // OPCIONAL (v1.5, C1): el criterio real es el HASH del schema observado contra fixtures (schema_observations); el DDL no es contrato
+	InstalledCheck *InstalledCheck     `yaml:"installed_check,omitempty"` // v1.5, D3: instalado = existencia de DATOS
+	Paths          map[string][]string `yaml:"paths"`                     // directorios raíz por OS (linux|darwin|windows): el watcher vigila DIRECTORIOS (D9)
+	ExtraPaths     []string            `yaml:"extra_paths,omitempty"`     // fuentes adicionales del MISMO harness (v1.3, H2: claude-code <session-uuid>/subagents/agent-<agentId>.jsonl; el watcher por directorios ya las cubre)
+	Strategy       string              `yaml:"strategy"`                  // jsonl_line_schema | sqlite_table_scan | json_dir_scan (§3.1)
+	Params         map[string]any      `yaml:"params,omitempty"`          // parámetros de la estrategia
+	Allow          []string            `yaml:"allow"`                     // allowlist: todo lo demás se descarta en redact (§6.2)
+	Hash           []string            `yaml:"hash"`                      // campos que redact convierte a hash con la clave local (§6.2)
+	Deny           []string            `yaml:"deny,omitempty"`            // v1.5, C3: deny dura documental; la REGLA DE CARGA está en Validate
+	States         string              `yaml:"states,omitempty"`          // v1.5, E1: derivación de estado por harness (opencode_e1)
+	CostSource     string              `yaml:"cost_source,omitempty"`     // v1.5, D4: none | session_column
+	Confidence     string              `yaml:"confidence,omitempty"`      // v1.5, D4: measured | estimated (opencode expone valores directos)
+	Capabilities   []string            `yaml:"capabilities"`              // luego: pause, switch_model (§4)
+	Exec           *string             `yaml:"exec"`                      // null en hito 1; != null → rechazado al cargar (§3.2)
 }
 
 // DenyNames (v1.5, C3/m): tablas/archivos de SECRETOS con deny dura. La regla

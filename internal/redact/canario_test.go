@@ -28,9 +28,9 @@ import (
 var canarioDir = filepath.Join("..", "..", "testdata", "fixtures", "canario")
 
 type canarioSpec struct {
-	Doc             string   `json:"doc"`
-	ProjectSlug     string   `json:"project_slug_en_claro"`
-	Markers         []string `json:"markers"`
+	Doc         string   `json:"doc"`
+	ProjectSlug string   `json:"project_slug_en_claro"`
+	Markers     []string `json:"markers"`
 }
 
 type canarioAllow struct {
@@ -65,9 +65,12 @@ func TestCanarioPrivacidad(t *testing.T) {
 		t.Fatalf("allowlist del canario inválida: %v", err)
 	}
 
-	// --- 1) "Parseo" del fixture SOLO en este test (la extracción real es el
-	// paso 3, M1.3): JSONL → campos → redact. La línea 3 es malformada y
-	// contiene un secreto: aquí se ejercita el caso D1.
+	// --- 1) Parseo del fixture replicando la EXTRACCIÓN REAL del paso 3
+	// (cerrado en §12): JSONL → campos → redact. La línea 3 es malformada y
+	// contiene un secreto: aquí se ejercita el caso D1. El canario replica
+	// la extracción en vez de invocar al parser para que el gate no dependa
+	// de un harness concreto; lo que SÍ va por la ruta real es el store
+	// (abajo) y el sink de logging.
 	raw, err := os.ReadFile(filepath.Join(canarioDir, "canario.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -157,9 +160,16 @@ func TestCanarioPrivacidad(t *testing.T) {
 				return err
 			}
 			seq, _ := res.LastInsertId()
-			payload, _ := json.Marshal(fields) // ya redactado; el truncado a 8 KB (S6a) llega con el paso 4
+			// Ya redactado; entra al outbox EXACTAMENTE como lo escribe el
+			// store en producción (S6a): truncado a 8 KB con marcador vía
+			// store.TruncatePayload — el gate barre la ruta REAL.
+			rawPayload, err := json.Marshal(fields)
+			if err != nil {
+				return err
+			}
+			payload := store.TruncatePayload(rawPayload, model.AttrsBytesMax)
 			if _, err := tx.Exec(`INSERT INTO sync_outbox (sync_seq, kind, payload, ready_at) VALUES (?, 'sample', ?, 1764806400000)`,
-				seq, string(payload)); err != nil {
+				seq, payload); err != nil {
 				return err
 			}
 		}

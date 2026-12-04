@@ -172,7 +172,7 @@ func (d *Daemon) cicloSQLiteTarget(ctx context.Context, hp *harnessPipeline, roo
 	if err != nil {
 		return 0, err
 	}
-	deltas, baselines := d.deltasDe(res.Samples)
+	deltas, baselines := d.deltasDe(ctx, res.Samples)
 	cursor, err := sqliteCursorValue(res.Cursors)
 	if err != nil {
 		return 0, fmt.Errorf("daemon: cursor sqlite: %w", err)
@@ -237,7 +237,7 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 		return 0, fmt.Errorf("daemon: jsonl scan: %w", err)
 	}
 
-	deltas, baselines := d.deltasDe(res.Samples)
+	deltas, baselines := d.deltasDe(ctx, res.Samples)
 	var cursorRows []store.CursorRow
 	for rel, off := range res.Cursors {
 		cursorRows = append(cursorRows, store.CursorRow{
@@ -263,7 +263,13 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 // deltasDe calcula los deltas de rollup (§6.1) y aplica los umbrales de
 // presupuesto (§1.5) sobre una tanda de muestras. Devuelve los deltas y los
 // acumulados nuevos por agente (la base para el siguiente ciclo).
-func (d *Daemon) deltasDe(samples []model.Sample) ([]store.RollupDelta, map[string]aggregate.Cumulative) {
+//
+// El presupuesto se evalúa por DELTA de la muestra (REQUERIDO §1.5 por
+// ventana): los parsers emiten ACUMULADOS de sesión, así que pasar *s.Tokens
+// a BudgetEval inflaría la ventana con TODO el histórico — el umbral debe
+// dispararse por el consumo de la ventana: deltas ya persistidos en el
+// rollup dentro de la ventana + el delta de ESTA muestra (aún no persistido).
+func (d *Daemon) deltasDe(ctx context.Context, samples []model.Sample) ([]store.RollupDelta, map[string]aggregate.Cumulative) {
 	out := make([]store.RollupDelta, 0, len(samples))
 	baselines := map[string]aggregate.Cumulative{}
 	var windowSince int64
@@ -272,23 +278,33 @@ func (d *Daemon) deltasDe(samples []model.Sample) ([]store.RollupDelta, map[stri
 	}
 	for i := range samples {
 		s := &samples[i]
+		prev, ok := d.baselines[s.AgentID]
+		if !ok {
+			prev = d.loadBaseline(s.AgentID)
+		}
+		delta := aggregate.DeltaOf(prev, *s)
 		// Presupuesto por ventana (§1.5 WARNING/CRITICAL por consumo):
 		// SOLO ELEVA — nunca degrada un UNKNOWN ni un CRITICAL de E1.
 		if d.budget.WindowMS > 0 {
-			tok, cost, _, err := d.store.SumWindow(context.Background(), s.AgentID, windowSince)
+			tok, cost, _, err := d.store.SumWindow(ctx, s.AgentID, windowSince)
 			if err == nil {
-				if estado, reason := aggregate.BudgetEval(*s, tok, cost, d.budget); estado != "" {
+				// El delta de ESTA muestra aún no está en el rollup.
+				windowTok := tok + delta.TokensIn + delta.TokensOut
+				windowCost := cost
+				if delta.HasCost {
+					windowCost += delta.Cost
+				}
+				if estado, reason := aggregate.BudgetEval(windowTok, windowCost, d.budget); estado != "" {
 					if estado.Severity() > s.Estado.Severity() {
 						s.Estado, s.Reason = estado, reason
 					}
 				}
 			}
 		}
-		prev, ok := d.baselines[s.AgentID]
-		if !ok {
-			prev = d.loadBaseline(s.AgentID)
-		}
-		delta := aggregate.DeltaOf(prev, *s)
+		// El delta ya fue calculado ANTES de la evaluación de presupuesto:
+		// su max_estado debe reflejar el estado FINAL de la muestra (la
+		// elevación de presupuesto incluida).
+		delta.Estado = s.Estado
 		if delta.TokensIn != 0 || delta.TokensOut != 0 || delta.HasCost || s.Estado.IsUnknown() {
 			var cost *float64
 			if delta.HasCost {

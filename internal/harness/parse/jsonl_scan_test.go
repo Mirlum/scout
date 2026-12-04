@@ -62,24 +62,24 @@ type ccExpectedFlags struct {
 }
 
 type ccExpectedSource struct {
-	AgentID    string        `json:"agent_id"`
-	Estado     string        `json:"estado"`
-	Reason     string        `json:"reason"`
-	Confidence string        `json:"confidence"`
-	Model      string        `json:"model"`
-	Tokens     *int64        `json:"tokens"`
+	AgentID    string          `json:"agent_id"`
+	Estado     string          `json:"estado"`
+	Reason     string          `json:"reason"`
+	Confidence string          `json:"confidence"`
+	Model      string          `json:"model"`
+	Tokens     *int64          `json:"tokens"`
 	Check      ccExpectedCheck `json:"check"`
 	Flags      ccExpectedFlags `json:"flags"`
 }
 
 type ccExpectedFile struct {
-	Doc            string           `json:"doc"`
-	FixtureVersion string           `json:"fixture_version"`
-	Generated      string           `json:"generated"`
-	NowMS          int64            `json:"now_ms"`
-	ActiveAfterMS  int64            `json:"active_after_ms"`
-	SchemaHash     string           `json:"schema_hash"`
-	Tolerated      []string         `json:"tolerated,omitempty"`
+	Doc            string             `json:"doc"`
+	FixtureVersion string             `json:"fixture_version"`
+	Generated      string             `json:"generated"`
+	NowMS          int64              `json:"now_ms"`
+	ActiveAfterMS  int64              `json:"active_after_ms"`
+	SchemaHash     string             `json:"schema_hash"`
+	Tolerated      []string           `json:"tolerated,omitempty"`
 	Sources        []ccExpectedSource `json:"sources"`
 }
 
@@ -843,10 +843,10 @@ func TestJSONLValidacionParams(t *testing.T) {
 	}
 	base := *ms["claude-code"]
 	cases := map[string]func(m *manifest.Manifest){
-		"glob-incorrecto":    func(m *manifest.Manifest) { m.Params["glob"] = "*.json" },
-		"sin-dedup-key":      func(m *manifest.Manifest) { delete(m.Params, "dedup_key") },
-		"sin-usage-at":       func(m *manifest.Manifest) { delete(m.Params, "usage_at") },
-		"usage-at-fuera":     func(m *manifest.Manifest) { m.Params["usage_at"] = "usage.otro" },
+		"glob-incorrecto": func(m *manifest.Manifest) { m.Params["glob"] = "*.json" },
+		"sin-dedup-key":   func(m *manifest.Manifest) { delete(m.Params, "dedup_key") },
+		"sin-usage-at":    func(m *manifest.Manifest) { delete(m.Params, "usage_at") },
+		"usage-at-fuera":  func(m *manifest.Manifest) { m.Params["usage_at"] = "usage.otro" },
 		"entries-desconocida": func(m *manifest.Manifest) {
 			m.Params["entries"] = map[string]any{
 				"assistant": map[string]any{"model": []any{"message.model"}, "usage": []any{"message.usage"}},

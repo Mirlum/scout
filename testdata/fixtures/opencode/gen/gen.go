@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 // Generador de fixtures opencode REAL-shape (§9.1/§9.2 v1.5, §12 paso 3).
 //
@@ -408,7 +408,7 @@ func buildWorld() []sesSpec {
 	childScenarios := []string{"succeeded_old", "historical", "running_fresh", "failed_recent", "activity_fresh"}
 	for c := 1; c <= 45; c++ {
 		out = append(out, sesSpec{
-			id: sesID(100 + c), parent: sesID(((c-1)%13)+1),
+			id: sesID(100 + c), parent: sesID(((c - 1) % 13) + 1),
 			scenario: childScenarios[(c-1)%5], agent: "general",
 			modelID: "glm-5.3-flash", variant: "default",
 			cost: 0.0,

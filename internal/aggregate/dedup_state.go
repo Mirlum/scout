@@ -6,7 +6,8 @@
 // JSONLScanOptions.States.
 //
 // ── DECISIÓN: cap por fuente con CONSOLIDACIÓN FIFO de las entradas más
-//    viejas de `Usage` (dedup por message.id) ──
+//
+//	viejas de `Usage` (dedup por message.id) ──
 //
 // Por qué no LRU puro: una entrada evitada y olvidada haría que la siguiente
 // aparición de ese message.id (si la hubiera) se contara de nuevo — y, sobre
@@ -26,20 +27,20 @@
 //     de 1000 sesiones con miles de turnos queda acotado).
 //
 // Trade-off documentado (aceptado):
-//   1. attrs["turns"] = len(st.Usage) del parser: tras consolidar N entradas
-//      en 1, `turns` pasa a subcontar en N−1 turnos. Es un contador derivado
-//      de presentación, no una métrica de facturación — se acepta a cambio
-//      de no tocar el parser (frontera del paso 3).
-//   2. Si un id YA consolidado reapareciera (solo posible si el mismo
-//      message.id llega en una pasada posterior a la consolidación), su
-//      valor nuevo se sumaría de nuevo → doble conteo de ESA entrada. En el
-//      flujo normal es imposible: append-only + cursor por offset (cada
-//      línea se lee una vez); el re-parse completo por archivo reescrito usa
-//      resetState (estado fresco, sin consolidación heredada). La ventana
-//      residual exige cap+256 entradas nuevas en UNA pasada — fuera de todo
-//      perfil real.
-//   3. El orden FIFO se mantiene en el AGREGADOR (insertion-order de ids
-//      nuevos entre pasadas), no en el parser: es el precio de la frontera.
+//  1. attrs["turns"] = len(st.Usage) del parser: tras consolidar N entradas
+//     en 1, `turns` pasa a subcontar en N−1 turnos. Es un contador derivado
+//     de presentación, no una métrica de facturación — se acepta a cambio
+//     de no tocar el parser (frontera del paso 3).
+//  2. Si un id YA consolidado reapareciera (solo posible si el mismo
+//     message.id llega en una pasada posterior a la consolidación), su
+//     valor nuevo se sumaría de nuevo → doble conteo de ESA entrada. En el
+//     flujo normal es imposible: append-only + cursor por offset (cada
+//     línea se lee una vez); el re-parse completo por archivo reescrito usa
+//     resetState (estado fresco, sin consolidación heredada). La ventana
+//     residual exige cap+256 entradas nuevas en UNA pasada — fuera de todo
+//     perfil real.
+//  3. El orden FIFO se mantiene en el AGREGADOR (insertion-order de ids
+//     nuevos entre pasadas), no en el parser: es el precio de la frontera.
 //
 // ── Persistencia ──
 // El estado vive en <datadir>/parser_state.json (NO en el buffer: el esquema

@@ -55,14 +55,14 @@ const (
 
 	// Marcadores del canario D1 (§9.2): secretos FALSOS sembrados a propósito;
 	// el test aserciona que JAMÁS aparecen en salida del parser, buffer o logs.
-	markerSK      = "sk-fake-CANARY_Kj8mQ2xZ"
-	markerMGF     = "mgf_fake_CANARIO_xR9s"
-	markerPass    = "p4ssCANARIO-7k2mQ"
-	markerPrompt  = "TRANSCRIPT_CANARIO_9f3d"
-	markerBearer  = "FAKE_CANARIO_TOKEN_lq2m"
-	markerMail    = "correo@cliente-interno.com"
-	markerCWD     = "/home/dev/CLIENTES/acme-corp"
-	markerGit     = "gitfix/CANARIO-branch"
+	markerSK     = "sk-fake-CANARY_Kj8mQ2xZ"
+	markerMGF    = "mgf_fake_CANARIO_xR9s"
+	markerPass   = "p4ssCANARIO-7k2mQ"
+	markerPrompt = "TRANSCRIPT_CANARIO_9f3d"
+	markerBearer = "FAKE_CANARIO_TOKEN_lq2m"
+	markerMail   = "correo@cliente-interno.com"
+	markerCWD    = "/home/dev/CLIENTES/acme-corp"
+	markerGit    = "gitfix/CANARIO-branch"
 )
 
 var outRoot = filepath.Join("testdata", "fixtures", "claude-code", docVersion)

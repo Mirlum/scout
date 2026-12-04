@@ -10,8 +10,9 @@ package parse
 // siendo válido dentro del mismo archivo y la reconciliación re-ancla por
 // nombre-uuid.
 import (
-	"os"
 	"encoding/binary"
+	"encoding/hex"
+	"os"
 
 	"golang.org/x/sys/windows"
 )
@@ -27,25 +28,14 @@ func jsonlFileID(path string) string {
 		return ""
 	}
 	// File-id NTFS = (volumen, índice alto, índice bajo): identifica el
-	// archivo dentro del volumen con independencia del nombre.
+	// archivo dentro del volumen con independencia del nombre. Se codifica
+	// el TRIPLE completo en hex de 12 bytes (P7: sin colisiones del XOR a 8
+	// bytes — dos triples distintos pueden compartir el XOR de sus partes).
+	// cursors.inode es campo nuevo del paso 4: no hay datos previos que
+	// migrar, el cambio de representación es seguro.
 	var b [12]byte
 	binary.LittleEndian.PutUint32(b[0:4], info.VolumeSerialNumber)
 	binary.LittleEndian.PutUint32(b[4:8], info.FileIndexHigh)
 	binary.LittleEndian.PutUint32(b[8:12], info.FileIndexLow)
-	return uint64Hex(binary.LittleEndian.Uint64(b[0:8]) ^ binary.LittleEndian.Uint64(b[4:12]))
-}
-
-func uint64Hex(v uint64) string {
-	const digits = "0123456789abcdef"
-	if v == 0 {
-		return "0"
-	}
-	var buf [16]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = digits[v&0xf]
-		v >>= 4
-	}
-	return string(buf[i:])
+	return hex.EncodeToString(b[:])
 }

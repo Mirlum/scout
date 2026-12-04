@@ -22,10 +22,10 @@ import (
 
 // HarnessProcs es el resultado de corroborar UN harness.
 type HarnessProcs struct {
-	Harness  string
-	Procs    int    // procesos vivos del harness (nivel HARNESS: garantizado, A2)
-	WithCWD  int    // procesos con cwd legible (best-effort)
-	CWDs     []string // cwds legibles (en memoria; el daemon enlaza por sesión, A2/R12)
+	Harness string
+	Procs   int      // procesos vivos del harness (nivel HARNESS: garantizado, A2)
+	WithCWD int      // procesos con cwd legible (best-effort)
+	CWDs    []string // cwds legibles (en memoria; el daemon enlaza por sesión, A2/R12)
 }
 
 // Live informa si hay algún proceso vivo del harness (nivel HARNESS).

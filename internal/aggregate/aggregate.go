@@ -12,7 +12,9 @@
 //     anterior y no deben re-sumarse.
 //   - Umbrales de presupuesto del contrato de estados (§1.5): WARNING por
 //     consumo sobre umbral por ventana y CRITICAL por presupuesto agotado,
-//     evaluados sobre los deltas acumulados de samples_rollup.
+//     evaluados sobre el consumo POR VENTANA: los deltas de samples_rollup
+//     dentro de la ventana + el delta de la muestra en curso (el acumulado
+//     de sesión JAMÁS entra — inflaría la ventana con todo el histórico).
 //   - Kinds y truncado del sync_outbox (§5, S6a — el truncado mismo vive en
 //     store.TruncatePayload).
 //   - Política de cap del estado de dedup de los parsers (H1), con la
@@ -163,32 +165,30 @@ func OutboxKind(s model.Sample) string {
 // Budget son los umbrales de presupuesto del contrato de estados (§1.5,
 // config.toml [thresholds]). 0 = desactivado.
 type Budget struct {
-	WindowMS         int64
-	WarningTokens    int64
-	CriticalTokens   int64
-	WarningCost      float64
-	CriticalCost     float64
+	WindowMS       int64
+	WarningTokens  int64
+	CriticalTokens int64
+	WarningCost    float64
+	CriticalCost   float64
 }
 
 // BudgetEval evalúa los umbrales de presupuesto sobre el consumo de la
-// ventana (tokens = in+out de samples_rollup; costo si la fuente lo da).
+// VENTANA (tokens = in+out de samples_rollup DENTRO de la ventana + el delta
+// de la muestra en curso, que aún no está persistido; costo ídem — el caller
+// los pasa ya sumados). El ACUMULADO de sesión JAMÁS entra aquí: inflaría la
+// ventana con todo el histórico de una sesión larga y los umbrales §1.5 se
+// dispararían sin consumo real por ventana.
 // SOLO ELEVA: un UNKNOWN no se degrada ni un CRITICAL por fallo de agente
 // (E1, motivo propio) se baja por presupuesto; devuelve "", "" si el
-// consumo no excede umbral. confidence se mantiene: el consumo es medido
-// (deltas de muestras measured/estimated ya persistidas).
-func BudgetEval(s model.Sample, windowTokens int64, windowCost float64, b Budget) (model.Estado, string) {
+// consumo no excede umbral.
+func BudgetEval(windowTokens int64, windowCost float64, b Budget) (model.Estado, string) {
 	if b.WindowMS <= 0 {
 		return "", ""
 	}
-	tokens := windowTokens
-	if s.Tokens != nil {
-		// El delta de ESTA muestra aún no está en el rollup.
-		tokens += max0(*s.Tokens)
-	}
-	if b.CriticalTokens > 0 && tokens >= b.CriticalTokens {
+	if b.CriticalTokens > 0 && windowTokens >= b.CriticalTokens {
 		return model.EstadoCritical, "presupuesto_agotado"
 	}
-	if b.WarningTokens > 0 && tokens >= b.WarningTokens {
+	if b.WarningTokens > 0 && windowTokens >= b.WarningTokens {
 		return model.EstadoWarning, "presupuesto_warning"
 	}
 	if b.CriticalCost > 0 && windowCost >= b.CriticalCost {

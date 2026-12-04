@@ -160,14 +160,14 @@ const AttrsBytesMax = 8 * 1024
 // Sample es una muestra del contrato (§1.5, §5): el corazón del hito 1. Es el
 // modelo que parse → redact → aggregate producen y que store persiste.
 type Sample struct {
-	AgentID    string         `json:"agent_id"`           // '<harness>:<fuente-segura>:<id-nativo>' (C4: sin rutas en claro)
-	Ts         int64          `json:"ts"`                 // epoch ms
-	Model      string         `json:"model,omitempty"`    // nombre del modelo (allowlist)
-	Tokens     *int64         `json:"tokens,omitempty"`   // tokens del periodo (in+out; desglose en attrs si existe)
-	Estado     Estado         `json:"estado"`             // 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN' (§1.5)
-	Confidence Confidence     `json:"confidence"`         // 'measured' | 'estimated' (§1.5) — NOT NULL en samples
-	Reason     string         `json:"reason"`             // motivo del estado (§1.5: nunca vacío; UNKNOWN usa StatusReason)
-	Attrs      map[string]any `json:"attrs,omitempty"`    // JSON solo-métricas (≤ 8 KB): status_reason, cost_usd, conteo de tools… Nada de contenido.
+	AgentID    string         `json:"agent_id"`         // '<harness>:<fuente-segura>:<id-nativo>' (C4: sin rutas en claro)
+	Ts         int64          `json:"ts"`               // epoch ms
+	Model      string         `json:"model,omitempty"`  // nombre del modelo (allowlist)
+	Tokens     *int64         `json:"tokens,omitempty"` // tokens del periodo (in+out; desglose en attrs si existe)
+	Estado     Estado         `json:"estado"`           // 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN' (§1.5)
+	Confidence Confidence     `json:"confidence"`       // 'measured' | 'estimated' (§1.5) — NOT NULL en samples
+	Reason     string         `json:"reason"`           // motivo del estado (§1.5: nunca vacío; UNKNOWN usa StatusReason)
+	Attrs      map[string]any `json:"attrs,omitempty"`  // JSON solo-métricas (≤ 8 KB): status_reason, cost_usd, conteo de tools… Nada de contenido.
 }
 
 // Validate aplica el contrato de estados (§1.5) sobre la muestra:

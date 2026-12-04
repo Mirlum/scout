@@ -231,23 +231,23 @@ func (s *SQLiteScan) readSessions(ctx context.Context, db *sql.DB, plan *reading
 	out := make([]SQLiteSession, 0, len(rowsMap))
 	for _, r := range rowsMap {
 		sess := SQLiteSession{
-			SessionID:       asStr(r["id"]),
-			ParentSessionID: asStr(r["parent_id"]), // D6
-			ProjectID:       asStr(r["project_id"]),
-			Directory:       asStr(r["directory"]),
-			Version:         asStr(r["version"]),
-			Agent:           asStr(r["agent"]),
-			Cost:            asFloat64(r["cost"]), // D4: 0.0 válido
-			TokensInput:     asInt64(r["tokens_input"]),
-			TokensOutput:    asInt64(r["tokens_output"]),
-			TokensReasoning: asInt64(r["tokens_reasoning"]),
-			TokensCacheRead: asInt64(r["tokens_cache_read"]),
+			SessionID:        asStr(r["id"]),
+			ParentSessionID:  asStr(r["parent_id"]), // D6
+			ProjectID:        asStr(r["project_id"]),
+			Directory:        asStr(r["directory"]),
+			Version:          asStr(r["version"]),
+			Agent:            asStr(r["agent"]),
+			Cost:             asFloat64(r["cost"]), // D4: 0.0 válido
+			TokensInput:      asInt64(r["tokens_input"]),
+			TokensOutput:     asInt64(r["tokens_output"]),
+			TokensReasoning:  asInt64(r["tokens_reasoning"]),
+			TokensCacheRead:  asInt64(r["tokens_cache_read"]),
 			TokensCacheWrite: asInt64(r["tokens_cache_write"]),
-			TimeCreated:     asInt64(r["time_created"]),
-			TimeUpdated:     asInt64(r["time_updated"]),
-			TimeBusy:        asInt64(r["time_busy"]),
-			TimeIdle:        asInt64(r["time_idle"]),
-			IdleOutcome:     asStr(r["idle_outcome"]),
+			TimeCreated:      asInt64(r["time_created"]),
+			TimeUpdated:      asInt64(r["time_updated"]),
+			TimeBusy:         asInt64(r["time_busy"]),
+			TimeIdle:         asInt64(r["time_idle"]),
+			IdleOutcome:      asStr(r["idle_outcome"]),
 		}
 		// session_v2.model es JSON (hallazgo real O5): claves quirúrgicas del
 		// manifiesto (json1 o plan B — ambas caen en la fila como alias).

@@ -13,9 +13,9 @@ import (
 // ParseError es el error seguro de parseo (D1): identifica la posición por
 // offset + hash del elemento sin exponer el contenido.
 type ParseError struct {
-	Offset   int64  `json:"offset"`        // offset del elemento que falló (bytes en la fuente)
-	ElemHash string `json:"element_hash"`  // hash (sha256 truncado, hex 16) del elemento: identifica SIN exponer
-	Cause    string `json:"cause"`         // causa CORTA del parser (p. ej. "unexpected end of JSON input")
+	Offset   int64  `json:"offset"`       // offset del elemento que falló (bytes en la fuente)
+	ElemHash string `json:"element_hash"` // hash (sha256 truncado, hex 16) del elemento: identifica SIN exponer
+	Cause    string `json:"cause"`        // causa CORTA del parser (p. ej. "unexpected end of JSON input")
 }
 
 // NewParseError construye el error de parseo seguro desde la línea/fila cruda

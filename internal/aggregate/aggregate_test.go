@@ -130,26 +130,26 @@ func TestOutboxKinds(t *testing.T) {
 
 // TestBudgetEval: WARNING por consumo sobre umbral y CRITICAL por
 // presupuesto agotado (§1.5); SOLO eleva — el CRITICAL por fallo de agente
-// (E1) no se baja.
+// (E1) no se baja. El caller pasa el consumo POR VENTANA ya sumado (deltas
+// de samples_rollup dentro de la ventana + delta de la muestra en curso):
+// el acumulado de sesión JAMÁS entra (inflaría la ventana con el histórico).
 func TestBudgetEval(t *testing.T) {
 	b := Budget{WindowMS: 24 * 3_600_000, WarningTokens: 100, CriticalTokens: 1000, WarningCost: 1.0, CriticalCost: 10.0}
-	peque := mkSample("x", 1000, 50, 0, 0, false) // 50 tokens
-	if estado, reason := BudgetEval(peque, 0, 0, b); estado != "" {
+	if estado, reason := BudgetEval(50, 0, b); estado != "" {
 		t.Fatalf("50 < warning(100): %s/%s", estado, reason)
 	}
-	s := mkSample("x", 1000, 500, 0, 0, false) // 500 tokens en la muestra
-	if estado, reason := BudgetEval(s, 400, 0, b); estado != model.EstadoWarning || reason != "presupuesto_warning" {
-		t.Fatalf("400 rollup + 500 muestra = 900 ≥ 100 warning: %s/%s", estado, reason)
+	if estado, reason := BudgetEval(900, 0, b); estado != model.EstadoWarning || reason != "presupuesto_warning" {
+		t.Fatalf("900 en ventana ≥ 100 warning: %s/%s", estado, reason)
 	}
-	if estado, reason := BudgetEval(s, 1000, 0, b); estado != model.EstadoCritical || reason != "presupuesto_agotado" {
-		t.Fatalf("1000 rollup + 500 muestra = 1500 ≥ 1000 critical: %s/%s", estado, reason)
+	if estado, reason := BudgetEval(1500, 0, b); estado != model.EstadoCritical || reason != "presupuesto_agotado" {
+		t.Fatalf("1500 en ventana ≥ 1000 critical: %s/%s", estado, reason)
 	}
 	// Por costo.
-	if estado, reason := BudgetEval(mkSample("x", 1000, 0, 0, 0, false), 0, 11.0, b); estado != model.EstadoCritical || reason != "presupuesto_agotado" {
+	if estado, reason := BudgetEval(0, 11.0, b); estado != model.EstadoCritical || reason != "presupuesto_agotado" {
 		t.Fatalf("costo 11 ≥ 10: %s/%s", estado, reason)
 	}
 	// Desactivado (WindowMS 0) y sin umbrales.
-	if estado, _ := BudgetEval(s, 0, 0, Budget{}); estado != "" {
+	if estado, _ := BudgetEval(500, 0, Budget{}); estado != "" {
 		t.Fatalf("budget desactivado elevó el estado: %s", estado)
 	}
 }

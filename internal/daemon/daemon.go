@@ -1,4 +1,4 @@
-﻿// Package daemon implementa el ciclo residente (§1.4, §7, §12 paso 4):
+// Package daemon implementa el ciclo residente (§1.4, §7, §12 paso 4):
 //
 //   - lock a nivel de SO sobre <datadir>/daemon.lock con PID + fecha dentro
 //     (flock/LockFileEx, C2 — JAMÁS bloqueo del SQLite; el kernel libera al
@@ -22,6 +22,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -49,6 +51,11 @@ type Daemon struct {
 	pipelines []*harnessPipeline
 	budget    aggregate.Budget
 	baselines map[string]aggregate.Cumulative
+
+	// stopMu serializa el cleanup con los escaneos del pipeline en vuelo
+	// (el flush del debounce del consumeEvents, P4): un flush que llega
+	// tarde no puede tocar un store/log ya cerrado y nil-eado por cleanup.
+	stopMu sync.Mutex
 }
 
 // Options parametriza Run (test y CLI).
@@ -283,46 +290,124 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 	return t
 }
 
-// consumeEvents reacciona a los eventos del watcher (§1.2 flujo 1): escanea
-// SOLO la fuente afectada (el root vigilado + rel = dir de slug para jsonl,
-// el root mismo para sqlite). Un fallo puntual no aborta el daemon: la
-// reconciliación reintenta.
+// consumeEvents reacciona a los eventos del watcher (§1.1 principio 2) con un
+// COALESCER por target (P4): cada evento marca su escaneo como pendiente y un
+// temporizador (watcher.debounce, default 500 ms) flushed TODO lo pendiente
+// en UNA pasada. Sin coalescer, una ráfaga de eventos del -wal de opencode
+// (un evento por transacción) dispararía un escaneo completo de 78 MB por
+// evento y rompería el presupuesto <2% CPU bajo tormenta (§9.4/R9). Los
+// targets distintos se escanean una vez cada uno; un fallo puntual no aborta
+// el daemon: la reconciliación reintenta.
 func (d *Daemon) consumeEvents(ctx context.Context) {
-	for ev := range d.watcher.Events() {
-		if ctx.Err() != nil {
+	debounce := d.cfg.Watcher.Debounce.D()
+	var (
+		mu    sync.Mutex
+		pend  = map[string]scanJob{}
+		timer *time.Timer
+	)
+	flush := func() {
+		mu.Lock()
+		jobs := pend
+		pend = map[string]scanJob{}
+		timer = nil
+		mu.Unlock()
+		d.escanearPendientes(ctx, jobs)
+	}
+	for {
+		select {
+		case <-ctx.Done():
 			return
+		case ev, ok := <-d.watcher.Events():
+			if !ok {
+				return
+			}
+			j, ok := d.jobDeEvento(ev)
+			if !ok {
+				continue
+			}
+			mu.Lock()
+			pend[j.key] = j
+			// El PRIMER evento arma el temporizador; los que llegan dentro
+			// de la ventana solo acumulan el target (coalescer, P4).
+			if debounce > 0 && timer == nil {
+				timer = time.AfterFunc(debounce, flush)
+			}
+			mu.Unlock()
 		}
-		var hp *harnessPipeline
-		for _, cand := range d.pipelines {
-			for _, root := range cand.roots {
-				if root == ev.Root {
-					hp = cand
-				}
+	}
+}
+
+// scanJob es un escaneo pendiente (coalescido por target, P4).
+type scanJob struct {
+	hp     *harnessPipeline
+	target string // dir de slug (jsonl) o root (sqlite)
+	key    string // clave de coalescido: harness + target
+}
+
+// jobDeEvento traduce un evento del watcher al escaneo pendiente equivalente
+// (SOLO la fuente afectada, §1.2 flujo 1): el root vigilado + rel = dir de
+// slug de PRIMER nivel para jsonl, el root mismo para sqlite.
+func (d *Daemon) jobDeEvento(ev watcher.Event) (scanJob, bool) {
+	var hp *harnessPipeline
+	for _, cand := range d.pipelines {
+		for _, root := range cand.roots {
+			if root == ev.Root {
+				hp = cand
 			}
 		}
-		if hp == nil || !hp.installed {
-			continue
+	}
+	if hp == nil || !hp.installed {
+		return scanJob{}, false
+	}
+	switch hp.man.Strategy {
+	case parse.StrategyJSONLLineSchema:
+		slugDir := ev.Root
+		if ev.Rel != "" {
+			// Defensa en profundidad (R1): SOLO targets de PRIMER nivel. Un
+			// rel anidado (≥2 segmentos, p. ej. <uuid>/subagents) NO es un
+			// dir de slug: escanearlo como tal crearía la fuente fantasma
+			// hash("subagents")/… con doble conteo de subagentes. El parser
+			// explora DENTRO del dir de slug (incluye subagents/, H2).
+			if strings.Contains(ev.Rel, "/") {
+				return scanJob{}, false
+			}
+			slugDir = filepath.Join(ev.Root, filepath.FromSlash(ev.Rel))
 		}
+		if st, serr := os.Stat(slugDir); serr != nil || !st.IsDir() {
+			return scanJob{}, false // fuente eliminada (rotación): la reconciliación la olvida, D9
+		}
+		return scanJob{hp: hp, target: slugDir, key: hp.man.Harness + "\x00" + slugDir}, true
+	case parse.StrategySQLiteTableScan:
+		return scanJob{hp: hp, target: ev.Root, key: hp.man.Harness + "\x00" + ev.Root}, true
+	default:
+		return scanJob{}, false
+	}
+}
+
+// escanearPendientes ejecuta los escaneos coalescidos de un flush. Se
+// serializa con el cleanup (stopMu): un flush que llega tarde al shutdown
+// termina ANTES de que cleanup cierre y nil-ee el store/log.
+func (d *Daemon) escanearPendientes(ctx context.Context, jobs map[string]scanJob) {
+	d.stopMu.Lock()
+	defer d.stopMu.Unlock()
+	if d.store == nil {
+		// El shutdown ya pasó (cleanup): los pendientes quedan cubiertos por
+		// la reconciliación del próximo arranque (D2) — no tocar un store
+		// cerrado.
+		return
+	}
+	for _, j := range jobs {
 		now := time.Now()
 		var err error
-		switch hp.man.Strategy {
+		switch j.hp.man.Strategy {
 		case parse.StrategyJSONLLineSchema:
-			slugDir := ev.Root
-			if ev.Rel != "" {
-				slugDir = filepath.Join(ev.Root, filepath.FromSlash(ev.Rel))
-			}
-			if st, serr := os.Stat(slugDir); serr != nil || !st.IsDir() {
-				continue // fuente eliminada (rotación): la reconciliación la olvida, D9
-			}
-			_, err = d.cicloJSONLTarget(ctx, hp, slugDir, now)
+			_, err = d.cicloJSONLTarget(ctx, j.hp, j.target, now)
 		case parse.StrategySQLiteTableScan:
-			_, err = d.cicloSQLiteTarget(ctx, hp, ev.Root, now)
-		default:
-			continue
+			_, err = d.cicloSQLiteTarget(ctx, j.hp, j.target, now)
 		}
 		if err != nil {
 			d.log.Logger().Debug("daemon: escaneo por evento con error (reintento por reconciliación)",
-				"harness", hp.man.Harness, "err", err.Error())
+				"harness", j.hp.man.Harness, "err", err.Error())
 		}
 	}
 }
@@ -366,8 +451,11 @@ func stopTickers(t *tickers) {
 }
 
 // cleanup libera TODO en orden inverso (watcher → store → lock → log). El
-// lock del kernel ya está liberado si el proceso murió (C2).
+// lock del kernel ya está liberado si el proceso murió (C2). stopMu espera a
+// que terminen los escaneos del pipeline en vuelo (flush del debounce, P4).
 func (d *Daemon) cleanup() {
+	d.stopMu.Lock()
+	defer d.stopMu.Unlock()
 	if d.watcher != nil {
 		d.watcher.Close()
 		d.watcher = nil

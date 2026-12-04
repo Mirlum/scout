@@ -23,11 +23,11 @@ func TestEmbeddedOpenCodeManifest(t *testing.T) {
 		t.Fatalf("yaml.Unmarshal: %v", err)
 	}
 	want := map[string]any{
-		"harness":      "opencode",
-		"strategy":     "sqlite_table_scan",
-		"states":       "opencode_e1",
-		"cost_source":  "session_column",
-		"confidence":   "measured",
+		"harness":     "opencode",
+		"strategy":    "sqlite_table_scan",
+		"states":      "opencode_e1",
+		"cost_source": "session_column",
+		"confidence":  "measured",
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -141,9 +141,9 @@ func TestEmbeddedClaudeCodeManifest(t *testing.T) {
 		t.Fatalf("yaml.Unmarshal: %v", err)
 	}
 	want := map[string]any{
-		"harness":      "claude-code",
-		"strategy":     "jsonl_line_schema",
-		"cost_source":  "none", // H3: cost/duration NO existen en el transcript
+		"harness":     "claude-code",
+		"strategy":    "jsonl_line_schema",
+		"cost_source": "none", // H3: cost/duration NO existen en el transcript
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -177,8 +177,8 @@ func TestEmbeddedClaudeCodeManifest(t *testing.T) {
 		t.Fatal("claude-code.yaml: falta params")
 	}
 	wantParams := map[string]any{
-		"glob": "*.jsonl", // H6d: nombre-uuid; non-transcripts tolerados
-		"dedup_key": "message.id", // H1: último valor gana
+		"glob":      "*.jsonl",       // H6d: nombre-uuid; non-transcripts tolerados
+		"dedup_key": "message.id",    // H1: último valor gana
 		"usage_at":  "message.usage", // H3: usage NO es top-level
 	}
 	for k, w := range wantParams {

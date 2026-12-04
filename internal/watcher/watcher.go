@@ -280,12 +280,30 @@ func (w *Watcher) loop(ctx context.Context) {
 // hot set (promoción inmediata en actividad o fuente nueva, R11).
 func (w *Watcher) onFSEvent(ev fsnotify.Event) {
 	path := ev.Name
+	// -shm: la memoria compartida de SQLite la toca CUALQUIER lector — el
+	// propio parser (mode=ro) la escribe al leer — así que es ruido por
+	// construcción: un evento de -shm se auto-dispara (escaneo → lectura →
+	// -shm → evento → escaneo…) y rompería el presupuesto <2% CPU bajo
+	// tormenta (P4/§9.4/R9). El latido REAL es el -wal (O7); un -shm sin
+	// -wal asociado lo cubre la reconciliación lenta (D2).
+	if strings.HasSuffix(path, "-shm") {
+		return
+	}
 	if st, err := os.Stat(path); err == nil && st.IsDir() {
 		// Directorio nuevo bajo un root (p. ej. slug nuevo de claude-code):
 		// fuente nueva → promoción INMEDIATA al hot set (R11) y evento create.
-		if _, rel, ok := w.relOf(path); ok {
+		//
+		// El evento lleva el OBJETIVO REDUCIDO (targetOf → dir de primer
+		// nivel en jsonl), jamás el rel completo: un dir ANIDADO (p. ej.
+		// <uuid>/subagents) ya no se emite como si fuera un dir de slug, así
+		// el daemon no lo escanea como fuente fantasma hash("subagents")/…
+		// (doble conteo de subagentes). El dir nuevo se promociona COMPLETO:
+		// vigilar <uuid>/subagents cierra además el hueco POSIX de dirs
+		// anidados (R11: lo que el FS del dir padre no reporta queda cubierto
+		// por el watch propio y por la reconciliación lenta, D2).
+		if r, target, ok := w.targetOf(path); ok {
 			w.promote(path, time.Now())
-			w.emit(Event{Root: w.rootOf(path), Rel: filepath.ToSlash(rel), Kind: OpCreate, Ts: time.Now()})
+			w.emit(Event{Root: r.Dir, Rel: target, Kind: OpCreate, Ts: time.Now()})
 			return
 		}
 	}
@@ -303,6 +321,13 @@ func (w *Watcher) onFSEvent(ev fsnotify.Event) {
 	w.emit(Event{Root: r.Dir, Rel: target, Kind: kind, Ts: time.Now()})
 }
 
+// rootOf busca el root que contiene path.
+//
+// NOTA (P2, paso 5): usa strings.HasPrefix SIN frontera de separador —
+// "/a/bx" matchearía el root "/a/b". Hoy no tiene callers (la reducción de
+// eventos usa relOf/targetOf, que comparan con filepath.Rel y SÍ respetan la
+// frontera); si se reusa en el paso 5, añadir la frontera: path == r.Dir ||
+// strings.HasPrefix(path, r.Dir+string(os.PathSeparator)).
 func (w *Watcher) rootOf(path string) string {
 	for _, r := range w.roots {
 		if strings.HasPrefix(path, r.Dir) {
@@ -369,6 +394,12 @@ func activityOf(dir string, strategy string, depth int) (time.Time, bool) {
 	}
 	best := st.ModTime()
 	if strategy == "sqlite_table_scan" {
+		// NOTA (P3, paso 5): esta rama es hoy MUERTA para los targets reales:
+		// el target sqlite es el ROOT (que CONTIENE el .db), no el .db — los
+		// sidecars reales son <root>/<x>.db-wal, no <root>-wal. El latido
+		// real llega por la recursión de abajo (los sidecars son entradas del
+		// root, O7). Se conserva documentada por si el target pasa a ser el
+		// propio .db.
 		for _, suf := range []string{"-wal", "-shm"} {
 			if s2, err := os.Stat(dir + suf); err == nil {
 				// -wal/-shm son hermanos del .db: con dir=<root>/<x>.db no

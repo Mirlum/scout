@@ -62,8 +62,8 @@ const busyTimeoutMsSQLite = 2000
 
 // jsonModeXxx: modos de extracción JSON (R16/C2).
 const (
-	JSONModeExtract  = "json_extract"       // json_extract EN la SQL (contenido jamás en memoria)
-	JSONModeSurgical = "surgical_fallback"  // plan B: proyección + parseo quirúrgico en Go de solo claves declaradas
+	JSONModeExtract  = "json_extract"      // json_extract EN la SQL (contenido jamás en memoria)
+	JSONModeSurgical = "surgical_fallback" // plan B: proyección + parseo quirúrgico en Go de solo claves declaradas
 )
 
 // Thresholds son los umbrales del contrato de estados (§1.5/§7) que la
@@ -92,22 +92,22 @@ type SQLiteJSONKey struct {
 
 // SQLiteTableSpec es la declaración de una tabla del manifiesto (§3.3 v1.5).
 type SQLiteTableSpec struct {
-	Columns     map[string][]string `yaml:"columns"`               // C1: dato → lista ORDENADA de columnas candidatas
-	Optional    []string            `yaml:"optional,omitempty"`    // C1: lo NO listado aquí es CRÍTICO (falta → schema_drift)
-	JSONExtract map[string]SQLiteJSONKey `yaml:"-"`                 // C2: claves quirúrgicas (shorthand "$.p" = columna data)
-	JSONKeys    []string            `yaml:"json_keys,omitempty"`   // C2/C3: allowlist de claves (si solo se declara la lista)
+	Columns     map[string][]string      `yaml:"columns"`             // C1: dato → lista ORDENADA de columnas candidatas
+	Optional    []string                 `yaml:"optional,omitempty"`  // C1: lo NO listado aquí es CRÍTICO (falta → schema_drift)
+	JSONExtract map[string]SQLiteJSONKey `yaml:"-"`                   // C2: claves quirúrgicas (shorthand "$.p" = columna data)
+	JSONKeys    []string                 `yaml:"json_keys,omitempty"` // C2/C3: allowlist de claves (si solo se declara la lista)
 }
 
 // SQLiteScanParams son los params del manifiesto (§3.3).
 type SQLiteScanParams struct {
-	DB                  string                       `yaml:"db"`
-	ReadOnlyURI         string                       `yaml:"read_only_uri,omitempty"`
-	Introspect          bool                         `yaml:"introspect,omitempty"`
-	ColumnsAsCandidates bool                         `yaml:"columns_as_candidates,omitempty"`
-	JSONExtract         bool                         `yaml:"json_extract,omitempty"`
-	JSONExtractFallback string                       `yaml:"json_extract_fallback,omitempty"`
-	TokensSource        string                       `yaml:"tokens_source,omitempty"`
-	Tables              map[string]SQLiteTableSpec   `yaml:"tables"`
+	DB                  string                     `yaml:"db"`
+	ReadOnlyURI         string                     `yaml:"read_only_uri,omitempty"`
+	Introspect          bool                       `yaml:"introspect,omitempty"`
+	ColumnsAsCandidates bool                       `yaml:"columns_as_candidates,omitempty"`
+	JSONExtract         bool                       `yaml:"json_extract,omitempty"`
+	JSONExtractFallback string                     `yaml:"json_extract_fallback,omitempty"`
+	TokensSource        string                     `yaml:"tokens_source,omitempty"`
+	Tables              map[string]SQLiteTableSpec `yaml:"tables"`
 }
 
 // ScanOptions parametriza un Scan individual.
@@ -123,32 +123,32 @@ type ScanOptions struct {
 // SQLiteSession es la fila de sesión v2 con sus métricas (allowlist) y su
 // estado derivado E1.
 type SQLiteSession struct {
-	SessionID       string
-	ParentSessionID string // parent_id bruto (D6); vacío = raíz
-	ProjectID       string
-	Directory       string // FORWARD slashes incluso en Windows (O1) — no normalizar
-	Version         string
-	Agent           string
-	ModelID         string // de session_v2.model JSON (hallazgo real O5)
-	ModelProvider   string
-	ModelVariant    string // [A VERIFICAR] presencia de variant entre builds
-	Cost            float64 // D4: 0.0 es DATO VÁLIDO
-	TokensInput     int64
-	TokensOutput    int64
-	TokensReasoning int64
-	TokensCacheRead int64
+	SessionID        string
+	ParentSessionID  string // parent_id bruto (D6); vacío = raíz
+	ProjectID        string
+	Directory        string // FORWARD slashes incluso en Windows (O1) — no normalizar
+	Version          string
+	Agent            string
+	ModelID          string // de session_v2.model JSON (hallazgo real O5)
+	ModelProvider    string
+	ModelVariant     string  // [A VERIFICAR] presencia de variant entre builds
+	Cost             float64 // D4: 0.0 es DATO VÁLIDO
+	TokensInput      int64
+	TokensOutput     int64
+	TokensReasoning  int64
+	TokensCacheRead  int64
 	TokensCacheWrite int64
-	TimeCreated     int64 // epoch ms (O7)
-	TimeUpdated     int64
-	TimeBusy        int64
-	TimeIdle        int64
-	IdleOutcome     string
-	PartsRunning    int
-	ToolCalls       int
-	SeqLast         int64
-	Estado          model.Estado
-	Reason          string
-	Confidence      model.Confidence
+	TimeCreated      int64 // epoch ms (O7)
+	TimeUpdated      int64
+	TimeBusy         int64
+	TimeIdle         int64
+	IdleOutcome      string
+	PartsRunning     int
+	ToolCalls        int
+	SeqLast          int64
+	Estado           model.Estado
+	Reason           string
+	Confidence       model.Confidence
 }
 
 // SQLiteAgentRecord es lo que el paso 4 persistirá en agents (§5): la relación
@@ -181,15 +181,15 @@ type SQLiteScanResult struct {
 	// MissingCritical: "tabla" o "tabla.columna" críticos faltantes (C1).
 	MissingCritical []string
 	// SchemaIssue: "" | model.ReasonSchemaDrift | model.ReasonSchemaUnverified.
-	SchemaIssue       model.StatusReason
-	SourceUnreadable  bool
-	UnreadableDetail  string
-	DeferredRetry     bool // reintento diferido por la reconciliación (G2/R10)
-	JSONMode          string
-	Sessions          []SQLiteSession
-	Samples           []model.Sample
-	Agents            []SQLiteAgentRecord
-	Cursors           map[string]int64 // rowid máx por tabla leída (cursor por fuente, §5)
+	SchemaIssue      model.StatusReason
+	SourceUnreadable bool
+	UnreadableDetail string
+	DeferredRetry    bool // reintento diferido por la reconciliación (G2/R10)
+	JSONMode         string
+	Sessions         []SQLiteSession
+	Samples          []model.Sample
+	Agents           []SQLiteAgentRecord
+	Cursors          map[string]int64 // rowid máx por tabla leída (cursor por fuente, §5)
 }
 
 // SQLiteScan es la estrategia parametrizada por un manifiesto validado.
@@ -222,14 +222,14 @@ func NewSQLiteScan(m manifest.Manifest, th Thresholds) (*SQLiteScan, error) {
 		return nil, fmt.Errorf("parse: params no serializables: %w", err)
 	}
 	var raw struct {
-		DB                  string                       `yaml:"db"`
-		ReadOnlyURI         string                       `yaml:"read_only_uri"`
-		Introspect          bool                         `yaml:"introspect"`
-		ColumnsAsCandidates bool                         `yaml:"columns_as_candidates"`
-		JSONExtract         bool                         `yaml:"json_extract"`
-		JSONExtractFallback string                       `yaml:"json_extract_fallback"`
-		TokensSource        string                       `yaml:"tokens_source"`
-		Tables              map[string]yaml.Node         `yaml:"tables"`
+		DB                  string               `yaml:"db"`
+		ReadOnlyURI         string               `yaml:"read_only_uri"`
+		Introspect          bool                 `yaml:"introspect"`
+		ColumnsAsCandidates bool                 `yaml:"columns_as_candidates"`
+		JSONExtract         bool                 `yaml:"json_extract"`
+		JSONExtractFallback string               `yaml:"json_extract_fallback"`
+		TokensSource        string               `yaml:"tokens_source"`
+		Tables              map[string]yaml.Node `yaml:"tables"`
 	}
 	dec := yaml.NewDecoder(strings.NewReader(string(pb)))
 	dec.KnownFields(true)
@@ -289,10 +289,10 @@ func NewSQLiteScan(m manifest.Manifest, th Thresholds) (*SQLiteScan, error) {
 // mapa {column, path}.
 func decodeTableSpec(name string, node yaml.Node) (SQLiteTableSpec, error) {
 	var raw struct {
-		Columns     map[string][]string `yaml:"columns"`
-		Optional    []string            `yaml:"optional"`
+		Columns     map[string][]string  `yaml:"columns"`
+		Optional    []string             `yaml:"optional"`
 		JSONExtract map[string]yaml.Node `yaml:"json_extract"`
-		JSONKeys    []string            `yaml:"json_keys"`
+		JSONKeys    []string             `yaml:"json_keys"`
 	}
 	if err := node.Decode(&raw); err != nil {
 		return SQLiteTableSpec{}, fmt.Errorf("parse: tabla %s: %w", name, err)
@@ -517,27 +517,27 @@ func (s *SQLiteScan) sessionFields(sess SQLiteSession, res *SQLiteScanResult, pl
 		return ok
 	}
 	f := map[string]any{
-		"id":             sess.SessionID,
-		"version":        sess.Version,
-		"agent":          sess.Agent,
-		"model":          sess.ModelID, // nombre del modelo (allowlist §6.2)
-		"model_id":       sess.ModelID,
-		"model_provider": sess.ModelProvider,
-		"model_variant":  sess.ModelVariant, // [A VERIFICAR] presencia entre builds
-		"cost_usd":       sess.Cost,          // D4: 0.0 = dato válido
-		"tokens_input":   sess.TokensInput,
-		"tokens_output":  sess.TokensOutput,
-		"time_created":   sess.TimeCreated, // epoch ms (O7)
-		"time_updated":   sess.TimeUpdated,
-		"time_busy":      sess.TimeBusy,
-		"time_idle":      sess.TimeIdle,
-		"idle_outcome":   sess.IdleOutcome,
+		"id":              sess.SessionID,
+		"version":         sess.Version,
+		"agent":           sess.Agent,
+		"model":           sess.ModelID, // nombre del modelo (allowlist §6.2)
+		"model_id":        sess.ModelID,
+		"model_provider":  sess.ModelProvider,
+		"model_variant":   sess.ModelVariant, // [A VERIFICAR] presencia entre builds
+		"cost_usd":        sess.Cost,         // D4: 0.0 = dato válido
+		"tokens_input":    sess.TokensInput,
+		"tokens_output":   sess.TokensOutput,
+		"time_created":    sess.TimeCreated, // epoch ms (O7)
+		"time_updated":    sess.TimeUpdated,
+		"time_busy":       sess.TimeBusy,
+		"time_idle":       sess.TimeIdle,
+		"idle_outcome":    sess.IdleOutcome,
 		"parent_agent_id": "", // D6/X2: raíz → NULL
-		"parts_running":  sess.PartsRunning,
-		"tool_calls":     sess.ToolCalls,
-		"seq_last":       sess.SeqLast,
-		"schema_hash":    res.SchemaHash,
-		"tokens_source":  s.params.TokensSource, // R14
+		"parts_running":   sess.PartsRunning,
+		"tool_calls":      sess.ToolCalls,
+		"seq_last":        sess.SeqLast,
+		"schema_hash":     res.SchemaHash,
+		"tokens_source":   s.params.TokensSource, // R14
 	}
 	// Opcionales (C1): solo si la columna existe en el plan de lectura.
 	if hasCol("tokens_reasoning") {

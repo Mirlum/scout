@@ -61,12 +61,12 @@ type expectedSession struct {
 }
 
 type expectedFile struct {
-	Doc            string            `json:"doc"`
-	FixtureVersion string            `json:"fixture_version"`
-	Generated      string            `json:"generated"`
-	NowMS          int64             `json:"now_ms"`
-	StaleAfterMS   int64             `json:"stale_after_ms"`
-	SchemaHash     string            `json:"schema_hash"`
+	Doc            string `json:"doc"`
+	FixtureVersion string `json:"fixture_version"`
+	Generated      string `json:"generated"`
+	NowMS          int64  `json:"now_ms"`
+	StaleAfterMS   int64  `json:"stale_after_ms"`
+	SchemaHash     string `json:"schema_hash"`
 	Source         *struct {
 		Reason         string `json:"reason"`
 		DeferredRetry  bool   `json:"deferred_retry"`

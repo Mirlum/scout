@@ -308,7 +308,10 @@ func TestRetencionPodaYOutbox(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	viejo := now.AddDate(0, 0, -120).UnixMilli()
 	reciente := now.Add(-time.Hour).UnixMilli()
-	for _, ag := range []struct{ id string; ts int64 }{
+	for _, ag := range []struct {
+		id string
+		ts int64
+	}{
 		{"opencode:opencode.db:ses_vieja", viejo},
 		{"opencode:opencode.db:ses_viva", reciente},
 	} {

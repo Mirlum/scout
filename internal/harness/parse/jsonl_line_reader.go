@@ -37,9 +37,9 @@ type lineChunk struct {
 // Cada llamada a next() entrega UNA línea: la memoria acotada es la línea
 // actual (R13a), nunca el archivo.
 type lineReader struct {
-	f      *os.File
-	br     *bufio.Reader
-	offset int64
+	f       *os.File
+	br      *bufio.Reader
+	offset  int64
 	skipBOM bool
 }
 

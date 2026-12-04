@@ -5,9 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 // mkTree crea root/<slug>/<uuid>.jsonl (layout claude-code, D9: el watcher
@@ -103,6 +106,63 @@ func TestDeteccionPorEventos(t *testing.T) {
 	waitForEvent(t, w, func(e Event) bool { return e.Kind == OpCreate && strings.Contains(e.Rel, "CLIENTES-2") })
 	if got := w.HotSet(); len(got) != 2 {
 		t.Fatalf("hot set tras fuente nueva = %v, want 2 (promoción inmediata, R11)", got)
+	}
+}
+
+// TestEventoDirAnidadoReduceAlTarget (regresión R1): un dir ANIDADO bajo un
+// root de jsonl (p. ej. <uuid>/subagents de claude-code, con el transcript del
+// subagente YA dentro) se emite con el rel del dir de PRIMER nivel (targetOf),
+// jamás el rel completo. Si se emitiera "<uuid>/subagents", el daemon lo
+// escanearía como dir de slug y crearía la fuente fantasma
+// hash("subagents")/… (doble conteo de subagentes). El dir anidado SÍ queda
+// vigilado en el hot set (cierra el hueco POSIX de dirs anidados, R11/D2).
+func TestEventoDirAnidadoReduceAlTarget(t *testing.T) {
+	root := t.TempDir()
+	slug := mkTree(t, root, "proyecto", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
+	uuidDir := filepath.Join(slug, "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
+	nested := filepath.Join(uuidDir, "subagents")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// El subagente YA existe dentro del dir anidado (escenario real: los
+	// subagentes aparecen a mitad de sesión).
+	if err := os.WriteFile(filepath.Join(nested, "agent-2c8e4d55.jsonl"), []byte("{\"type\":\"assistant\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := New(Config{HotWindow: time.Minute, ReconcileEnabled: false}, jsonlRoot(root), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+
+	// Evento del FS cuyo path es el DIR anidado (create/attrib sobre
+	// <uuid>/subagents): exactamente la señal del bug.
+	w.onFSEvent(fsnotify.Event{Name: nested, Op: fsnotify.Create})
+	ev := waitForEvent(t, w, func(e Event) bool { return e.Kind == OpCreate })
+	if ev.Root != root {
+		t.Errorf("evento root = %q, want %q", ev.Root, root)
+	}
+	if ev.Rel != "proyecto" {
+		t.Fatalf("evento rel = %q, want el dir de PRIMER nivel %q (sin fantasma hash(\"subagents\"))", ev.Rel, "proyecto")
+	}
+	// El dir anidado quedó vigilado (hueco POSIX cubierto, R11/D2).
+	if hot := w.HotSet(); !slices.Contains(hot, nested) {
+		t.Fatalf("hot set = %v, want %q vigilado", hot, nested)
+	}
+
+	// Un dir de PRIMER nivel nuevo (slug real) sigue emitiéndose como target.
+	otro := filepath.Join(root, "proyecto-2")
+	if err := os.MkdirAll(otro, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.onFSEvent(fsnotify.Event{Name: otro, Op: fsnotify.Create})
+	ev = waitForEvent(t, w, func(e Event) bool { return e.Kind == OpCreate && e.Rel == "proyecto-2" })
+	if ev.Root != root {
+		t.Errorf("evento root = %q, want %q", ev.Root, root)
 	}
 }
 

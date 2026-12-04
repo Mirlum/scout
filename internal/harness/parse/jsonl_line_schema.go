@@ -243,7 +243,7 @@ type JSONLFileResult struct {
 	AgentID       string   // '<harness>:<fuente-segura>:<id-nativo>' (C4)
 	ParentAgentID string   // resuelto vía toolUseResult.agentId del PADRE (H2); vacío = raíz o sin enlace verificado
 	Offset        int64    // cursor final: offset del próximo byte a leer (R13a)
-	Inode         string   // file-id del OS ("" en Windows [A VERIFICAR en paso 4])
+	Inode         string   // file-id del OS (Windows: file-id NTFS nativo vía GetFileInformationByHandle — [A VERIFICAR] cerrado en el paso 4, a9dfc1b/ffb752b)
 	Truncated     bool     // última línea truncada descartada (R13d): re-parse en la próxima pasada
 	UnknownLines  int      // tipos NO declarados (insumo de schema_drift, H5)
 	ParseErrors   []string // errores D1 seguros (offset+hash; jamás la línea cruda)
@@ -745,8 +745,8 @@ func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSO
 	if v, ok := redacted["sessionId"].(string); ok {
 		attrs["session_id"] = v
 	}
-	attrs["turns"] = len(st.Usage)        // turnos API dedupados (H1)
-	attrs["tool_calls"] = st.ToolCalls    // SOLO conteo (§6.2)
+	attrs["turns"] = len(st.Usage)     // turnos API dedupados (H1)
+	attrs["tool_calls"] = st.ToolCalls // SOLO conteo (§6.2)
 	attrs["unknown_lines"] = fr.UnknownLines
 	attrs["parse_errors"] = len(fr.ParseErrors)
 	attrs["schema_hash"] = res.SchemaHash
@@ -759,10 +759,10 @@ func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSO
 	agent := AgentRecord{
 		AgentID:       agentID,
 		Harness:       s.manifest.Harness,
-		Version:       st.Version,                       // del CLI que escribió la línea (H3)
-		ProjectHash:   strOf(redacted, "cwd_hash"),      // H4: HMAC del CWD — jamás cwd ni slug en claro
-		ParentAgentID: parent,                           // H2/D6: vacío = raíz o sin enlace verificado
-		FirstSeen:     st.FirstSeenMS,                   // el resume reabre el mismo archivo (H5)
+		Version:       st.Version,                  // del CLI que escribió la línea (H3)
+		ProjectHash:   strOf(redacted, "cwd_hash"), // H4: HMAC del CWD — jamás cwd ni slug en claro
+		ParentAgentID: parent,                      // H2/D6: vacío = raíz o sin enlace verificado
+		FirstSeen:     st.FirstSeenMS,              // el resume reabre el mismo archivo (H5)
 		LastSeen:      st.LastSeenMS,
 	}
 	return sample, agent, nil

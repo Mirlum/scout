@@ -4,22 +4,22 @@
 package aggregate
 
 import (
+	"agentwatch/internal/harness/parse"
 	"bytes"
 	"encoding/json"
-	"agentwatch/internal/harness/parse"
 )
 
 type persistedJSONLState struct {
-	Fuente        string                        `json:"fuente"`
-	Usage         map[string]parse.JSONLUsage   `json:"usage"`
-	FirstSeenMS   int64                         `json:"first_seen_ms"`
-	LastSeenMS    int64                         `json:"last_seen_ms"`
-	LastTimestamp string                        `json:"last_timestamp,omitempty"`
-	Model         string                        `json:"model,omitempty"`
-	Version       string                        `json:"version,omitempty"`
-	SessionID     string                        `json:"session_id,omitempty"`
-	SpawnedAgents map[string]struct{}           `json:"spawned_agents,omitempty"`
-	ToolCalls     int                           `json:"tool_calls"`
+	Fuente        string                      `json:"fuente"`
+	Usage         map[string]parse.JSONLUsage `json:"usage"`
+	FirstSeenMS   int64                       `json:"first_seen_ms"`
+	LastSeenMS    int64                       `json:"last_seen_ms"`
+	LastTimestamp string                      `json:"last_timestamp,omitempty"`
+	Model         string                      `json:"model,omitempty"`
+	Version       string                      `json:"version,omitempty"`
+	SessionID     string                      `json:"session_id,omitempty"`
+	SpawnedAgents map[string]struct{}         `json:"spawned_agents,omitempty"`
+	ToolCalls     int                         `json:"tool_calls"`
 }
 
 func fromState(st *parse.JSONLSourceState) persistedJSONLState {

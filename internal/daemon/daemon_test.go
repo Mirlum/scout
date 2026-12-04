@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,11 +18,16 @@ import (
 	"testing"
 	"time"
 
+	"agentwatch/internal/aggregate"
 	"agentwatch/internal/config"
+	"agentwatch/internal/harness/manifest"
+	"agentwatch/internal/harness/model"
+	"agentwatch/internal/harness/parse"
 	"agentwatch/internal/logging"
 	"agentwatch/internal/paths"
 	"agentwatch/internal/redact"
 	"agentwatch/internal/store"
+	"agentwatch/internal/watcher"
 )
 
 // tmpPathSet resuelve un PathSet sintético (tests no tocan el datadir real).
@@ -49,7 +55,7 @@ func TestLockDobleArranque(t *testing.T) {
 	defer l1.release()
 	// El archivo del lock lleva el PID dentro (C2/§1.4: status distingue
 	// daemon_not_running de stale con él).
- contenido, err := os.ReadFile(ps.DaemonLock)
+	contenido, err := os.ReadFile(ps.DaemonLock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,6 +506,7 @@ func TestConsumoEventosDisparaEscaneo(t *testing.T) {
 		t.Fatalf("escaneo por evento no llegó: muestras %d → %d (want ≥ %d)", n1, n2, 2*n1)
 	}
 }
+
 // daemonRunOnce centraliza la llamada Run(Once) para los tests.
 func daemonRunOnce(t *testing.T, ps paths.PathSet, cfg *config.Config) error {
 	t.Helper()
@@ -537,5 +544,410 @@ func TestHashKeySeCreaEnPrimerArranque(t *testing.T) {
 	}
 	if len(key.Fingerprint()) != 32 {
 		t.Fatalf("huella inesperada: %q", key.Fingerprint())
+	}
+}
+
+// --- Regresiones del reviewer (paso 4.1) ---
+
+// mkMuestraAcum construye una muestra con ACUMULADO de sesión (como emiten
+// los parsers: R14 session_v2_columns / H1 sumUsage): Tokens es el TOTAL de
+// la sesión, no el consumo de la ventana.
+func mkMuestraAcum(agentID string, ts, in, out int64) model.Sample {
+	tok := in + out
+	return model.Sample{
+		AgentID: agentID, Ts: ts, Tokens: &tok,
+		Estado: model.EstadoOK, Confidence: model.ConfidenceMeasured,
+		Reason: "actividad_reciente",
+		Attrs: map[string]any{
+			"tokens_input":  float64(in),
+			"tokens_output": float64(out),
+		},
+	}
+}
+
+// TestPresupuestoPorVentanaNoPorAcumulado (regresión §1.5): BudgetEval
+// evalúa el DELTA de la muestra contra la base previa — NO el acumulado de
+// sesión. Una sesión con acumulado alto (histórico largo) pero SIN consumo
+// nuevo en la ventana NO produce WARNING/CRITICAL de presupuesto; el umbral
+// SÍ se dispara con consumo real por ventana.
+func TestPresupuestoPorVentanaNoPorAcumulado(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "buffer.db"), store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	d := &Daemon{store: st, baselines: map[string]aggregate.Cumulative{}}
+	d.budget = aggregate.Budget{WindowMS: 24 * 3_600_000, WarningTokens: 100, CriticalTokens: 1000}
+
+	// Sesión grande: 150k tokens ACUMULADOS consolidados como baseline del
+	// ciclo anterior (el rollup de la ventana NO la contiene: es histórico).
+	const agente = "claude-code:s1.jsonl:s1"
+	grande := mkMuestraAcum(agente, time.Now().UnixMilli(), 100_000, 50_000)
+	d.baselines[agente] = aggregate.CumulativeOf(grande)
+
+	// Nueva muestra con el MISMO acumulado: delta 0 → consumo por ventana 0.
+	muestras := []model.Sample{grande}
+	deltas, _ := d.deltasDe(context.Background(), muestras)
+	if muestras[0].Estado != model.EstadoOK {
+		t.Fatalf("acumulado alto sin consumo nuevo elevó el estado a %s/%s (el presupuesto debe ser por VENTANA, §1.5)", muestras[0].Estado, muestras[0].Reason)
+	}
+	if len(deltas) != 0 {
+		t.Fatalf("delta 0 produjo %d filas de rollup, want 0", len(deltas))
+	}
+
+	// Consumo REAL por ventana (delta ≥ umbral) SÍ dispara: primera muestra
+	// de otro agente (baseline 0) con 500 tokens nuevos → WARNING.
+	nueva := mkMuestraAcum("claude-code:s2.jsonl:s2", time.Now().UnixMilli(), 300, 200)
+	muestras2 := []model.Sample{nueva}
+	deltas2, _ := d.deltasDe(context.Background(), muestras2)
+	if muestras2[0].Estado != model.EstadoWarning || muestras2[0].Reason != "presupuesto_warning" {
+		t.Fatalf("consumo por ventana 500 ≥ warning(100) no elevó: %s/%s", muestras2[0].Estado, muestras2[0].Reason)
+	}
+	if len(deltas2) != 1 || deltas2[0].MaxEstado != model.EstadoWarning {
+		t.Fatalf("rollup sin la elevación de presupuesto: %+v", deltas2)
+	}
+}
+
+// TestJobDeEventoFiltraRelsAnidados (regresión R1, defensa en profundidad en
+// consumeEvents): para jsonl SOLO se escanea el target de PRIMER nivel — un
+// rel anidado (≥2 segmentos, p. ej. <uuid>/subagents) no produce escaneo, así
+// jamás puede existir la fuente fantasma hash("subagents")/…
+func TestJobDeEventoFiltraRelsAnidados(t *testing.T) {
+	embedded, _, err := manifest.LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := embedded["claude-code"]
+	if !ok {
+		t.Fatal("manifiesto claude-code ausente")
+	}
+	key, err := redact.LoadOrCreate(filepath.Join(t.TempDir(), "hash.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan, err := parse.NewJSONLScan(*m, parse.Thresholds{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor, err := redact.New(m.Allow, m.Hash, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	slug := filepath.Join(root, "proyecto")
+	if err := os.MkdirAll(filepath.Join(slug, "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d", "subagents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hp := &harnessPipeline{man: m, redactor: redactor, jsonl: scan, roots: []string{root}, installed: true}
+	d := &Daemon{pipelines: []*harnessPipeline{hp}}
+
+	// Rel anidado (<uuid>/subagents) → SIN escaneo (el parser explora DENTRO
+	// del dir de slug, H2: escanearlo como slug crearía la fuente fantasma).
+	if j, ok := d.jobDeEvento(watcher.Event{Root: root, Rel: "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d/subagents"}); ok {
+		t.Fatalf("rel anidado produjo un escaneo (fantasma hash(\"subagents\")): %+v", j)
+	}
+	// Rel de primer nivel → escaneo del dir de slug.
+	j, ok := d.jobDeEvento(watcher.Event{Root: root, Rel: "proyecto"})
+	if !ok {
+		t.Fatal("rel de primer nivel no produjo escaneo")
+	}
+	if j.target != slug {
+		t.Fatalf("target = %q, want %q", j.target, slug)
+	}
+	// Rel vacío (el root mismo) → escaneo del root.
+	if j, ok := d.jobDeEvento(watcher.Event{Root: root, Rel: ""}); !ok || j.target != root {
+		t.Fatalf("rel vacío: ok=%v target=%q, want root %q", ok, j.target, root)
+	}
+}
+
+// copiarArbol copia el árbol src → dst (archivos y dirs del fixture).
+func copiarArbol(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, b, 0o644)
+	})
+}
+
+// bufferLector abre el buffer readonly y aplica la consulta.
+func bufferConteo(t *testing.T, ps paths.PathSet, query string, args ...any) (int, error) {
+	t.Helper()
+	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
+	if err != nil {
+		return 0, err
+	}
+	defer st.Close()
+	var n int
+	if err := st.DB().QueryRow(query, args...).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// TestEventoDirAnidadoSinFuenteFantasma (regresión R1 end-to-end): un evento
+// del FS cuyo path es un dir ANIDADO (<uuid>/subagents de claude-code, con el
+// subagente YA dentro) NO genera la fuente fantasma hash("subagents")/… y el
+// transcript del subagente se cuenta UNA vez bajo la fuente real
+// <hash(slug)>/<uuid>/subagents/agent-<id>.jsonl (una sola fila en
+// agents/cursors; una sola fuente en samples).
+func TestEventoDirAnidadoSinFuenteFantasma(t *testing.T) {
+	home := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
+	t.Setenv("HOME", home)
+
+	// Fixture h2-subagents como dir de slug "p1" bajo ~/.claude/projects
+	// (root del manifiesto claude-code): 2 sesiones + 2 subagentes.
+	src := filepath.Join("..", "..", "testdata", "fixtures", "claude-code", "0.0.0-doc", "h2-subagents")
+	projects := filepath.Join(home, ".claude", "projects")
+	slugDir := filepath.Join(projects, "p1")
+	if err := os.MkdirAll(slugDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copiarArbol(src, slugDir); err != nil {
+		t.Fatal(err)
+	}
+
+	ps := tmpPathSet(t)
+	cfg := config.Defaults()
+	// Reconciliación corta: en POSIX el create de un dir anidado puede no
+	// reportarse por eventos (hueco del punto 6) — la reconciliación lenta
+	// es la vía de detección (R11) y hace el test multiplataforma.
+	cfg.Watcher.ReconcileInterval = config.Duration(300 * time.Millisecond)
+	// Sin presupuesto: el test aísla el fantasma, no el §1.5.
+	cfg.Thresholds.WarningTokensWindow = 0
+	cfg.Thresholds.CriticalTokensWindow = 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{Config: &cfg, Paths: &ps})
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+
+	// El primer ciclo deja las 4 fuentes del fixture.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		n, err := bufferConteo(t, ps, `SELECT count(*) FROM cursors`)
+		if err == nil && n >= 4 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("primer ciclo sin las 4 fuentes del fixture (último err %v)", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Sesión NUEVA anidada bajo el slug: <uuid2>/ con transcript y
+	// <uuid2>/subagents/ con un subagente. El CREATE del dir anidado y un
+	// evento posterior sobre el MISMO path (Chtimes, con los archivos YA
+	// dentro) son exactamente la señal del bug: evento cuyo path es un dir →
+	// el watcher viejo emitía el rel COMPLETO y el daemon escaneaba
+	// <uuid2>/subagents como dir de slug → fuente fantasma
+	// hash("subagents")/agent-2c8e4d55.jsonl + doble conteo.
+	uuid2 := "b2c3d4e5-f6a7-4b2c-9d3e-4f5a6b7c8d9e"
+	ses2 := filepath.Join(slugDir, uuid2)
+	sub2 := filepath.Join(ses2, "subagents")
+	if err := os.MkdirAll(sub2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, par := range [][2]string{
+		{"d4e5f6a7-b8c9-4d4e-8f5a-6b7c8d9e0a1b.jsonl", "../" + uuid2 + ".jsonl"}, // el transcript de raíz vive en el NIVEL del slug (p1)
+		{filepath.Join("c3d4e5f6-a7b8-4c3d-8e4f-5a6b7c8d9e0a", "subagents", "agent-2c8e4d55.jsonl"), filepath.Join("subagents", "agent-2c8e4d55.jsonl")},
+	} {
+		b, err := os.ReadFile(filepath.Join(src, par[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(ses2, filepath.FromSlash(par[1]))
+		if err := os.WriteFile(filepath.Clean(dst), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if err := os.Chtimes(sub2, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Espera a que las fuentes nuevas estén contadas (create del dir + files
+	// + reconcile: todos coalescidos por target, P4).
+	key, err := redact.Load(ps.HashKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	properSub := key.HMACProject("p1") + "/" + uuid2 + "/subagents/agent-2c8e4d55.jsonl"
+	properSes := key.HMACProject("p1") + "/" + uuid2 + ".jsonl"
+	deadline = time.Now().Add(15 * time.Second)
+	for {
+		n, err := bufferConteo(t, ps, `SELECT count(*) FROM cursors WHERE fuente IN (?, ?)`, properSes, properSub)
+		if err == nil && n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			if st2, oerr := store.Open(ps.Buffer, store.ModeReadOnly); oerr == nil {
+				rows, _ := st2.DB().Query(`SELECT fuente FROM cursors ORDER BY fuente`)
+				for rows.Next() {
+					var f string
+					rows.Scan(&f)
+					t.Logf("DEBUG cursor: %s", f)
+				}
+				rows.Close()
+				rows, _ = st2.DB().Query(`SELECT agent_id, count(*) FROM samples GROUP BY agent_id ORDER BY agent_id`)
+				for rows.Next() {
+					var a string
+					var n int
+					rows.Scan(&a, &n)
+					t.Logf("DEBUG sample: %s x%d", a, n)
+				}
+				rows.Close()
+				st2.Close()
+			}
+			t.Fatalf("las fuentes nuevas no llegaron al buffer (err %v): ses=%q sub=%q", err, properSes, properSub)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(1500 * time.Millisecond) // margen: cualquier fantasma ya habría aterrizado (flush del debounce ≤ 500 ms)
+
+	// La fuente real del subagente existe EXACTAMENTE una vez.
+	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM cursors WHERE fuente = ?`, properSub); err != nil || n != 1 {
+		t.Fatalf("cursors de la fuente real del subagente = %d (err %v), want 1", n, err)
+	}
+	// Un solo agent para esa fuente (sin doble conteo ni fantasma).
+	agentReal := "claude-code:" + uuid2 + "/subagents/agent-2c8e4d55.jsonl:2c8e4d55"
+	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM agents WHERE agent_id = ?`, agentReal); err != nil || n != 1 {
+		t.Fatalf("agents de la fuente real = %d (err %v), want 1", n, err)
+	}
+	// El fantasma hash("subagents")/… JAMÁS existe (cursors NI agents).
+	fantasma := key.HMACProject("subagents") + "/"
+	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM cursors WHERE fuente LIKE ?`, fantasma+"%"); err != nil || n != 0 {
+		t.Fatalf("FUENTE FANTASMA hash(\"subagents\") en cursors: %d filas (err %v)", n, err)
+	}
+	agentFantasma := "claude-code:agent-2c8e4d55.jsonl:2c8e4d55"
+	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM agents WHERE agent_id = ?`, agentFantasma); err != nil || n != 0 {
+		t.Fatalf("AGENTE FANTASMA %q: %d filas (err %v)", agentFantasma, n, err)
+	}
+	// Y el buffer sigue útil: la muestra del subagente está persistida.
+	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM samples WHERE agent_id = ?`, agentReal); err != nil || n < 1 {
+		t.Fatalf("samples del subagente real = %d (err %v), want ≥ 1", n, err)
+	}
+}
+
+// TestTormentaEventosUnEscaneoCoalescido (P4): una ráfaga de N eventos del
+// -wal de opencode dentro de la ventana de debounce produce UN escaneo
+// coalescido (presupuesto <2% CPU bajo tormenta, §9.4/R9) — sin coalescer,
+// cada evento dispararía un escaneo completo (78 MB reales) y las muestras
+// crecerían N ciclos.
+func TestTormentaEventosUnEscaneoCoalescido(t *testing.T) {
+	home := t.TempDir()
+	installFixtureOpenCode(t, home)
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	}
+	t.Setenv("HOME", home)
+	ps := tmpPathSet(t)
+	cfg := config.Defaults()
+	cfg.Watcher.ReconcileEnabled = false // SOLO eventos: sin ruido de tick
+	// Ventana de debounce GRANDE en el test: los 10 toques de la tormenta
+	// quedan garantizados dentro de UNA ventana (default 500 ms, P4 es
+	// configurable; aquí se evita el flake de una ventana partida por
+	// contención de CPU en la suite completa).
+	cfg.Watcher.Debounce = config.Duration(2 * time.Second)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Options{Config: &cfg, Paths: &ps})
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+
+	// Línea base estable: el primer ciclo dejó sus muestras y no hay eventos
+	// pendientes.
+	estable := func() (int, bool) {
+		n1, err := bufferConteo(t, ps, `SELECT count(*) FROM samples`)
+		if err != nil || n1 == 0 {
+			return 0, false
+		}
+		time.Sleep(700 * time.Millisecond) // > debounce: un flush pendiente ya habría aterrizado
+		n2, err := bufferConteo(t, ps, `SELECT count(*) FROM samples`)
+		if err != nil || n2 != n1 {
+			return 0, false
+		}
+		return n1, true
+	}
+	var n1 int
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var ok bool
+		n1, ok = estable()
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("línea base de muestras nunca se estabilizó")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// TORMENTA: N toques al -wal (latido O7) dentro de la ventana de debounce.
+	wal := filepath.Join(home, ".local", "share", "opencode", "opencode.db-wal")
+	for i := 0; i < 10; i++ {
+		fh, err := os.OpenFile(wal, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fh.Write([]byte{byte(i)}); err != nil {
+			fh.Close()
+			t.Fatal(err)
+		}
+		fh.Close()
+	}
+
+	// UN flush coalescido → exactamente un ciclo de muestras extra.
+	deadline = time.Now().Add(10 * time.Second)
+	var n2 int
+	for {
+		n2, _ = bufferConteo(t, ps, `SELECT count(*) FROM samples`)
+		if n2 >= 2*n1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			break // fallará abajo con el detalle
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(1500 * time.Millisecond) // margen: escaneos tardíos habrían aterrizado
+	if final, _ := bufferConteo(t, ps, `SELECT count(*) FROM samples`); final > n2 {
+		n2 = final
+	}
+	if n2 != 2*n1 {
+		t.Fatalf("tormenta de 10 eventos produjo %d muestras (base %d): want %d — la ráfaga NO se coalescó a 1 escaneo", n2, n1, 2*n1)
 	}
 }

@@ -107,6 +107,12 @@ type WatcherConfig struct {
 	ReconcileInterval Duration `toml:"reconcile_interval"`
 	// ReconcileEnabled: desactivable en config (D2: "puede desactivarse").
 	ReconcileEnabled bool `toml:"reconcile_enabled"`
+	// Debounce: ventana de coalescido de eventos del watcher (P4, default
+	// 500 ms): los eventos que llegan dentro de la ventana se acumulan por
+	// target y producen UN escaneo — una ráfaga del -wal de opencode no
+	// dispara un escaneo completo por evento (presupuesto <2% CPU, §9.4).
+	// 0 = sin debounce (un escaneo por evento).
+	Debounce Duration `toml:"debounce"`
 }
 
 // ProcessConfig: corroboración de procesos (D3, A2).
@@ -179,6 +185,7 @@ func Defaults() Config {
 			HotWindow:         Duration(15 * time.Minute),
 			ReconcileInterval: Duration(60 * time.Second),
 			ReconcileEnabled:  true,
+			Debounce:          Duration(500 * time.Millisecond),
 		},
 		Process: ProcessConfig{Interval: Duration(15 * time.Second)},
 		Retention: RetentionConfig{
