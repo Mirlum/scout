@@ -36,7 +36,7 @@ func NewRootCmd() *cobra.Command {
 	// --config para apuntar a la config TOML (D8).
 	root.PersistentFlags().Bool("json", false, "salida JSON en los comandos que la soportan (§7)")
 	root.PersistentFlags().String("config", "", "ruta de config.toml (D8: default ~/.config/agentwatch/agentwatch.toml)")
-	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd(), newInstallCmd())
+	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd(), newInstallCmd(), newUninstallCmd())
 	return root
 }
 
