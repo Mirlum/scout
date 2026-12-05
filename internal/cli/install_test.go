@@ -1,0 +1,385 @@
+package cli
+
+// Tests del par install/uninstall (post-hito 1, Opción A: el binario ES el
+// instalador). Este archivo (sin build tag) cubre la lógica PURA compartida:
+// args de schtasks (argv-lista, sin /RU SYSTEM), semántica del PATH de
+// usuario, plantillas de autostart (golden: unit systemd / plist launchd),
+// helpers de rc POSIX, y el flujo de datos del uninstall (R8 con y sin
+// confirmación). Los tests que ESCRIBEN PATH/tareas viven por plataforma
+// (install_windows_test.go / install_posix_test.go): la ejecución real de
+// systemctl/launchctl queda [A VERIFICAR por CI].
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"agentwatch/internal/paths"
+)
+
+// ---------------------------------------------------------------- helpers compartidos
+
+var testTaskSeq int
+
+// testTaskName: nombre ÚNICO de tarea para tests (flag --task-name oculto) —
+// jamás toca la tarea real `agentwatch` del host.
+func testTaskName(t *testing.T) string {
+	t.Helper()
+	testTaskSeq++
+	return fmt.Sprintf("agentwatch-test-%d-%d", os.Getpid(), testTaskSeq)
+}
+
+// isolateInstallEnv aísla el entorno del test: el datadir/configdir/bin-dir de
+// install/uninstall caen bajo un tmp (NUNCA el host real).
+func isolateInstallEnv(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("LOCALAPPDATA", tmp)
+	default:
+		os.Unsetenv("XDG_DATA_HOME") // datadir por HOME
+		os.Unsetenv("XDG_CONFIG_HOME")
+	}
+	return tmp
+}
+
+// fakeSourceBinary escribe un binario FALSO (bytes de relleno) para los tests
+// de copia, y cuelga selfExePath de él (el binario REAL se usa solo en el
+// test de integración de Windows).
+func fakeSourceBinary(t *testing.T) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "agentwatch-fake-src")
+	if err := os.WriteFile(src, []byte("agentwatch fake binary \x00\x01 test"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prev := selfExePath
+	selfExePath = func() (string, error) { return src, nil }
+	t.Cleanup(func() { selfExePath = prev })
+	return src
+}
+
+func stepNamed(steps []Check, name string) *Check {
+	for i := range steps {
+		if steps[i].Name == name {
+			return &steps[i]
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- args de schtasks (§2.1.2 + §1.4)
+
+// TestSchtasksArgsContrato: argv-lista (no string de shell), /TR con el
+// comando ENTRE COMILLAS + ` watch`, ONLOGON + RL LIMITED, y JAMÁS /RU SYSTEM
+// (§1.4: la tarea es del USUARIO, sin elevación).
+func TestSchtasksArgsContrato(t *testing.T) {
+	exe := `C:\Users\un usuario con espacios\agentwatch-bin\agentwatch.exe`
+	create := schtasksCreateArgs("agentwatch", exe)
+	if create[0] != "schtasks" {
+		t.Fatalf("argv debe empezar por el ejecutable puro (sin shell): %q", create[0])
+	}
+	join := strings.Join(create, " ")
+	if !strings.Contains(join, "/SC ONLOGON") || !strings.Contains(join, "/RL LIMITED") {
+		t.Fatalf("faltan ONLOGON/RL LIMITED (§1.4): %v", create)
+	}
+	if strings.Contains(strings.ToUpper(join), "/RU") {
+		t.Fatalf("PROHIBIDO /RU SYSTEM (§1.4): %v", create)
+	}
+	var tr string
+	for i, a := range create {
+		if a == "/TR" {
+			tr = create[i+1]
+		}
+	}
+	want := `"` + exe + `" watch`
+	if tr != want {
+		t.Fatalf("/TR = %q, want %q (comando entre comillas + watch)", tr, want)
+	}
+	if !strings.Contains(strings.Join(schtasksCreateArgs("t", exe), " "), "/F") {
+		t.Fatal("la creación debe ser idempotente (/F)")
+	}
+	del := schtasksDeleteArgs("agentwatch")
+	if !strings.Contains(strings.Join(del, " "), "/Delete") || !strings.Contains(strings.Join(del, " "), "/F") {
+		t.Fatalf("delete args: %v", del)
+	}
+}
+
+// ---------------------------------------------------------------- PATH de usuario (puro)
+
+// TestUserPathEntryAddRemove (mutación-reversión): añade no-duplica y quita
+// SOLO el entry del binario (el resto del PATH intacto — jamás limpiarlo
+// entero). Con %VAR% expandible (semántica del registro EXPAND_SZ).
+func TestUserPathEntryAddRemove(t *testing.T) {
+	tmp := isolateInstallEnv(t)
+	dir := filepath.Join(tmp, "agentwatch-bin")
+
+	raw := `C:\Windows;C:\Otra Carpeta;%LOCALAPPDATA%\agentwatch-bin;C:\Queda`
+	if !userPathHasEntry(raw, dir) {
+		t.Fatal("el entry con %LOCALAPPDATA% debería matchear tras expandir")
+	}
+	newRaw, removed := userPathWithoutEntry(raw, dir)
+	if !removed {
+		t.Fatal("debió quitar el entry")
+	}
+	if newRaw != `C:\Windows;C:\Otra Carpeta;C:\Queda` {
+		t.Fatalf("quitar SOLO el entry: got %q", newRaw)
+	}
+	// Añadir sobre un PATH SIN el entry (el no-duplicar vive en
+	// userPathInstall, que chequea userPathHasEntry antes de append).
+	rawSin := `C:\Windows;C:\Otra Carpeta`
+	if got := userPathAppendEntry(rawSin, dir); got != rawSin+";"+dir {
+		t.Fatalf("append sobre PATH sin el entry: %q", got)
+	}
+	// PATH vacío → el entry solo.
+	if got := userPathAppendEntry("", dir); got != dir {
+		t.Fatalf("append sobre vacío: %q", got)
+	}
+	// Otros entries con el mismo prefijo NO se tocan.
+	raw2 := `C:\Windows;C:\agentwatch-bin-otra;` + dir
+	if _, removed := userPathWithoutEntry(raw2, dir); !removed {
+		t.Fatal("debió quitar el entry exacto")
+	}
+	if got, _ := userPathWithoutEntry(raw2, filepath.Join(tmp, "no-existe")); got != raw2 {
+		t.Fatalf("sin match: el PATH no debe cambiar, got %q", got)
+	}
+}
+
+// TestPathContainsDir: separador del OS y comparación limpia.
+func TestPathContainsDir(t *testing.T) {
+	dir := filepath.Join("opt", "agentwatch", "bin")
+	pathEnv := strings.Join([]string{filepath.Join("usr", "bin"), dir, filepath.Join("x", "y")}, string(os.PathListSeparator))
+	if !pathContainsDir(pathEnv, dir) {
+		t.Fatalf("pathContainsDir(%q) = false", pathEnv)
+	}
+	if pathContainsDir(pathEnv, filepath.Join("usr", "bin2")) {
+		t.Fatal("falso positivo por prefijo")
+	}
+}
+
+// ---------------------------------------------------------------- plantillas (golden)
+
+// TestSystemdUnitGolden: la unidad del README, con %h cuando el binario vive
+// bajo home (portable al home real del usuario).
+func TestSystemdUnitGolden(t *testing.T) {
+	got := systemdUnitContent("/home/u/.local/bin/agentwatch", "/home/u")
+	want := `[Unit]
+Description=Observador local de agentes de IA (agentwatch)
+
+[Service]
+ExecStart=%h/.local/bin/agentwatch watch
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+`
+	if got != want {
+		t.Fatalf("unit golden:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+	// Ruta fuera de home → literal (sin %h inventado).
+	if got := systemdUnitContent("/opt/aw/agentwatch", "/home/u"); !strings.Contains(got, "ExecStart=/opt/aw/agentwatch watch") {
+		t.Fatalf("ExecStart literal: %s", got)
+	}
+}
+
+// TestLaunchdPlistGolden: esqueleto del README (RunAtLoad/KeepAlive) con el
+// exe del usuario y Label com.agentwatch.
+func TestLaunchdPlistGolden(t *testing.T) {
+	exe := "/Users/u/.local/bin/agentwatch"
+	got := launchdPlistContent(exe)
+	for _, want := range []string{
+		`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
+		"<key>Label</key><string>com.agentwatch</string>",
+		"<string>" + exe + "</string>",
+		"<string>watch</string>",
+		"<key>RunAtLoad</key><true/>",
+		"<key>KeepAlive</key><true/>",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("plist sin %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(launchdPlistContent("/a&b/c"), "/a&b/c") {
+		t.Fatal("exe con & debe escaparse a XML")
+	}
+}
+
+// ---------------------------------------------------------------- rc POSIX (puro)
+
+// TestRcLinePure: la línea anotada es idempotente y el uninstall borra SOLO
+// las líneas de agentwatch (mutación-reversión sobre el rc).
+func TestRcLinePure(t *testing.T) {
+	dir := "/home/u/.local/bin"
+	lines := []string{"# mi rc", "export EDITOR=vim"}
+	newLines, changed := rcWithLine(lines, dir)
+	if !changed {
+		t.Fatal("debió añadir la línea")
+	}
+	if !rcHasDir(newLines, dir) {
+		t.Fatal("la línea con el dir no quedó")
+	}
+	// Idempotente.
+	if _, changed2 := rcWithLine(newLines, dir); changed2 {
+		t.Fatal("segundo install no debe duplicar la línea")
+	}
+	// El resto del rc intacto tras quitar.
+	out, removed := rcWithoutDir(newLines, dir)
+	if !removed {
+		t.Fatal("debió quitar las líneas del dir")
+	}
+	if len(out) != 2 || out[0] != "# mi rc" || out[1] != "export EDITOR=vim" {
+		t.Fatalf("quitar SOLO las líneas de agentwatch: %q", out)
+	}
+	// La línea anotada exporta el PATH con el dir primero.
+	l := rcLineFor(dir)
+	if !strings.HasPrefix(l, "export PATH=\""+dir+":$PATH\"") {
+		t.Fatalf("rcLineFor: %q", l)
+	}
+}
+
+// ---------------------------------------------------------------- datos (R8)
+
+// TestUninstallPurgeDataSinConfirmacion: --purge-data sin --yes y sin TTY →
+// error claro (nada borrado) tras imprimir la advertencia R8 ANTES.
+func TestUninstallPurgeDataSinConfirmacion(t *testing.T) {
+	tmp := isolateInstallEnv(t)
+	fakeSourceBinary(t)
+	ps, err := paths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ps.HashKey, bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	opts := UninstallOptions{PurgeData: true, TaskName: testTaskName(t)}
+	_, err = runUninstall(opts, bytes.NewReader(nil), &out)
+	if err == nil || !strings.Contains(err.Error(), "--purge-data exige confirmación") {
+		t.Fatalf("sin confirmación debe rechazar con mensaje claro: %v", err)
+	}
+	// La advertencia R8 se imprimió ANTES (y con hash.key presente, la suya aparte).
+	low := strings.ToLower(out.String())
+	if !strings.Contains(low, "r8") || !strings.Contains(low, "irreversible") {
+		t.Fatalf("sin la advertencia R8 ANTES de borrar:\n%s", out.String())
+	}
+	if !strings.Contains(low, "hash.key") {
+		t.Fatalf("sin la advertencia separada de hash.key:\n%s", out.String())
+	}
+	if _, serr := os.Stat(ps.Datadir); serr != nil {
+		t.Fatal("sin confirmación NO debe borrar el datadir")
+	}
+	if _, serr := os.Stat(ps.HashKey); serr != nil {
+		t.Fatal("hash.key no debe borrarse sin confirmación")
+	}
+	_ = tmp
+}
+
+// TestUninstallPurgeDataConYes: --purge-data --yes (scripts) → borra
+// datadir+config y la advertencia R8 quedó impresa antes.
+func TestUninstallPurgeDataConYes(t *testing.T) {
+	isolateInstallEnv(t)
+	fakeSourceBinary(t)
+	ps, err := paths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ps.HashKey, bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	opts := UninstallOptions{PurgeData: true, Yes: true, TaskName: testTaskName(t)}
+	steps, err := runUninstall(opts, bytes.NewReader(nil), &out)
+	if err != nil {
+		t.Fatalf("purge con --yes: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "R8") {
+		t.Fatalf("la advertencia R8 debe imprimirse incluso con --yes:\n%s", out.String())
+	}
+	if s := stepNamed(steps, "datos"); s == nil || s.State != CheckOK {
+		t.Fatalf("paso datos: %+v", s)
+	}
+	for _, dir := range []string{ps.Datadir, ps.ConfigDir} {
+		if _, serr := os.Stat(dir); !os.IsNotExist(serr) {
+			t.Fatalf("purge: %s debió borrarse", dir)
+		}
+	}
+}
+
+// TestUninstallDefaultConservaDatos: default → datadir+config CONSERVADOS y
+// la ruta impresa en el paso (R8: hash.key intacta).
+func TestUninstallDefaultConservaDatos(t *testing.T) {
+	isolateInstallEnv(t)
+	fakeSourceBinary(t)
+	ps, err := paths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ps.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	steps, err := runUninstall(UninstallOptions{TaskName: testTaskName(t)}, bytes.NewReader(nil), &out)
+	if err != nil {
+		t.Fatalf("uninstall default: %v\n%s", err, out.String())
+	}
+	s := stepNamed(steps, "datos")
+	if s == nil || !strings.Contains(s.Detail, ps.Datadir) || !strings.Contains(s.Detail, "CONSERVADOS") {
+		t.Fatalf("el paso datos debe conservar e imprimir la ruta: %+v", s)
+	}
+	if _, serr := os.Stat(ps.Datadir); serr != nil {
+		t.Fatal("el datadir debe CONSERVARSE por defecto")
+	}
+	if _, serr := os.Stat(ps.ConfigDir); serr != nil {
+		t.Fatal("el config dir debe CONSERVARSE por defecto")
+	}
+}
+
+// ---------------------------------------------------------------- help
+
+// TestInstallUninstallHelp: ambos comandos se documentan en el root (cobra).
+func TestInstallUninstallHelp(t *testing.T) {
+	for _, args := range [][]string{{"install", "--help"}, {"uninstall", "--help"}} {
+		var out bytes.Buffer
+		root := NewRootCmd()
+		root.SetOut(&out)
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("Execute(%v): %v", args, err)
+		}
+		got := out.String()
+		want := []string{"agentwatch", "usuario"}
+		if args[0] == "install" {
+			want = append(want, "--no-task", "--run-now")
+		} else {
+			want = append(want, "--purge-data", "--yes")
+		}
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("help %v sin %q:\n%s", args, w, got)
+			}
+		}
+	}
+	// El root lista ambos comandos.
+	var out bytes.Buffer
+	root := NewRootCmd()
+	root.SetOut(&out)
+	root.SetArgs([]string{"--help"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "install") || !strings.Contains(out.String(), "uninstall") {
+		t.Fatalf("root help sin install/uninstall:\n%s", out.String())
+	}
+}

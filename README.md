@@ -4,7 +4,7 @@
 
 ## Estado
 
-**Hito 1 (paso 6 del §12 — cierre del hito):** pipeline completo (redact → aggregate → store WAL) + CLI funcional (`status`/`doctor`/`export`/`watch`), parsers opencode (REAL, verificado contra el host) y claude-code (documental, `schema_unverified` hasta captura real), `resbudget` (§9.4, aserción DUAL R9) y CI en las 3 plataformas con las verificaciones por plataforma del §9.3. `hermes` queda para el siguiente hito del propietario. El documento de diseño (v1.5) es la fuente de verdad de todo lo que se construye.
+**Hito 1 (paso 6 del §12 — cierre del hito):** pipeline completo (redact → aggregate → store WAL) + CLI funcional (`status`/`doctor`/`export`/`watch`), parsers opencode (REAL, verificado contra el host) y claude-code (documental, `schema_unverified` hasta captura real), `resbudget` (§9.4, aserción DUAL R9) y CI en las 3 plataformas con las verificaciones por plataforma del §9.3. `hermes` queda para el siguiente hito del propietario. Post-hito: `agentwatch install`/`uninstall` (Opción A: el binario ES el instalador — instalación y desinstalación por USUARIO sin elevación, §1.4). El documento de diseño (v1.5) es la fuente de verdad de todo lo que se construye.
 
 ## Compilar
 
@@ -28,15 +28,37 @@ El binario responde `agentwatch --version` / `agentwatch version`.
 
 ## Instalar
 
-Hoy **no hay instalador**: instalar es compilar y copiar el binario a una carpeta de tu preferencia (el repo queda como fuente del binario; tampoco hay registro de Windows ni paquetes — ver [Desinstalar](#desinstalar)).
-
-### Windows (PowerShell)
+**Vía recomendada: `agentwatch install`** — el binario ES el instalador (Opción A). Compila y corre:
 
 ```powershell
-.\scripts\build.ps1 build        # → bin\agentwatch.exe
+.\scripts\build.ps1 build        # bin\agentwatch.exe (Windows)
 ```
 
-Copiar el binario a una carpeta propia y añadirla al PATH de usuario:
+```powershell
+.\bin\agentwatch.exe install
+```
+
+```sh
+make build && ./bin/agentwatch install   # Linux/macOS
+```
+
+Lo que hace (idempotente; **por USUARIO, §1.4 del diseño: NUNCA un servicio del sistema que pida elevación**):
+
+1. Copia el binario en ejecución a la carpeta del usuario: `%LOCALAPPDATA%\agentwatch-bin\agentwatch.exe` (Windows) / `~/.local/bin/agentwatch` (Linux/macOS). Reemplaza si el origen es más nuevo; error claro si el binario está en uso (¿daemon corriendo desde ahí?).
+2. Añade esa carpeta al **PATH del usuario** (HKCU\Environment en Windows vía registro, sin `[Environment]::SetEnvironmentVariable` ni elevación; línea anotada `# agentwatch (install)` en el rc del shell en POSIX). No duplica si ya está.
+3. Crea el **arranque automático del USUARIO**:
+   - Windows: tarea programada `schtasks /Create /TN agentwatch /TR "<ruta>agentwatch.exe watch" /SC ONLOGON /RL LIMITED` — **sin `/RU SYSTEM`, nunca elevación**; el comando va como argv-lista, nunca interpolación de shell. En hosts donde `schtasks /SC ONLOGON` se deniega a un usuario estándar (medido: "Access is denied"), cae a `Register-ScheduledTask` con trigger `-AtLogOn` de TU usuario: la MISMA tarea programada de usuario, principal limitado, sin `/RU SYSTEM`.
+   - Linux: unidad `systemd --user` en `~/.config/systemd/user/agentwatch.service` + `systemctl --user daemon-reload` + `enable --now`. Sin systemd --user disponible → warning honesto con los pasos manuales (la unidad queda escrita).
+   - macOS: LaunchAgent en `~/Library/LaunchAgents/com.agentwatch.plist` (RunAtLoad/KeepAlive) + `launchctl load`.
+4. Imprime un resumen accionable y sugiere `agentwatch doctor`.
+
+Flags: `--no-task` (solo binario+PATH), `--run-now` (lanza el primer `watch` en background tras instalar). Regla transversal: **jamás elevación** — agentwatch se instala solo por usuario; si algo pidiera admin (p. ej. el PATH de sistema), es error con la alternativa manual.
+
+Después: **cierra y reabre el terminal** para que el PATH nuevo surta efecto, y corre `agentwatch watch --once` + `agentwatch status`.
+
+### Pasos manuales (alternativa documentada)
+
+### Windows (PowerShell)
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\agentwatch-bin" | Out-Null
@@ -90,20 +112,20 @@ systemctl --user enable --now agentwatch
 
 ```sh
 make build
-cp bin/agentwatch /usr/local/bin/    # o ~/.local/bin
+cp bin/agentwatch ~/.local/bin/
 ```
 
-Residente vía **LaunchAgent** (patrón estándar sugerido; `~/Library/LaunchAgents/agentwatch.plist`):
+Residente vía **LaunchAgent** (patrón estándar sugerido; `~/Library/LaunchAgents/com.agentwatch.plist`):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>agentwatch</string>
+  <key>Label</key><string>com.agentwatch</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/agentwatch</string>
+    <string>/Users/TU_USUARIO/.local/bin/agentwatch</string>
     <string>watch</string>
   </array>
   <key>RunAtLoad</key><true/>
@@ -113,12 +135,14 @@ Residente vía **LaunchAgent** (patrón estándar sugerido; `~/Library/LaunchAge
 ```
 
 ```sh
-launchctl load ~/Library/LaunchAgents/agentwatch.plist
+launchctl load ~/Library/LaunchAgents/com.agentwatch.plist
 ```
 
 ## Uso
 
 ### Comandos (§7)
+
+`agentwatch install` / `agentwatch uninstall` — ciclo de vida por USUARIO (ver [Instalar](#instalar) y [Desinstalar](#desinstalar)): binario + PATH de usuario + arranque automático sin elevación, con datos conservados por defecto en el uninstall.
 
 `agentwatch watch --once` — un único ciclo de descubrimiento + extracción y sale (ideal para probar sin dejar nada residente):
 
@@ -210,14 +234,37 @@ Un archivo presente con claves desconocidas o valores inválidos es **error clar
 
 ## Desinstalar
 
+**Vía recomendada: `agentwatch uninstall`** — revierte en orden lo que `install` hizo (idempotente: sin instalación previa → mensaje claro, exit 0):
+
+```powershell
+agentwatch uninstall
+```
+
+1. **Detiene el daemon residente** si corre: sondea el lock `daemon.lock` SIN tomarlo (C2), valida que el poseedor ES un proceso de agentwatch (nombre/exe) antes de señalizar — jamás mata un PID arbitrario — y lo detiene con shutdown elegante (señal/`taskkill`; fuerza solo si el lock no se libera, verificada por sondeo).
+2. **Quita el arranque automático del usuario**: `schtasks /Delete /TN agentwatch /F` (Windows) / `systemctl --user disable --now agentwatch` + borra la unidad (Linux) / `launchctl unload` + borra el plist (macOS).
+3. **Quita del PATH del usuario SOLO la carpeta del binario** (el resto del PATH y de los rcs queda intacto).
+4. **Borra el binario copiado** (`%LOCALAPPDATA%\agentwatch-bin\`, `~/.local/bin/agentwatch`) y su carpeta si quedó vacía.
+5. **Datos: por defecto CONSERVA** datadir+config (y `hash.key`) e imprime las rutas que quedan.
+
+Con `--purge-data` borra además datadir+config: imprime ANTES la **advertencia R8** ("borrar hash.key rompe la correlación de `project_hash` de forma irreversible") y una advertencia separada si `hash.key` existe, y exige confirmación interactiva (`y`) o `--yes` para scripts.
+
+```powershell
+agentwatch uninstall --purge-data          # interactivo (pide 'y')
+agentwatch uninstall --purge-data --yes    # scripts (sin prompt)
+```
+
+Si solo quieres reiniciar las métricas conservando la correlación, borra `buffer.db*` + `parser_state.json` pero **CONSERVA `hash.key`** (ver abajo).
+
+### Desinstalación manual (alternativa documentada)
+
 En orden (desinstalar es borrar: no hay registro de Windows, paquetes ni entradas de sistema que limpiar):
 
 1. **Parar el daemon residente**: Ctrl+C en la consola si corre manual, o desactivar el arranque automático (paso 2) y matar el proceso si sigue vivo. El lock `daemon.lock` se libera al morir el proceso (kernel, C2) — no hace falta borrar el archivo a mano.
 2. **Quitar el arranque automático**:
    - Windows: `schtasks /Delete /TN agentwatch /F` (o borrar la tarea en el Programador de tareas).
    - Linux: `systemctl --user disable --now agentwatch` y borrar `~/.config/systemd/user/agentwatch.service`.
-   - macOS: `launchctl unload ~/Library/LaunchAgents/agentwatch.plist` y borrar el `.plist`.
-3. **Quitar el binario**: borrarlo de la carpeta donde lo copiaste (`%LOCALAPPDATA%\agentwatch-bin\`, `~/.local/bin/`, `/usr/local/bin/`) y, si añadiste la carpeta al PATH, quitarla ahí (o simplemente dejar de referenciarla).
+   - macOS: `launchctl unload ~/Library/LaunchAgents/com.agentwatch.plist` y borrar el `.plist`.
+3. **Quitar el binario**: borrarlo de la carpeta donde lo copiaste (`%LOCALAPPDATA%\agentwatch-bin\`, `~/.local/bin/`) y, si añadiste la carpeta al PATH, quitarla ahí (o simplemente dejar de referenciarla).
 4. **Borrar datos** (si no vas a volver a usar agentwatch):
    - Datadir completo: `%LOCALAPPDATA%\agentwatch` / `~/.local/share/agentwatch` / `~/Library/Application Support/agentwatch`.
    - Config dir: `~/.config/agentwatch` (incluye `manifests.d/`).

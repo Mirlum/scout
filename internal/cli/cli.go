@@ -1,4 +1,4 @@
-﻿// Package cli implementa los comandos del binario único: status, doctor,
+// Package cli implementa los comandos del binario único: status, doctor,
 // export y watch (contrato CLI §7 del diseño), con render tabla/json y --json
 // transversal.
 package cli
