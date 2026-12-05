@@ -243,6 +243,57 @@ func TestRcLinePure(t *testing.T) {
 	}
 }
 
+// TestRcSoloMarcadorMutacionReversion (mutación-reversión): el borrado y la
+// detección matchean por MARCADOR "# agentwatch (install)" + dir — jamás por
+// mera contención del dir. Fixture: (a) la línea anotada de agentwatch,
+// (b) una línea del USUARIO que menciona el dir sin marcador (otro export
+// PATH) y (c) líneas ajenas. Contra el código previo (rcHasDir/rcWithoutDir
+// por CONTENCIÓN del dir) este test FALLA en este host: el uninstall borraba
+// la línea (b) del usuario y el install la trataba como suya (no-op) — de
+// ahí la reversión EXACTA que este test exige.
+func TestRcSoloMarcadorMutacionReversion(t *testing.T) {
+	dir := "/home/u/.local/bin"
+	// (b) línea del USUARIO que menciona el dir SIN el marcador.
+	userLine := `export PATH="` + dir + `/extra:$PATH"  # mío, sin agentwatch`
+	// (c) líneas ajenas.
+	lines := []string{"# mi rc", "export EDITOR=vim", userLine}
+
+	// Detección: (b) presente NO cuenta como "ya anotado" por install.
+	if rcHasDir(lines, dir) {
+		t.Fatal("la línea del usuario (b), sin marcador, no debe contar como anotada por install")
+	}
+
+	// Install con (b) presente: NO la trata como suya — AÑADE la línea
+	// anotada (a) con el marcador.
+	newLines, changed := rcWithLine(lines, dir)
+	if !changed {
+		t.Fatal("install con la línea del usuario (b) presente debió añadir la anotada, no confundirla con la suya (no-op)")
+	}
+	if len(newLines) != len(lines)+1 || newLines[len(newLines)-1] != rcLineFor(dir) {
+		t.Fatalf("install debió añadir SU línea anotada al final: %q", newLines)
+	}
+
+	// Uninstall: borra SOLO (a) la anotada; (b) y (c) quedan EXACTAS
+	// (mutación-reversión exacta).
+	out, removed := rcWithoutDir(newLines, dir)
+	if !removed {
+		t.Fatal("debió quitar la línea anotada (a)")
+	}
+	if len(out) != len(lines) {
+		t.Fatalf("el uninstall debió borrar SOLO la línea anotada; borró %d de %d: %q", len(newLines)-len(out), len(newLines), out)
+	}
+	for i := range lines {
+		if out[i] != lines[i] {
+			t.Fatalf("rc no restaurado exacto (mutación-reversión):\n--- got ---\n%q\n--- want ---\n%q", out, lines)
+		}
+	}
+
+	// Sin línea anotada → uninstall no toca NADA: (b) jamás se borra.
+	if out2, removed2 := rcWithoutDir(lines, dir); removed2 {
+		t.Fatalf("sin línea anotada el uninstall no debe tocar nada (la línea (b) del usuario jamás): %q", out2)
+	}
+}
+
 // ---------------------------------------------------------------- datos (R8)
 
 // TestUninstallPurgeDataSinConfirmacion: --purge-data sin --yes y sin TTY →

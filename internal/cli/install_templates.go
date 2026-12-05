@@ -80,10 +80,24 @@ func rcLineFor(dir string) string {
 	return fmt.Sprintf("export PATH=\"%s:$PATH\"  # agentwatch (install)", dir)
 }
 
-// rcHasDir: ¿algunas de las líneas ya referencia el directorio?
+// Marcador que acompaña TODA línea anotada por install (y solo ellas): el
+// borrado y la detección matchean por MARCADOR + dir, jamás por mera
+// contención del dir (una línea del usuario que mencione el dir — alias,
+// comentario, otro export PATH — JAMÁS matchea).
+const rcMarker = "# agentwatch (install)"
+
+// rcLineAnnotated: ¿l es UNA línea anotada por install para dir? Debe llevar
+// el marcador Y el dir.
+func rcLineAnnotated(l, dir string) bool {
+	return strings.Contains(l, rcMarker) && strings.Contains(l, dir)
+}
+
+// rcHasDir: ¿hay alguna línea anotada por install (marcador + dir)? Una
+// línea del usuario que mencione el dir SIN el marcador no cuenta: install
+// la ignora y añade la suya (no la trata como ya anotada).
 func rcHasDir(lines []string, dir string) bool {
 	for _, l := range lines {
-		if strings.Contains(l, dir) {
+		if rcLineAnnotated(l, dir) {
 			return true
 		}
 	}
@@ -103,15 +117,17 @@ func rcWithLine(lines []string, dir string) ([]string, bool) {
 	return out, true
 }
 
-// rcWithoutDir quita SOLO las líneas que contienen dir (jamás el resto del
-// rc); devuelve el slice resultante y si cambió.
+// rcWithoutDir quita SOLO las líneas anotadas por install (marcador
+// "# agentwatch (install)" + dir; jamás el resto del rc — una línea del
+// usuario que mencione el dir sin marcador no se borra jamás); devuelve el
+// slice resultante y si cambió.
 func rcWithoutDir(lines []string, dir string) ([]string, bool) {
 	if !rcHasDir(lines, dir) {
 		return lines, false
 	}
 	out := make([]string, 0, len(lines))
 	for _, l := range lines {
-		if strings.Contains(l, dir) {
+		if rcLineAnnotated(l, dir) {
 			continue
 		}
 		out = append(out, l)

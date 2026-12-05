@@ -217,6 +217,28 @@ func TestInstallBinarioEnUsoMensajeClaro(t *testing.T) {
 
 // ---------------------------------------------------------------- tarea programada (real, nombre de test)
 
+// cleanupTestTask: t.Cleanup de la tarea de test — si el test aborta a mitad
+// de ciclo (p.ej. un t.Fatalf tras la creación), la tarea quedaría residual
+// en el host apuntando a un binario de TempDir ya borrado (fallaría en
+// silencio al logon). Borra SOLO la tarea con nombre de test
+// agentwatch-test-<pid>-<seq>; JAMÁS la tarea real `agentwatch` del host
+// (el nombre se valida con prefijo agentwatch-test- antes de registrar).
+func cleanupTestTask(t *testing.T, taskName string) {
+	t.Helper()
+	if !strings.HasPrefix(taskName, "agentwatch-test-") {
+		t.Fatalf("nombre de tarea de test inesperado (jamás tocar la real): %q", taskName)
+	}
+	t.Cleanup(func() {
+		if !taskExists(taskName) {
+			return
+		}
+		args := schtasksDeleteArgs(taskName)
+		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+			t.Errorf("limpiando la tarea de test %q: %v: %s", taskName, err, truncate(strings.TrimSpace(string(out)), 240))
+		}
+	})
+}
+
 // TestTareaProgramadaCicloWindows: crea → recrea (idempotente) → borra, con
 // nombre ÚNICO (jamás la tarea real `agentwatch`). schtasks /SC ONLOGON se
 // deniega a usuario estándar en algunos hosts → fallback
@@ -226,6 +248,7 @@ func TestTareaProgramadaCicloWindows(t *testing.T) {
 	fakeUserPathStore(t)
 	fakeSourceBinary(t)
 	taskName := testTaskName(t)
+	cleanupTestTask(t, taskName)
 
 	steps, err := runInstall(InstallOptions{TaskName: taskName})
 	if err != nil {
@@ -278,6 +301,7 @@ func TestInstallFlujoIntegradoWindows(t *testing.T) {
 	selfExePath = func() (string, error) { return bin, nil }
 	t.Cleanup(func() { selfExePath = prev })
 	taskName := testTaskName(t)
+	cleanupTestTask(t, taskName)
 
 	steps, err := runInstall(InstallOptions{TaskName: taskName, RunNow: true})
 	if err != nil {

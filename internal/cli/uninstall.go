@@ -94,8 +94,9 @@ func runUninstall(opts UninstallOptions, in io.Reader, out io.Writer) ([]Check, 
 	// 3) PATH del usuario: SOLO la carpeta del binario.
 	removed, detail, err := userPathRemove(dir)
 	if err != nil {
+		// checkBuilder.add YA incrementa b.fails en CheckFAIL (doctor.go):
+		// no duplicar el conteo (el exit 3 no cambia).
 		b.add(g, "PATH de usuario", CheckFAIL, err.Error())
-		b.fails++
 	} else if removed {
 		b.add(g, "PATH de usuario", CheckOK, detail)
 	} else {
