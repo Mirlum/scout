@@ -9,7 +9,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 # Matriz GOOS/GOARCH del diseño (§8.3); windows/arm64 opcional, excluida en hito 1.
 TARGETS := windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 
-.PHONY: build matrix test vet fmt fmt-fix clean test-contract test-budget fixtures-verify
+.PHONY: build matrix test vet fmt fmt-fix clean test-contract test-budget criterio13 fixtures-verify
 
 build: ## Compila el binario local (bin/)
 	@mkdir -p bin
@@ -46,8 +46,11 @@ clean: ## Borra bin/
 test-contract: ## Golden tests por harness + canario de privacidad (§9.1/§9.2)
 	CGO_ENABLED=0 $(GO) test ./internal/harness/... -count=1 -run 'TestGolden|TestCanario|TestC4|TestG1|TestG2|TestSchema|TestR16|TestReglaDeCarga|TestValidacionEstricta|TestLoadAll|TestEmbedded|TestH1|TestH2|TestH6d|TestR13|TestStreaming|TestResume|TestD1|TestJSONL'
 
-test-budget: ## TestResourceBudget con márgenes relativos contra línea base (§9.4) — TODO(M1.6)
-	@echo "TODO(M1.6, §12 paso 6): TestResourceBudget (§9.4)"
+test-budget: ## TestResourceBudget con márgenes relativos contra línea base (§9.4)
+	CGO_ENABLED=0 $(GO) test ./internal/resbudget -count=1 -run TestResourceBudget -v
+
+criterio13: ## Caminos caliente/frío del criterio de éxito (§13, A4)
+	CGO_ENABLED=0 $(GO) test ./internal/cli -count=1 -run 'TestCriterio13' -v
 
 fixtures-verify: ## Verifica cobertura fixture/golden de schemas soportados (§9.5)
 	CGO_ENABLED=0 $(GO) test ./internal/harness/parse -count=1 -run 'TestGoldenOpenCode|TestGoldenClaudeCode|TestSchemaDrift|TestSchemaUnverified|TestJSONLHonestoUnverified'

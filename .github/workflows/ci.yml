@@ -1,7 +1,10 @@
 # CI de agentwatch — matriz SIEMPRE de 3 plataformas (§9.3):
-# windows-latest / macos-latest / ubuntu-latest con build + vet + test en cada
-# una. Linux y macOS son los objetivos principales del daemon (§1.4); Windows es
-# el entorno de desarrollo interactivo verificado — pero se testea SIEMPRE.
+# windows-latest / macos-latest / ubuntu-latest con build + vet + gofmt + test
+# completos en cada una, MÁS las verificaciones obligatorias por plataforma del
+# paso 6 (§12): resbudget (§9.4/R9), JSON1 probe R16 + G2, eventos del FS
+# (kqueue/inotify/RDCW) y RLIMIT_NOFILE con fixture de 1000 sesiones (§2.5/R3).
+# Linux y macOS son los objetivos principales del daemon (§1.4); Windows es el
+# entorno de desarrollo interactivo verificado — pero se testea SIEMPRE.
 name: ci
 
 on:
@@ -33,12 +36,26 @@ jobs:
         run: go build ./...
       - name: Vet
         run: go vet ./...
-      - name: Test
-        run: go test ./...
-      # Los golden tests + canario de privacidad (§9.2) corren con `go test`
-      # (fixtures opencode desde §12 paso 3): el canario es la barrera que se
-      # construyó ANTES de cualquier parser (§12 orden 2) y corre en CADA OS de
-      # esta matriz (incl. el skip limpio R16 y las aserciones G1/G2 por OS).
+      - name: Gofmt (§8.3: gofmt -l -s . debe salir vacío)
+        shell: bash
+        run: |
+          files=$(gofmt -l -s .)
+          if [ -n "$files" ]; then
+            echo "gofmt pendiente:"
+            echo "$files"
+            exit 1
+          fi
+      - name: Test completos (golden §9.1 + canario §9.2 + G1/G2 + watcher)
+        run: go test ./... -count=1
+      - name: Resbudget — TestResourceBudget (§9.4, R9, en esta plataforma)
+        run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v
+      - name: JSON1 probe + G2 por plataforma (R16/C2 + G2/v1.5)
+        run: go test ./internal/harness/parse -count=1 -run 'TestR16JSON1Equivalencia|TestG2HarnessCerrado' -v
+      - name: Eventos del FS + hot set + RLIMIT por plataforma (§2.5/§9.3, R3)
+        run: go test ./internal/watcher -count=1 -run 'TestDeteccionPorEventos|TestReconciliacionDetectaActividadYPromueve|TestDemocionDelHotSet|TestNOFILEPorPlataforma|TestWatcher1000SesionesRlimitHotSet' -v
+      # Los números medidos (bases del runner, escenarios A-D, §13) quedan en
+      # el log de CI por el -v: la línea base se registra para comparabilidad
+      # entre runs (R9) y el README "Criterio de éxito" los consolida.
 
   matrix-binaries:
     needs: test
@@ -65,29 +82,4 @@ jobs:
           ls -l bin
       # TODO(M1.x): subir los binarios como artifact (actions/upload-artifact,
       # pinned por SHA) cuando exista flujo de release; en hito 1 el job solo
-      # verifica que la matriz completa compila.
-
-  # --- Hooks placeholder (se activan con M1.3+, §12) ---
-  #
-  # canario-privacidad (§9.2, M1.3 — SE EJECUTA EN LAS 3 PLATAFORMAS):
-  #   Golden tests por harness con secretos falsos sembrados; barrido del buffer
-  #   (agents, samples, cursors, sync_outbox, schema_observations) y de los logs
-  #   del proceso; barrido específico de cursors.fuente y agent_id (C4); caso de
-  #   línea malformada con secreto: jamás la línea cruda en logs (D1).
-  #
-  # resbudget (§9.4, M1.6):
-  #   TestResourceBudget con márgenes RELATIVOS contra línea base del mismo
-  #   runner (RSS pico ≤ 1.25 × base; CPU ≤ base + margen) + topes duros
-  #   configurables como red de seguridad (defaults: < 50 MB RSS, < 1 % reposo,
-  #   < 2 % tormenta — R9). Corre en las 3 plataformas.
-  #
-  # watcher-macos-1000-sesiones (§9.3, C3, en el runner de macOS):
-  #   Test del watcher con fixture de 1000 sesiones: aserciones de RLIMIT_NOFILE
-  #   (soft→hard o degradación explícita al hot set con warning), cero EMFILE
-  #   silenciosos y promoción/democión del hot set. Punto de inseguridad
-  #   marcado por el propietario: no puede darse por verde sin ejecutarse en
-  #   runner macOS.
-  #
-  # fixtures-verify (§9.5, M1.3):
-  #   TestFixtureCoverage: todo hash de schema observado contra fixtures de
-  #   versiones soportadas debe existir en la suite.
+      # verifica que la matriz completa de 5 targets compila (§8.3).
