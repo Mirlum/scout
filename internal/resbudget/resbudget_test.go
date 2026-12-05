@@ -504,12 +504,12 @@ func TestResourceBudget(t *testing.T) {
 	// Duraciones (defaults CI-friendly; §9.4 completo: FULL=1 → 60/120 s).
 	idleDur := durEnv("AGENTWATCH_RESBUDGET_IDLE", 15*time.Second)
 	stormDur := durEnv("AGENTWATCH_RESBUDGET_STORM", 15*time.Second)
-	// N ciclos del escenario D. DEFAULT 2 en CI: el churn del working set de
-	// Windows sube ~1.8 MB/ciclo (heap live PLANO verificado con gctrace —
-	// descommit perezoso + reasignaciones del estado dedup en cada Save), y
-	// el delta de 5 MB del diseño solo se sostiene con pocas ciclos. Auditoría
-	// más larga: AGENTWATCH_RESBUDGET_CYCLES=10 (cae bajo el hallazgo de
-	// escalado del estado dedup, ver reporte).
+	// N ciclos del escenario D. DEFAULT 2 en CI: auditoría más larga con
+	// AGENTWATCH_RESBUDGET_CYCLES=10. (El ratchet del working set de Windows
+	// ~1.8 MB/ciclo que motivaba el default bajo era el pico del Save con
+	// marshalIndent + los buckets históricos del estado de dedup: corregidos
+	// en v1.5 — Save en streaming + rebuild de mapas tras consolidación —
+	// con 2 ciclos el delta de mínimos queda en ~0.45 MB a escala completa.)
 	ciclos := intEnv("AGENTWATCH_RESBUDGET_CYCLES", 2)
 	onceLimit := durEnv("AGENTWATCH_RESBUDGET_ONCE_LIMIT", 5*time.Minute)
 	if os.Getenv("AGENTWATCH_RESBUDGET_FULL") != "" {
@@ -518,14 +518,13 @@ func TestResourceBudget(t *testing.T) {
 
 	// Binario REAL + generador §9.4 (50 proyectos × 20 sesiones × 2000 líneas
 	// = 1000 sesiones, ~594 MB). ESCALA POR DEFECTO DEL TEST: 1/10 (100
-	// sesiones) — HALLAZGO del paso 6 (ver README/reporta): a la escala
-	// completa del generador el presupuesto RSS <50 MB NO se sostiene con la
-	// implementación actual del estado de dedup H1 (pico medido ~747 MB en
-	// Windows: 1000 fuentes × 257 entradas en memoria + pico de
-	// DedupStateStore.Save con marshalIndent en memoria). La escala completa
-	// se audita con AGENTWATCH_RESBUDGET_SCALE=1 (el test reporta el
-	// presupuesto roto con su línea base, R9 — así está diseñado). La escala
-	// completa se audita con AGENTWATCH_RESBUDGET_SCALE=1/1.
+	// sesiones, corridas locales rápidas). La CI corre la ESCALA COMPLETA
+	// del diseño (AGENTWATCH_RESBUDGET_SCALE=1/1 en ci.yml): con la
+	// optimización del estado de dedup H1 (v1.5: Save en streaming + cap
+	// global a escala Store + rebuild de mapas — ver README) el presupuesto
+	// RSS < 50 MB SÍ se sostiene a escala completa (medido 40.1 MB pico
+	// global en Windows, escalado PLANO: media-escala 39.6 ≈ completa 40.1).
+	// Aserción DUAL intacta (R9): margen relativo ×1.25 + cap absoluto.
 	const designSlugs, designLineas = 50, 2000
 	slugs, lineas := designSlugs/10, designLineas/10
 	if scale := strings.TrimSpace(os.Getenv("AGENTWATCH_RESBUDGET_SCALE")); scale != "" {
@@ -673,7 +672,7 @@ func TestResourceBudget(t *testing.T) {
 	resD := arrancarResidente(t, bin, home, ps, sesionesTotal, cyclesCfg)
 	// Muestreo cada 250 ms: por CICLO se toma el MÍNIMO de RSS — el mínimo
 	// filtra el ratchet del working set (cada ciclo toca su pico de
-	// DedupStateStore.Save, ver hallazgo de escalado en el reporte) y deja
+	// DedupStateStore.Save — corregido v1.5: Save en streaming —) y deja
 	// pasar SOLO una fuga real (el suelo del working set sube ciclo a ciclo).
 	const muestrasPorCiclo = 8
 	var minPorCiclo []float64

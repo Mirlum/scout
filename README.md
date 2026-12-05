@@ -50,9 +50,29 @@ Dos caminos (A4): **caliente** (criterio de éxito, < 1 s leyendo el buffer con 
 
 CI re-mide TODO esto por plataforma (windows/macos/ubuntu, pasos con `-v`); los números de CI quedan en el log del job `test` y la línea base del runner se registra en cada corrida (R9).
 
-### Hallazgo del presupuesto a la escala completa del generador §9.4 (ABIERTO)
+### Hallazgo del presupuesto a la escala completa del generador §9.4 (RESUELTO, v1.5)
 
-A la escala COMPLETA del generador de §9.4 (50 proyectos × 20 sesiones × 2000 líneas ≈ 594 MB JSONL, 1000 sesiones), el presupuesto **RSS pico < 50 MB NO se sostiene** con la implementación actual (medido en Windows): pico del one-shot ≈ **747 MB**, residente estable ≈ **99 MB**, working set creciendo ≈ 9 MB/ciclo. Origen diagnosticado: el **estado de dedup H1** (1000 fuentes × 257 entradas de uso acumulado en memoria ≈ 47 MB persistidos en `parser_state.json` + pico de `DedupStateStore.Save`, que serializa TODO el estado con `marshalIndent` en memoria). El heap live es PLANO durante los ciclos (gctrace): es coste de escalado del estado, no una fuga clásica. Requiere decisión del propietario (cap GLOBAL del estado de dedup además del por-fuente de `aggregate.dedup_state_cap`, `Save` en streaming, o renegociar el cap de 50 MB) — fuera del alcance del paso 6. La CI ejecuta el presupuesto a escala 1/10 (100 sesiones), donde todos los capes se cumplen con margen; la escala completa se audita con `AGENTWATCH_RESBUDGET_SCALE=1/1` (el test reporta el presupuesto roto con su línea base — así está diseñado, R9).
+A la escala COMPLETA del generador de §9.4 (50 proyectos × 20 sesiones × 2000 líneas ≈ 594 MB JSONL, 1000 sesiones), el presupuesto **RSS pico < 50 MB NO se sostenía** (medido en Windows, 2b1aada): pico del one-shot ≈ **775 MB**, residente estable ≈ **89 MB**. Diagnóstico (heap profile + gctrace): NO era fuga (heap live plano durante los ciclos) — eran TRES costes de escalado del **estado de dedup H1**, todos corregidos (v1.5, decisión del propietario: optimizar el estado):
+
+1. **`DedupStateStore.Save` en streaming** — el `marshalIndent` anterior serializaba TODO el árbol en memoria (~517 MB asignados por Save a escala). Ahora escribe las fuentes una a una sobre un writer buffered: **211 ms y 36 MB asignados por Save** a la misma escala (benchmark `BenchmarkDedupSaveEscala94`), formato versionado v2 sin perder compatibilidad de lectura.
+2. **Buckets de mapa Go que no encogen** — la consolidación FIFO (delete) NO devuelve la memoria de los buckets: 1000 fuentes con buckets de 1000 entradas retenían ~100 MB para 257 entradas vivas cada una (factor dominante del residente). Tras cada consolidación el mapa se RECONSTRUYE (`rebuildUsage`).
+3. **Cap GLOBAL a escala Store** — el cap por fuente (512) deja el total creciendo linealmente con el nº de fuentes: `aggregate.dedup_state_total_cap` (default 32768) consolida bajo presión las fuentes MENOS recientemente activas hasta su ventana caliente; los totales siguen EXACTOS (viven en `__consolidated__` y, para las deltas, en la última muestra persistida, §6.1/C5).
+
+Además se corrigió un **defecto del paso 4** detectado en la auditoría: `Ingest` persistía el estado bajo la clave rel del parser y `State()` lo buscaba con la clave fuente-segura del cursor — el estado NUNCA se reencontraba entre pasadas y los acumulados de sesión se perdían en cada ciclo. Ahora el estado viaja con su cursor (rekey en el wiring; formato v2; el v1 legado se descarta al cargar).
+
+Números ANTES → DESPUÉS a la escala completa §9.4 (Windows, mismo runner, `AGENTWATCH_RESBUDGET_SCALE=1/1`):
+
+| Métrica (§9.4 completo, 1000 sesiones) | ANTES (2b1aada) | DESPUÉS (v1.5) |
+|---|---|---|
+| A: one-shot, RSS pico | 775.2 MB | **40.1 MB** |
+| A: one-shot, duración/corrida | 16.5 s | 15.4 s |
+| C: reposo, RSS estable | 88.0→88.6 MB | 34.5→33.0 MB |
+| B: tormenta, RSS pico | 88.6 MB | **35.7 MB** |
+| D: 2 ciclos, RSS mínima por ciclo | 38.1→40.3 MB | 29.7→30.1 MB (delta 0.45 MB) |
+| RSS pico global | 775.2 MB | **40.1 MB** (cap 50 MB ✓, margen relativo ×1.25 ✓) |
+| `DedupStateStore.Save` (1000 fuentes × 257k entradas) | 777.7 ms · 516.9 MB asignados | 211.4 ms · 36.4 MB asignados |
+
+El escalado quedó PLANO: el pico a media escala del árbol (39.6 MB) es prácticamente el mismo que a escala completa — el coste restante es el escaneo, no el estado. La CI ejecuta el presupuesto a la ESCALA COMPLETA (`AGENTWATCH_RESBUDGET_SCALE=1/1` en ci.yml), con la aserción DUAL intacta (R9): margen relativo ×1.25 contra la base media-escala del mismo runner + cap absoluto 50 MB.
 
 ## Notas del scaffold
 
