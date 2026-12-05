@@ -26,6 +26,206 @@ En Windows (PowerShell, sin `make`):
 
 El binario responde `agentwatch --version` / `agentwatch version`.
 
+## Instalar
+
+Hoy **no hay instalador**: instalar es compilar y copiar el binario a una carpeta de tu preferencia (el repo queda como fuente del binario; tampoco hay registro de Windows ni paquetes — ver [Desinstalar](#desinstalar)).
+
+### Windows (PowerShell)
+
+```powershell
+.\scripts\build.ps1 build        # → bin\agentwatch.exe
+```
+
+Copiar el binario a una carpeta propia y añadirla al PATH de usuario:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\agentwatch-bin" | Out-Null
+Copy-Item bin\agentwatch.exe "$env:LOCALAPPDATA\agentwatch-bin\"
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:LOCALAPPDATA\agentwatch-bin", "User")
+```
+
+Abre una ventana nueva de PowerShell para que el PATH actualizado surta efecto. Alternativa: no tocar el PATH y usar el binario con ruta relativa (`.\bin\agentwatch.exe status`).
+
+Primera corrida:
+
+```powershell
+agentwatch watch --once   # escaneo único: descubre harnesses, extrae una pasada y escribe el buffer
+agentwatch status         # estado de los agentes
+```
+
+**Residente como tarea programada del USUARIO** (§1.4 del diseño: nunca un servicio del sistema que pida elevación). El comando exacto no lo dicta el código (cualquier mecanismo que lance `agentwatch.exe watch` sirve); este es el patrón estándar sugerido:
+
+```powershell
+schtasks /Create /TN agentwatch /TR "$env:LOCALAPPDATA\agentwatch-bin\agentwatch.exe watch" /SC ONLOGON /RL LIMITED
+```
+
+No uses `/RU SYSTEM` ni variantes que eleven privilegios. Alternativa GUI: Programador de tareas → "Crear tarea básica" → ejecutar **solo cuando el usuario esté conectado** → acción: `<ruta>\agentwatch.exe watch`.
+
+### Linux
+
+```sh
+make build
+mkdir -p ~/.local/bin && cp bin/agentwatch ~/.local/bin/
+```
+
+Residente vía unidad `systemd --user` (patrón estándar sugerido; `~/.config/systemd/user/agentwatch.service`):
+
+```ini
+[Unit]
+Description=Observador local de agentes de IA (agentwatch)
+
+[Service]
+ExecStart=%h/.local/bin/agentwatch watch
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now agentwatch
+```
+
+### macOS
+
+```sh
+make build
+cp bin/agentwatch /usr/local/bin/    # o ~/.local/bin
+```
+
+Residente vía **LaunchAgent** (patrón estándar sugerido; `~/Library/LaunchAgents/agentwatch.plist`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>agentwatch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/agentwatch</string>
+    <string>watch</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>
+```
+
+```sh
+launchctl load ~/Library/LaunchAgents/agentwatch.plist
+```
+
+## Uso
+
+### Comandos (§7)
+
+`agentwatch watch --once` — un único ciclo de descubrimiento + extracción y sale (ideal para probar sin dejar nada residente):
+
+```powershell
+agentwatch watch --once
+```
+
+`agentwatch watch` — daemon residente: toma el **lock a nivel de SO** sobre `<datadir>\daemon.lock` (PID dentro; `LockFileEx` en Windows, `flock` en POSIX; jamás bloquea el SQLite, C2), escribe las muestras en el buffer y loguea a `<datadir>\agentwatch.log` (además de stderr). El buffer con muestras frescas ES el latido observable (O7); `status` sondea el lock y la frescura, jamás lo toma. Se detiene con Ctrl+C (cierra limpio y libera el lock).
+
+`agentwatch status` — resumen del host: sesiones RAÍZ activas en la ventana (`status.active_window`, default 24 h) con los hijos anidados debajo (`└─`) y sin inflar el conteo (X2), más estado re-evaluado en lectura (C1), modelo, tokens y costo de la ventana.
+
+```powershell
+agentwatch status                     # tabla
+agentwatch status --json              # salida JSON (flag persistente en todos los comandos)
+agentwatch status --harness opencode --estado UNKNOWN   # filtros por harness y estado
+agentwatch status --agent 3f2a --window 2h --all        # substring de id, ventana, todas las sesiones
+```
+
+Filtros: `--harness`, `--estado`, `--agent` (substring), `--window` (override de la config, p. ej. `2h`), `--all`. Sin buffer, `status` ejecuta un barrido frío en-proceso (no persiste nada; todos los estados salen `UNKNOWN daemon_not_running`, C1).
+
+Exit codes estables (§7): `0` ok · `1` error · `2` uso incorrecto · `3` UNKNOWN persistente (algún agente mostrado, raíz o hija, quedó UNKNOWN; también el camino frío completo).
+
+`agentwatch doctor` — chequeos activos agrupados en: **rutas** (datadir/configdir/manifests.d por OS), **hash.key** (existencia, permisos, huella vs `meta.hash_key_id`, R8), **daemon** (lock/liveness C2, frescura C1), **manifiestos** (embebidos + overrides), **fuentes** (raíces y los tres archivos `.db`/`-wal`/`-shm` de las BD de harness, D2), **procesos** (corroboración A2), **rlimit** (solo POSIX), **buffer** (WAL, tamaño, retención, cursors) y **privacidad** con `--privacy`. Salida `--json` disponible. Exit 3 solo si hay chequeos ACTIVOS en FAIL.
+
+```powershell
+agentwatch doctor
+agentwatch doctor --privacy     # allowlist vigente, campos hasheados, huella hash_key_id, muestra de attrs
+```
+
+`agentwatch export` — volcado local del histórico (samples + rollup + agents, ya redactado y hasheado) a JSONL o CSV; escribe a stdout o a `--out` (sin red):
+
+```powershell
+agentwatch export --json --since 24h --out historico.jsonl
+agentwatch export --csv --since 2026-12-01T00:00:00Z --out historico.csv
+```
+
+`--since`/`--until` aceptan duración (`24h`) o fecha RFC3339; `--out PATH` escribe a disco; `--harness` y `--agent` filtran. Sin buffer da un mensaje claro ("corre `agentwatch watch` primero"): export NO escanea.
+
+### Dónde vive todo
+
+El **datadir** se resuelve por OS (§1.1) y se crea en la primera escritura:
+
+| OS | Datadir | Config dir |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\agentwatch` | `%USERPROFILE%\.config\agentwatch` |
+| Linux | `~/.local/share/agentwatch` (respeta `XDG_DATA_HOME`) | `~/.config/agentwatch` (respeta `XDG_CONFIG_HOME`) |
+| macOS | `~/Library/Application Support/agentwatch` | igual que Linux |
+
+En el datadir (`internal/paths`):
+
+- `buffer.db` (+ `-wal`/`-shm`) — buffer SQLite en WAL: la única interfaz entre daemon y CLI (D5).
+- `hash.key` — ⚠️ **clave privada** de hash local (HMAC-SHA256 → `project_hash`), permisos solo-usuario (0600/DACL). La genera el primer arranque del daemon. **Jamás copiar, commitear ni compartir**: quien la tenga puede correlacionar los hashes de proyecto entre máquinas/copias.
+- `agentwatch.log` — log del daemon (nivel de `log.level` en config).
+- `parser_state.json` — estado de dedup entre ciclos (H1).
+- `daemon.lock` — lock del daemon con PID (C2); el kernel lo libera al morir el proceso.
+
+En el config dir: `agentwatch.toml` (opcional; ver abajo) y `manifests.d/` (overrides de manifiestos en YAML, ADR-0007).
+
+### Config (D8)
+
+Opcional: si no hay archivo, se usan los defaults del diseño. Ruta default `~/.config/agentwatch/agentwatch.toml` (el binario también acepta `config.toml`; se puede apuntar a otra ruta con el flag persistente `--config`). Claves útiles (lista COMPLETA con defaults y comentarios en `internal/config/doc.go`):
+
+```toml
+[thresholds]
+# stale_after = "15m"          # muestra más vieja que esto → UNKNOWN stale (C1)
+
+[status]
+# active_window = "24h"        # ventana de "agentes activos" en status (A3)
+
+[watcher]
+# hot_window = "15m"           # hot set del watcher (C3)
+
+[resbudget]
+# rss_max_mb = 50.0            # topes duros del presupuesto de recursos (R9)
+
+[log]
+# level = "info"               # debug|info|warn|error
+```
+
+Un archivo presente con claves desconocidas o valores inválidos es **error claro**: nunca defaults silenciosos (D8).
+
+### Qué NO hace
+
+- **Sin red**: ningún comando escucha en ningún puerto (ni siquiera loopback) ni hace llamadas salientes; el único canal con el daemon es el buffer en disco (D5).
+- **Sin comandos al harness**: no ejecuta nada en `claude-code`/`opencode`/`hermes`; solo lee archivos en disco (BD SQLite en modo `ro`, JSONL, JSON) sin escribir jamás en el árbol del harness.
+- Los datos son métricas-only: rutas y slugs de proyecto van hasheados con `hash.key`; el contenido de transcripciones se descarta en la etapa `redact` (§6.2).
+- Un **UNKNOWN con motivo** no es un fallo del binario: significa que no se puede afirmar el estado con confianza (`daemon_not_running`, `stale`, `schema_unverified`, `schema_drift`, `source_unreadable`) — el motivo dice exactamente qué falta.
+- Estado honesto del hito 1: `hermes` está pendiente (se construye en el hito 2) y el parser de `claude-code` sigue `schema_unverified` hasta captura real de una instalación.
+
+## Desinstalar
+
+En orden (desinstalar es borrar: no hay registro de Windows, paquetes ni entradas de sistema que limpiar):
+
+1. **Parar el daemon residente**: Ctrl+C en la consola si corre manual, o desactivar el arranque automático (paso 2) y matar el proceso si sigue vivo. El lock `daemon.lock` se libera al morir el proceso (kernel, C2) — no hace falta borrar el archivo a mano.
+2. **Quitar el arranque automático**:
+   - Windows: `schtasks /Delete /TN agentwatch /F` (o borrar la tarea en el Programador de tareas).
+   - Linux: `systemctl --user disable --now agentwatch` y borrar `~/.config/systemd/user/agentwatch.service`.
+   - macOS: `launchctl unload ~/Library/LaunchAgents/agentwatch.plist` y borrar el `.plist`.
+3. **Quitar el binario**: borrarlo de la carpeta donde lo copiaste (`%LOCALAPPDATA%\agentwatch-bin\`, `~/.local/bin/`, `/usr/local/bin/`) y, si añadiste la carpeta al PATH, quitarla ahí (o simplemente dejar de referenciarla).
+4. **Borrar datos** (si no vas a volver a usar agentwatch):
+   - Datadir completo: `%LOCALAPPDATA%\agentwatch` / `~/.local/share/agentwatch` / `~/Library/Application Support/agentwatch`.
+   - Config dir: `~/.config/agentwatch` (incluye `manifests.d/`).
+
+**Advertencia de privacidad al borrar `hash.key`**: si se borra, los `project_hash` ya persistidos DEJAN de correlacionar con los hashes que genere una clave futura (irreversible por diseño, R8). Si solo quieres reiniciar las métricas conservando la correlación, borra `buffer.db` + `buffer.db-wal` + `buffer.db-shm` y `parser_state.json` pero **CONSERVA `hash.key`**.
+
+**Re-escaneo limpio** (sin desinstalar): borrar solo el buffer regenera las métricas en el próximo `watch --once`. Útil si el buffer se creó con una versión con bugs — por ejemplo, el defecto del rekey del estado de dedup corregido en v1.5 (los acumulados de sesión se perdían entre ciclos): en ese caso borra `buffer.db*` y `parser_state.json`, conserva `hash.key`, y corre `agentwatch watch --once` de nuevo.
+
 ## Documentación
 
 - [`docs/DESIGN.md`](docs/DESIGN.md) — diseño técnico v1.5 del hito 1 (arquitectura, esquema SQLite, manifiestos, tests, plan de construcción, criterio de éxito §13).
