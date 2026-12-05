@@ -9,3 +9,8 @@ package watcher
 func raiseNOFILE() NOFILEStatus {
 	return NOFILEStatus{N_A: true}
 }
+
+// NOFILENow LEE (o en Windows: reporta N/A) los límites — doctor §2.5.
+func NOFILENow() NOFILEStatus {
+	return NOFILEStatus{N_A: true}
+}

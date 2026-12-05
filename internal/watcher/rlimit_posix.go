@@ -36,3 +36,13 @@ func raiseNOFILE() NOFILEStatus {
 	}
 	return status
 }
+
+// NOFILENow LEE los límites SIN subirlos (doctor lo reporta, §2.5 — subir el
+// límite es cosa del arranque del watcher, no de una lectura de la CLI).
+func NOFILENow() NOFILEStatus {
+	var rl syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rl); err != nil {
+		return NOFILEStatus{Err: err}
+	}
+	return NOFILEStatus{Soft: rl.Cur, Hard: rl.Max}
+}
