@@ -637,6 +637,34 @@ func checkPrivacy(ctx context.Context, b *checkBuilder, ps paths.PathSet, cfg co
 	}
 }
 
+// ---------------------------------------------------------------- install/uninstall
+
+// renderSteps imprime el resumen accionable de install/uninstall (tabla
+// [ESTADO] paso: detalle) + las notas de cierre. En JSON codifica los pasos.
+func renderSteps(w *os.File, cmdName string, steps []Check, asJSON, failed bool) {
+	colors := isTTY(w)
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{"command": cmdName, "steps": steps})
+		return
+	}
+	fmt.Fprintf(w, "\n== %s ==\n", cmdName)
+	for _, c := range steps {
+		fmt.Fprintf(w, "[%s] %s: %s\n", colorDoctorState(colors, c.State), c.Name, c.Detail)
+	}
+	fmt.Fprintf(w, "%s: %d paso(s)\n", cmdName, len(steps))
+	switch {
+	case cmdName == "install":
+		if !failed {
+			fmt.Fprintln(w, "→ Cierra y reabre el terminal para que el PATH nuevo surta efecto (si se modificó).")
+			fmt.Fprintln(w, "→ Verifica con: agentwatch doctor   (y `agentwatch status` tras el primer ciclo)")
+		}
+	case failed:
+		fmt.Fprintln(w, "→ uninstall terminó CON elementos críticos sin resolver (ver [FAIL] arriba): revisa y reintenta.")
+	}
+}
+
 // ---------------------------------------------------------------- render
 
 func renderDoctor(w *os.File, checks []Check, opts DoctorOptions) {

@@ -1,4 +1,4 @@
-// Package cli implementa los comandos del binario único: status, doctor,
+﻿// Package cli implementa los comandos del binario único: status, doctor,
 // export y watch (contrato CLI §7 del diseño), con render tabla/json y --json
 // transversal.
 package cli
@@ -36,7 +36,7 @@ func NewRootCmd() *cobra.Command {
 	// --config para apuntar a la config TOML (D8).
 	root.PersistentFlags().Bool("json", false, "salida JSON en los comandos que la soportan (§7)")
 	root.PersistentFlags().String("config", "", "ruta de config.toml (D8: default ~/.config/agentwatch/agentwatch.toml)")
-	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd())
+	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd(), newInstallCmd())
 	return root
 }
 
