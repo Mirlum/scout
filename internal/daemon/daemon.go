@@ -166,8 +166,16 @@ func Run(ctx context.Context, opts Options) error {
 	// fuente y cap GLOBAL a escala Store (v1.5 §9.4).
 	dedup := aggregate.NewDedupStateStore(filepath.Join(ps.Datadir, "parser_state.json"),
 		cfg.Aggregate.DedupStateCap, cfg.Aggregate.DedupStateTotalCap)
-	if err := dedup.Load(); err != nil {
+	descartado, err := dedup.Load()
+	if err != nil {
 		log.Warn(err.Error()) // estado corrupto → reconstrucción desde cursores
+	}
+	if descartado {
+		// Formato v1 legado (claves rel del parser, defecto del paso 4):
+		// descartado al cargar — el usuario debe saber que la primera
+		// corrida tras actualizar re-deriva los acumulados (§6.2: solo la
+		// decisión, jamás contenido).
+		log.Warn("daemon: estado de dedup v1 descartado — los acumulados de sesión se re-derivarán en la próxima pasada")
 	}
 	d.dedup = dedup
 

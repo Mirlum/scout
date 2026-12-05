@@ -151,14 +151,16 @@ func NewDedupStateStore(path string, cap, totalCap int) *DedupStateStore {
 // Versiones del formato (ver el bloque Persistencia del paquete): v2 = keys
 // fuente-segura; v1 = legado (claves rel del parser, defecto del paso 4) →
 // DESCARTADO al cargar. La primera carga tras la actualización pierde una
-// ventana de acumulados en sesiones activas; es un coste único y aceptado.
-func (d *DedupStateStore) Load() error {
+// ventana de acumulados en sesiones activas; es un coste único y aceptado —
+// el descarte NO es silencioso: Load devuelve descartado=true y el llamador
+// (daemon) lo loguea como WARN (§6.2: solo la decisión, jamás contenido).
+func (d *DedupStateStore) Load() (descartado bool, err error) {
 	b, err := os.ReadFile(d.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil // primer arranque
+			return false, nil // primer arranque
 		}
-		return fmt.Errorf("aggregate: leyendo estado de dedup %s: %w", d.path, err)
+		return false, fmt.Errorf("aggregate: leyendo estado de dedup %s: %w", d.path, err)
 	}
 	var raw struct {
 		Version int `json:"version"`
@@ -168,23 +170,26 @@ func (d *DedupStateStore) Load() error {
 		} `json:"sources"`
 	}
 	if err := unmarshalStrict(b, &raw); err != nil {
-		return fmt.Errorf("aggregate: estado de dedup %s corrupto (se reconstruye desde los cursores): %w", d.path, err)
+		return false, fmt.Errorf("aggregate: estado de dedup %s corrupto (se reconstruye desde los cursores): %w", d.path, err)
 	}
 	switch raw.Version {
 	case 2:
 	case 1:
 		// Legado: no recuperable (rel → fuente-segura exige la clave de
 		// hash) y ya inservible — se descarta; el próximo Save reescribe v2.
-		return nil
+		// El sentinel le dice al llamador que lo loguee (WARN): el usuario
+		// debe saber que hubo una ventana de acumulados perdida en la
+		// primera corrida tras actualizar (se re-derivan del cursor).
+		return true, nil
 	default:
-		return fmt.Errorf("aggregate: estado de dedup %s con versión %d desconocida (se reconstruye desde los cursores)", d.path, raw.Version)
+		return false, fmt.Errorf("aggregate: estado de dedup %s con versión %d desconocida (se reconstruye desde los cursores)", d.path, raw.Version)
 	}
 	for fuente, src := range raw.Sources {
 		d.states[fuente] = src.State.toState()
 		d.order[fuente] = src.Order
 		d.entries += len(src.State.Usage)
 	}
-	return nil
+	return false, nil
 }
 
 // Save persiste el estado atómicamente (tmp + rename). SIN CWD (§6.2).

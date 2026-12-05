@@ -226,7 +226,7 @@ func TestEstadoDedupPersisteSinCWD(t *testing.T) {
 	// Recarga: el estado vuelve sin CWD; el daemon lo re-inyecta de memoria
 	// vía cwdCache.
 	d2 := NewDedupStateStore(path, 512, 0)
-	if err := d2.Load(); err != nil {
+	if _, err := d2.Load(); err != nil {
 		t.Fatal(err)
 	}
 	loaded, cwd := d2.State("f1")
@@ -395,8 +395,12 @@ func TestDedupSaveV2DescartaV1(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := NewDedupStateStore(path, 512, 32768)
-	if err := d.Load(); err != nil {
+	descartado, err := d.Load()
+	if err != nil {
 		t.Fatalf("v1 legible sin error: %v", err)
+	}
+	if !descartado {
+		t.Fatal("Load no reportó el descarte de v1 (el daemon debe loguearlo, WARN)")
 	}
 	if d.Len() != 0 {
 		t.Fatalf("v1 debió descartarse: quedaron %d fuentes", d.Len())
@@ -415,7 +419,7 @@ func TestDedupSaveV2DescartaV1(t *testing.T) {
 		t.Fatalf("el archivo no quedó en v2: %s", raw)
 	}
 	d2 := NewDedupStateStore(path, 512, 32768)
-	if err := d2.Load(); err != nil {
+	if _, err := d2.Load(); err != nil {
 		t.Fatal(err)
 	}
 	loaded, _ := d2.State("f2")

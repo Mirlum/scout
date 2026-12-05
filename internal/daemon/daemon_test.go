@@ -951,3 +951,160 @@ func TestTormentaEventosUnEscaneoCoalescido(t *testing.T) {
 		t.Fatalf("tormenta de 10 eventos produjo %d muestras (base %d): want %d — la ráfaga NO se coalescó a 1 escaneo", n2, n1, 2*n1)
 	}
 }
+
+// TestRekeyEstadoDedupSobrevivePasada (regresión del fix bb7de7d, H1/C4):
+// cicloJSONLTarget rekeya el estado que el parser entrega bajo la clave rel
+// a la clave FUENTE-SEGURA <hash(slug)>/<rel> — la MISMA con la que
+// cursors guarda el offset — ANTES del Ingest. Sin el rekey (defecto
+// detectado en la auditoría §9.4), Ingest persistía bajo la clave rel
+// mientras State() buscaba con la clave fuente-segura: el estado jamás se
+// reencontraba y los acumulados de sesión se perdían en cada ciclo.
+//
+// El defecto NO estaba cubierto: el pipeline one-shot del test completo usa
+// el fixture opencode/SQLite (sin estado JSONL) y los tests de aggregate
+// ingresan ya con claves fuente-segura. Aquí: dos pasadas de
+// cicloJSONLTarget sobre el fixture JSONL de claude-code `h1-dedup` —
+// tras Ingest el estado es recuperable con la clave de cursors (y NO existe
+// bajo la rel cruda), y los acumulados sobreviven el round-trip
+// persistir → recargar → segunda pasada (el mismo contenido no duplica:
+// los totales coinciden con los de la primera pasada).
+func TestRekeyEstadoDedupSobrevivePasada(t *testing.T) {
+	embedded, _, err := manifest.LoadEmbedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := embedded["claude-code"]
+	if !ok {
+		t.Fatal("manifiesto claude-code ausente")
+	}
+	key, err := redact.LoadOrCreate(filepath.Join(t.TempDir(), "hash.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan, err := parse.NewJSONLScan(*m, parse.Thresholds{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactor, err := redact.New(m.Allow, m.Hash, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Fixture h1-dedup (el MISMO message.id en 3 líneas con usage que
+	// evoluciona: el caso H1 crítico) como dir de slug "p1".
+	src := filepath.Join("..", "..", "testdata", "fixtures", "claude-code", "0.0.0-doc", "h1-dedup")
+	slugDir := filepath.Join(t.TempDir(), "p1")
+	if err := copiarArbol(src, slugDir); err != nil {
+		t.Fatal(err)
+	}
+	rels, err := jsonlRels(slugDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rels) != 1 {
+		t.Fatalf("rels = %v, want 1 (h1-dedup: una sesión)", rels)
+	}
+	rel := rels[0]
+	// La MISMA clave que cursors usa (C4): <hash(slug)>/<rel> — idéntica a
+	// la que construye cicloJSONLTarget.
+	fuente := fuenteSegura(key, filepath.ToSlash(filepath.Base(slugDir))) + "/" + rel
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "buffer.db"), store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	def := config.Defaults()
+	dedup := aggregate.NewDedupStateStore(filepath.Join(dir, "parser_state.json"),
+		def.Aggregate.DedupStateCap, def.Aggregate.DedupStateTotalCap)
+	d := &Daemon{
+		store: st, key: key, dedup: dedup,
+		baselines: map[string]aggregate.Cumulative{},
+		// budget a 0: el test aísla el rekey del estado de dedup, no el §1.5.
+	}
+	hp := &harnessPipeline{man: m, redactor: redactor, jsonl: scan, installed: true}
+	ctx := context.Background()
+	now := time.Now()
+
+	totales := func(st *parse.JSONLSourceState) parse.JSONLUsage {
+		var total parse.JSONLUsage
+		for _, u := range st.Usage {
+			total = total.Add(u)
+		}
+		return total
+	}
+	rollupTokens := func() int64 {
+		t.Helper()
+		var tok int64
+		if err := st.DB().QueryRow(`SELECT COALESCE(sum(tokens_in+tokens_out),0) FROM samples_rollup`).Scan(&tok); err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	// PASADA 1: el estado aterriza bajo la clave fuente-segura.
+	n1, err := d.cicloJSONLTarget(ctx, hp, slugDir, now)
+	if err != nil {
+		t.Fatalf("pasada 1: %v", err)
+	}
+	if n1 == 0 {
+		t.Fatal("pasada 1 sin muestras (wiring roto)")
+	}
+	st1, _ := d.dedup.State(fuente)
+	if st1 == nil {
+		t.Fatalf("H1/C4: tras Ingest el estado NO es recuperable con la clave fuente-segura %q que cursors usa (Ingest lo persistió bajo la clave rel del parser)", fuente)
+	}
+	total1 := totales(st1)
+	if total1.InputTokens == 0 && total1.OutputTokens == 0 {
+		t.Fatalf("estado de la pasada 1 sin usage acumulado: %+v", st1)
+	}
+	// La clave rel CRUDA del parser no debe existir en el store (el rekey
+	// es la única vía de entrada).
+	if stRel, _ := d.dedup.State(rel); stRel != nil {
+		t.Fatalf("H1/C4: existe entrada bajo la clave rel cruda %q (Ingest SIN rekey)", rel)
+	}
+	tok1 := rollupTokens()
+	if tok1 <= 0 {
+		t.Fatalf("rollup sin los acumulados de la pasada 1: %d", tok1)
+	}
+
+	// ROUND-TRIP: persistir → recargar (reinicio del daemon simulado).
+	if err := d.dedup.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dedup2 := aggregate.NewDedupStateStore(filepath.Join(dir, "parser_state.json"),
+		def.Aggregate.DedupStateCap, def.Aggregate.DedupStateTotalCap)
+	if _, err := dedup2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	stR, _ := dedup2.State(fuente)
+	if stR == nil {
+		t.Fatalf("el estado no sobrevivió al round-trip bajo la clave fuente-segura %q", fuente)
+	}
+	if got := totales(stR); got != total1 {
+		t.Fatalf("totales tras round-trip = %+v, want %+v", got, total1)
+	}
+	d.dedup = dedup2
+
+	// PASADA 2: mismo contenido (cursor al final, cero líneas nuevas) — el
+	// dedup CONTINÚA: el estado restaurado alimenta la muestra con los
+	// acumulados de sesión → delta 0 → los totales NO se suman de nuevo.
+	n2, err := d.cicloJSONLTarget(ctx, hp, slugDir, now)
+	if err != nil {
+		t.Fatalf("pasada 2: %v", err)
+	}
+	if n2 != n1 {
+		t.Fatalf("pasada 2 produjo %d muestras, want %d (una muestra por sesión por pasada, §6.1)", n2, n1)
+	}
+	st2, _ := d.dedup.State(fuente)
+	if st2 == nil {
+		t.Fatalf("H1/C4: el estado desapareció tras la segunda pasada (clave %q)", fuente)
+	}
+	if got := totales(st2); got != total1 {
+		t.Fatalf("los acumulados de sesión NO sobrevivieron la segunda pasada: %+v ≠ %+v (el estado no se reencontró por la clave fuente-segura y se re-derivó vacío)", got, total1)
+	}
+	if got := rollupTokens(); got != tok1 {
+		t.Fatalf("rollup creció en la segunda pasada: tokens %d→%d (el mismo contenido no debe sumarse de nuevo, H1)", tok1, got)
+	}
+}
