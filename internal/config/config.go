@@ -170,6 +170,11 @@ type ResbudgetConfig struct {
 	CPUIdlePercent  float64 `toml:"cpu_idle_percent"`
 	CPUStormPercent float64 `toml:"cpu_storm_percent"`
 	RSSMargin       float64 `toml:"rss_margin"`
+	// CPUMarginPoints: margen ADITIVO de CPU (§9.4: "CPU promedio ≤ base +
+	// margen") en puntos porcentuales sobre la línea base del mismo runner;
+	// solo aplica si la base es significativa (el chequeo relativo se salta
+	// con base casi nula y cubre el cap absoluto, R9).
+	CPUMarginPoints float64 `toml:"cpu_margin_points"`
 }
 
 // PrivacyConfig (§7): campos extra que SOLO pueden restringir la allowlist.
@@ -218,6 +223,7 @@ func Defaults() Config {
 			CPUIdlePercent:  1.0,
 			CPUStormPercent: 2.0,
 			RSSMargin:       1.25,
+			CPUMarginPoints: 0.5,
 		},
 		Log: LogConfig{Level: "info"},
 	}
@@ -323,6 +329,7 @@ func (c Config) Validate() error {
 		{"resbudget.cpu_idle_percent", c.Resbudget.CPUIdlePercent},
 		{"resbudget.cpu_storm_percent", c.Resbudget.CPUStormPercent},
 		{"resbudget.rss_margin", c.Resbudget.RSSMargin},
+		{"resbudget.cpu_margin_points", c.Resbudget.CPUMarginPoints},
 	} {
 		if bad.v <= 0 {
 			return fmt.Errorf("%s debe ser > 0 (D8)", bad.name)
