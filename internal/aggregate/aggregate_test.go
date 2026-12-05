@@ -171,7 +171,7 @@ func mkState(fuente string, prefix string, turns int) *parse.JSONLSourceState {
 // memoria queda acotada a O(cap).
 func TestCapDelEstadoDedupConsolidacion(t *testing.T) {
 	dir := t.TempDir()
-	d := NewDedupStateStore(filepath.Join(dir, "parser_state.json"), 8)
+	d := NewDedupStateStore(filepath.Join(dir, "parser_state.json"), 8, 0)
 
 	// La fuente devuelta por Ingest es la clave del mapa de states: usar la
 	// MISMA clave (fuente-segura, C4).
@@ -207,7 +207,7 @@ func TestCapDelEstadoDedupConsolidacion(t *testing.T) {
 func TestEstadoDedupPersisteSinCWD(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "parser_state.json")
-	d := NewDedupStateStore(path, 512)
+	d := NewDedupStateStore(path, 512, 0)
 	st := &parse.JSONLSourceState{
 		Fuente: "f1", Usage: map[string]parse.JSONLUsage{"msg_1": {InputTokens: 10}},
 		CWD: "C:/Users/dev/CLIENTES/acme-corp", // jamás en el JSON persistido
@@ -225,7 +225,7 @@ func TestEstadoDedupPersisteSinCWD(t *testing.T) {
 	}
 	// Recarga: el estado vuelve sin CWD; el daemon lo re-inyecta de memoria
 	// vía cwdCache.
-	d2 := NewDedupStateStore(path, 512)
+	d2 := NewDedupStateStore(path, 512, 0)
 	if err := d2.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func keysOf(m map[string]parse.JSONLUsage) []string {
 // (12 turnos) → el estado consolidado vuelve como prior del parser → pasada
 // 2 (4 turnos nuevos, fusión último-valor-gana) → Ingest.
 func TestDedupFIFOEvictaViejos(t *testing.T) {
-	d := NewDedupStateStore("", 8)
+	d := NewDedupStateStore("", 8, 0)
 	f1 := "f1"
 
 	// Pasada 1: 12 turnos en la fuente.
@@ -302,5 +302,124 @@ func TestDedupFIFOEvictaViejos(t *testing.T) {
 	}
 	if _, ok := st.Usage[ConsolidatedKey]; !ok {
 		t.Fatal("falta la entrada consolidada (los evictados se SUMAN, no desaparecen)")
+	}
+}
+
+// TestCapGlobalDelEstadoDedup: el cap GLOBAL a escala Store (v1.5 §9.4) —
+// bajo presión, las fuentes menos recientemente activas se consolidan hasta
+// su ventana caliente; el total queda acotado y los totales por fuente
+// siguen EXACTOS (la suma asociativa de __consolidated__ es el invariante).
+func TestCapGlobalDelEstadoDedup(t *testing.T) {
+	d := NewDedupStateStore("", 512, 24) // cap por fuente 512, GLOBAL 24
+	const fuentes = 10
+	const turnos = 100
+	for i := 0; i < fuentes; i++ {
+		f := fmt.Sprintf("hash/f%02d.jsonl", i)
+		st := mkState(f, "t", turnos)
+		st.LastSeenMS = int64(1000 + i) // actividad distinta por fuente
+		d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f: st}}, nil)
+	}
+	// Total acotado (enforceTotalCap) — con floor barrido hasta el mínimo.
+	total := 0
+	for _, st := range d.states {
+		total += len(st.Usage)
+	}
+	if total > 24 {
+		t.Fatalf("total de entradas = %d, want ≤ cap global 24 (escala Store acotada)", total)
+	}
+	// Totales EXACTOS por fuente: la consolidación es asociativa, nada se
+	// pierde (invariante del golden de totales).
+	for fuente, st := range d.states {
+		var acc parse.JSONLUsage
+		for _, u := range st.Usage {
+			acc = acc.Add(u)
+		}
+		if acc.InputTokens != turnos*10 || acc.OutputTokens != turnos*5 {
+			t.Fatalf("totales de %s = %+v, want %d/%d (el cap global NO pierde métricas)",
+				fuente, acc, turnos*10, turnos*5)
+		}
+		if _, ok := st.Usage[ConsolidatedKey]; !ok {
+			t.Fatalf("fuente %s sin entrada consolidada", fuente)
+		}
+	}
+}
+
+// TestDedupTouchedSobreviveAlCap: los ids con VALOR CAMBIADO en la última
+// pasada van al final del FIFO — un turno abierto repartido entre pasadas
+// (último valor gana, H1) no puede ser evictado por ids nuevos más viejos.
+func TestDedupTouchedSobreviveAlCap(t *testing.T) {
+	d := NewDedupStateStore("", 8, 0)
+	f1 := "f1"
+	// Pasada 1: 8 turnos (cap 8: sin consolidación).
+	st1 := mkState(f1, "a", 8)
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f1: st1}}, nil)
+	// Pasada 2: el id abierto a000 CAMBIA de valor (mismo turno, línea
+	// final del usage) + 4 turnos nuevos → 12 entradas > cap 8.
+	prior, _ := d.State(f1)
+	fusion := mkState(f1, "n", 4)
+	for id, u := range prior.Usage {
+		fusion.Usage[id] = u
+	}
+	fusion.Usage["a_000"] = parse.JSONLUsage{InputTokens: 999, OutputTokens: 1} // tocado
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f1: fusion}}, nil)
+	st, _ := d.State(f1)
+	if len(st.Usage) > 8 {
+		t.Fatalf("usage = %d, want ≤ 8", len(st.Usage))
+	}
+	u, ok := st.Usage["a_000"]
+	if !ok {
+		t.Fatal("id tocado evictado (la ventana caliente debe cubrir el turno abierto)")
+	}
+	if u.InputTokens != 999 {
+		t.Fatalf("valor del id tocado = %+v, want 999/1 (último valor gana)", u)
+	}
+	// Totales EXACTOS: consolidados a_001..a_007 + n_000 (8×(10,5)) +
+	// supervivientes a_000(999,1) + n_001..n_003 (3×(10,5)).
+	var acc parse.JSONLUsage
+	for _, v := range st.Usage {
+		acc = acc.Add(v)
+	}
+	if acc.InputTokens != 8*10+999+3*10 || acc.OutputTokens != 8*5+1+3*5 {
+		t.Fatalf("totales = %+v (exactos pese al cap + touched)", acc)
+	}
+}
+
+// TestDedupSaveV2DescartaV1: el formato se versiona (v2 = claves
+// fuente-segura); un archivo v1 (legado del paso 4 sin rekey) se DESCARTA
+// al cargar — no es recuperable y su estado ya es inservible.
+func TestDedupSaveV2DescartaV1(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "parser_state.json")
+	v1 := `{"version":1,"sources":{"f1":{"state":{"fuente":"f1","usage":{"msg_1":{"input_tokens":10}},"tool_calls":0},"order":["msg_1"]}}}`
+	if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := NewDedupStateStore(path, 512, 32768)
+	if err := d.Load(); err != nil {
+		t.Fatalf("v1 legible sin error: %v", err)
+	}
+	if d.Len() != 0 {
+		t.Fatalf("v1 debió descartarse: quedaron %d fuentes", d.Len())
+	}
+	// El próximo Save reescribe v2.
+	st := &parse.JSONLSourceState{Fuente: "f2", Usage: map[string]parse.JSONLUsage{"msg_2": {InputTokens: 7}}}
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{"f2": st}}, nil)
+	if err := d.Save(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(string(raw), `"version":2`) {
+		t.Fatalf("el archivo no quedó en v2: %s", raw)
+	}
+	d2 := NewDedupStateStore(path, 512, 32768)
+	if err := d2.Load(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := d2.State("f2")
+	if loaded == nil || loaded.Usage["msg_2"].InputTokens != 7 {
+		t.Fatalf("estado v2 no reencontrado: %+v", loaded)
 	}
 }

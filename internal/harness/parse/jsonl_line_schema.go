@@ -113,13 +113,22 @@ func (u JSONLUsage) Add(o JSONLUsage) JSONLUsage {
 // deduplicando correcto). El paso 4 lo persiste junto al cursor — el parser
 // NO persiste (frontera igual que opencode).
 //
-// Crecimiento del estado (riesgo equivalente al de crecimiento lineal del
-// estado del diseño): `Usage` retiene ~100 B/turno/fuente SIN evicción — es
-// el precio de los totales acumulados en sesiones con resume (H5), donde un
-// mismo transcript abarca días o miles de turnos y cada id debe seguir
-// deduplicando (el último valor por message.id gana). La política de
-// cap/compaction (compactar ids antiguos, etc.) se decide en el wiring del
-// paso 4 (persistencia del estado, §12); el parser solo produce el estado.
+// Crecimiento del estado (v1.5, presupuesto §9.4): `Usage` retiene
+// ~100 B/turno/fuente SIN evicción en el parser — el precio de los totales
+// acumulados en sesiones con resume (H5), donde un mismo transcript abarca
+// días o miles de turnos y cada id debe seguir deduplicando (el último valor
+// por message.id gana). La política de cap/compaction vive en el wiring del
+// paso 4 (internal/aggregate, DECISIÓN del paquete): cap POR FUENTE (512,
+// consolidación FIFO en `__consolidated__` — los totales siguen EXACTOS),
+// cap GLOBAL a escala Store (config aggregate.dedup_state_total_cap: se
+// consolidan primero las fuentes menos recientemente activas — el estado
+// persistido NO necesita el histórico completo por fuente, solo las
+// entradas recientes + totales, porque los acumulados que alimentan las
+// deltas derivan de la última muestra persistida, §6.1/C5) y
+// RECONSTRUCCIÓN del mapa tras cada consolidación (la evicción no devuelve
+// los buckets de un mapa Go: factor dominante del residente a escala).
+// Con esas cotas el estado queda acotado por más que crezca el host; el
+// parser solo produce el estado.
 type JSONLSourceState struct {
 	Fuente string `json:"fuente"` // ruta relativa al root (nombre-uuid; sin slug ni cwd, C4/H4)
 	// Usage: dedup por message.id (H1) — ÚLTIMO valor visto por id, acumulado.

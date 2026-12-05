@@ -36,7 +36,8 @@ package config
 //	# compact_interval = "24h"    # §5: compactación nocturna
 //
 //	[aggregate]
-//	# dedup_state_cap = 512       # H1: cap del estado de dedup por fuente
+//	# dedup_state_cap = 512            # H1: cap del estado de dedup por fuente
+//	# dedup_state_total_cap = 32768    # H1/§9.4: cap GLOBAL del estado (todas las fuentes)
 //
 //	[resbudget]
 //	# rss_max_mb = 50.0           # §9.4/R9: topes duros del presupuesto

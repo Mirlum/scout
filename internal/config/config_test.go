@@ -49,6 +49,9 @@ func TestDefaultsDelDiseño(t *testing.T) {
 	if c.Aggregate.DedupStateCap != 512 {
 		t.Errorf("aggregate.dedup_state_cap = %d, want 512", c.Aggregate.DedupStateCap)
 	}
+	if c.Aggregate.DedupStateTotalCap != 32768 {
+		t.Errorf("aggregate.dedup_state_total_cap = %d, want 32768 (cap global §9.4)", c.Aggregate.DedupStateTotalCap)
+	}
 	if c.Resbudget.RSSMaxMB != 50 || c.Resbudget.CPUIdlePercent != 1 || c.Resbudget.CPUStormPercent != 2 || c.Resbudget.RSSMargin != 1.25 {
 		t.Errorf("resbudget defaults = %+v, want 50/1/2/1.25 (§9.4)", c.Resbudget)
 	}
@@ -92,6 +95,9 @@ rollup_days = 30
 	}
 	if c.Aggregate.DedupStateCap != 512 {
 		t.Errorf("dedup_state_cap default perdido: %d", c.Aggregate.DedupStateCap)
+	}
+	if c.Aggregate.DedupStateTotalCap != 32768 {
+		t.Errorf("dedup_state_total_cap default perdido: %d", c.Aggregate.DedupStateTotalCap)
 	}
 }
 

@@ -161,6 +161,16 @@ type AggregateConfig struct {
 	// dedup H1 (ver doc de CapState en internal/aggregate: consolidación de
 	// las más viejas — los totales acumulados viven en las samples).
 	DedupStateCap int `toml:"dedup_state_cap"`
+	// DedupStateTotalCap: cap GLOBAL de entradas de usage del estado de
+	// dedup (todas las fuentes sumadas; escala Store, v1.5 §9.4). El cap
+	// por fuente deja el total creciendo linealmente con el nº de fuentes
+	// (1000 fuentes × 257 entradas ≈ decenas de MB): con el default el
+	// estado queda acotado (~5 MB) por más que crezca el host — bajo
+	// presión se consolidan primero las fuentes MENOS recientemente
+	// activas (ver enforceTotalCap en internal/aggregate). 0 = sin cap
+	// global (solo tests de una fuente: a escala el presupuesto RSS del
+	// §9.4 no se sostiene).
+	DedupStateTotalCap int `toml:"dedup_state_total_cap"`
 }
 
 // ResbudgetConfig: topes duros del test de presupuesto (§9.4, R9) — el paso 6
@@ -217,7 +227,7 @@ func Defaults() Config {
 			DiskCapMB:       200,
 			CompactInterval: Duration(24 * time.Hour),
 		},
-		Aggregate: AggregateConfig{DedupStateCap: 512},
+		Aggregate: AggregateConfig{DedupStateCap: 512, DedupStateTotalCap: 32768},
 		Resbudget: ResbudgetConfig{
 			RSSMaxMB:        50,
 			CPUIdlePercent:  1.0,

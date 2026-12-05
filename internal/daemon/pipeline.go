@@ -131,7 +131,13 @@ func (d *Daemon) ciclo(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("daemon: last_reconcile: %w", err)
 	}
 	d.log.Logger().Info("daemon: ciclo completo", "muestras", totalSamples, "harnesses", len(d.pipelines))
-	return d.dedup.Save()
+	// El Save es streaming (una fuente por Encode, aggregate): el tiempo
+	// queda en el log (nivel debug) para la auditoría del presupuesto §9.4.
+	t0 := time.Now()
+	err := d.dedup.Save()
+	d.log.Logger().Debug("daemon: estado de dedup persistido",
+		"ms", time.Since(t0).Milliseconds(), "fuentes", d.dedup.Len())
+	return err
 }
 
 // cicloHarness escanea los targets de un harness y persiste el resultado.
@@ -229,7 +235,7 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 				opts.States = map[string]*parse.JSONLSourceState{}
 			}
 			opts.States[rel] = st
-			cwds[rel] = cwd
+			cwds[fuente] = cwd // la clave del cache es la misma fuente-segura
 		}
 	}
 
@@ -254,10 +260,27 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 		return 0, fmt.Errorf("daemon: persistiendo ciclo jsonl: %w", err)
 	}
 	d.saveBaselines(baselines)
+	// El estado de dedup viaja bajo la MISMA clave fuente-segura que su
+	// cursor (H1/C4). res.States llega con la clave rel del parser
+	// (frontera del paso 3 intacta); el rekey a la clave de cursors se hace
+	// AQUÍ, en el wiring del paso 4 — defecto detectado en la auditoría
+	// §9.4: sin él, State() jamás reencontraba el estado (Ingest lo
+	// persistía con la clave rel) y el parser reconstruía cada pasada solo
+	// con las líneas nuevas: los acumulados de sesión se perdían en cada
+	// ciclo y las deltas del §6.1 salían recortadas/clamped.
+	rekeyed := make(map[string]*parse.JSONLSourceState, len(res.States))
+	for rel, st := range res.States {
+		if fuente, ok := relToFuente[rel]; ok {
+			rekeyed[fuente] = st
+		} else {
+			rekeyed[rel] = st
+		}
+	}
+	res.States = rekeyed
 	// El estado de dedup se ingresa DESPUÉS del commit (un crash entre ambos
 	// es SEGURO: re-leer el offset viejo reproduce los mismos acumulados,
 	// H1 "último valor gana"). El CWD recordado viaja solo en memoria.
-	d.dedup.Ingest(res, func(rel string) string { return cwds[rel] })
+	d.dedup.Ingest(res, func(fuente string) string { return cwds[fuente] })
 	return len(res.Samples), nil
 }
 

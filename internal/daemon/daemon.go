@@ -162,8 +162,10 @@ func Run(ctx context.Context, opts Options) error {
 		log.Warn("daemon: ningún harness con datos para este OS (doctor lo reporta, paso 5)")
 	}
 
-	// Estado de dedup persistido (H1; §6.2: sin CWD en claro).
-	dedup := aggregate.NewDedupStateStore(filepath.Join(ps.Datadir, "parser_state.json"), cfg.Aggregate.DedupStateCap)
+	// Estado de dedup persistido (H1; §6.2: sin CWD en claro) con cap por
+	// fuente y cap GLOBAL a escala Store (v1.5 §9.4).
+	dedup := aggregate.NewDedupStateStore(filepath.Join(ps.Datadir, "parser_state.json"),
+		cfg.Aggregate.DedupStateCap, cfg.Aggregate.DedupStateTotalCap)
 	if err := dedup.Load(); err != nil {
 		log.Warn(err.Error()) // estado corrupto → reconstrucción desde cursores
 	}
