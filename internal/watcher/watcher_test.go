@@ -347,12 +347,14 @@ func tocarArbol(t *testing.T, root string) {
 // TestWatcher1000SesionesRlimitHotSet (§9.3, C3/R3/§2.5, paso 6): fixture de
 // 1000 sesiones (50 slugs × 20 sesiones) contra el límite de descriptores.
 // Aserciones del diseño (§9.3):
-//   (a) el arranque sube RLIMIT_NOFILE soft→hard (POSIX) O degrada
-//       explícitamente al hot set con warning — registrado, jamás silencio;
-//   (b) CERO fallos EMFILE silenciosos: TODOS los objetivos quedan vigilados
-//       (un fsw.Add fallido saca al objetivo del hot set → el conteo lo
-//       detecta);
-//   (c) el hot set promueve/demueve según actividad (reconciliación).
+//
+//	(a) el arranque sube RLIMIT_NOFILE soft→hard (POSIX) O degrada
+//	    explícitamente al hot set con warning — registrado, jamás silencio;
+//	(b) CERO fallos EMFILE silenciosos: TODOS los objetivos quedan vigilados
+//	    (un fsw.Add fallido saca al objetivo del hot set → el conteo lo
+//	    detecta);
+//	(c) el hot set promueve/demueve según actividad (reconciliación).
+//
 // Verificación OBLIGATORIA en el runner de macOS (kqueue abre descriptor por
 // archivo; soft default 256): corre SIEMPRE en las 3 plataformas de CI.
 func TestWatcher1000SesionesRlimitHotSet(t *testing.T) {
