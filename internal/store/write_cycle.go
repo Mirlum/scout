@@ -90,8 +90,19 @@ func (s *Store) PersistCycle(
 		return ErrReadOnly
 	}
 	// Validación del contrato ANTES de abrir la tx (fail-fast sin rollback
-	// de medio ciclo).
+	// de medio ciclo). Además, §5: attrs "incluye status_reason" — el motivo
+	// del estado DEBE ser recuperable en lectura (paso 5: status/doctor
+	// muestran el estado CON su motivo, §1.5); si el parser no lo trajo en
+	// attrs, el store lo añade aquí (la historia queda con motivo completo).
 	for i := range samples {
+		if samples[i].Reason != "" && samples[i].Attrs["status_reason"] == nil {
+			aug := make(map[string]any, len(samples[i].Attrs)+1)
+			for k, v := range samples[i].Attrs {
+				aug[k] = v
+			}
+			aug["status_reason"] = samples[i].Reason
+			samples[i].Attrs = aug
+		}
 		if err := samples[i].Validate(); err != nil {
 			return fmt.Errorf("store: muestra %d viola el contrato §1.5: %w", i, err)
 		}

@@ -13,3 +13,9 @@ import (
 func lockExclusive(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 }
+
+// unlockExclusive libera el flock (ProbeLock lo usa para SOLTAR el sondeo:
+// la CLI jamás conserva el lock del daemon, C2).
+func unlockExclusive(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}

@@ -91,10 +91,21 @@ type Thresholds struct {
 	CriticalCostWindow float64 `toml:"critical_cost_window"`
 }
 
-// StatusConfig (A3): presentación del paso 5; declarada aquí porque comparte
-// ventana con los umbrales de presupuesto.
+// StatusConfig (A3/A4): presentación del paso 5; declarada aquí porque
+// comparte ventana con los umbrales de presupuesto.
 type StatusConfig struct {
+	// ActiveWindow: ventana de "agentes activos" en status (A3, default 24 h).
 	ActiveWindow Duration `toml:"active_window"`
+	// ColdScanTimeout (A4, §13): tope del barrido del camino frío (status sin
+	// buffer): objetivo < 30 s con hasta 1000 sesiones → default 25 s deja
+	// margen de render.
+	ColdScanTimeout Duration `toml:"cold_scan_timeout"`
+	// Colors: colores por estado en la salida de status/doctor:
+	// "auto" (default: colores SOLO si stdout es TTY), "on", "off".
+	Colors string `toml:"colors"`
+	// ShowAll (X2): mostrar también las sesiones hijas fuera del anidamiento
+	// y agentes fuera de la ventana activa (`--all` de la CLI lo pisa).
+	ShowAll bool `toml:"show_all"`
 }
 
 // WatcherConfig: hot set y reconciliación (§2.5, D2).
@@ -180,7 +191,11 @@ func Defaults() Config {
 			ActiveAfter: Duration(90 * time.Second),
 			StaleAfter:  Duration(15 * time.Minute),
 		},
-		Status: StatusConfig{ActiveWindow: Duration(24 * time.Hour)},
+		Status: StatusConfig{
+			ActiveWindow:    Duration(24 * time.Hour),
+			ColdScanTimeout: Duration(25 * time.Second),
+			Colors:          "auto",
+		},
 		Watcher: WatcherConfig{
 			HotWindow:         Duration(15 * time.Minute),
 			ReconcileInterval: Duration(60 * time.Second),
@@ -294,6 +309,11 @@ func (c Config) Validate() error {
 	}
 	if c.Retention.RollupDays < c.Retention.RawDays {
 		return fmt.Errorf("retention.rollup_days (%d) < raw_days (%d): el rollup debe sobrevivir MÁS que el crudo (C5, §5)", c.Retention.RollupDays, c.Retention.RawDays)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Status.Colors)) {
+	case "", "auto", "on", "off":
+	default:
+		return fmt.Errorf("status.colors %q inválido: auto|on|off (paso 5: colores por estado sin color si pipe)", c.Status.Colors)
 	}
 	for _, bad := range []struct {
 		name string

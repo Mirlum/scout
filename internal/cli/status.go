@@ -1,0 +1,560 @@
+// `agentwatch status` (§7, A3/A4/C1, X2, paso 5 §12): resumen del host.
+//
+//   - Lee el buffer en ModeReadOnly (D5: la BD es la interfaz — NUNCA toca al
+//     daemon, ni loopback); la historia en samples NO se reescribe (C1).
+//   - Evaluación EN LECTURA (C1): sobre cada agente activo re-evalúa el
+//     estado: última muestra más vieja que stale_after → UNKNOWN `stale`;
+//     daemon no vivo (lock huérfano/PID muerto) → UNKNOWN
+//     `daemon_not_running`. Lock vivo pero muestra vieja = stale; PID muerto
+//     o lock huérfano = daemon_not_running.
+//   - "Agentes" = SESIONES RAÍZ activas dentro de status.active_window
+//     (default 24 h, A3): las hijas (parent_agent_id poblado, D6) se muestran
+//     ANIDADAS bajo su padre y NO inflan el conteo (X2). --all las muestra
+//     todas (y los agentes fuera de la ventana).
+//   - A4 dos caminos: con buffer → lectura readonly (< 1 s, criterio §13);
+//     sin buffer → camino frío: barrido one-shot EN-PROCESO (mismo pipeline,
+//     sin persistir NADA) con aviso explícito y objetivo < 30 s.
+//   - Sin buffer y sin nada que escanear → mensaje claro "corre `agentwatch
+//     watch` primero" (nunca stacktrace).
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"agentwatch/internal/config"
+	"agentwatch/internal/daemon"
+	"agentwatch/internal/harness/model"
+	"agentwatch/internal/paths"
+	"agentwatch/internal/store"
+	"github.com/spf13/cobra"
+)
+
+// StatusOptions parametriza el reporte (flags de la CLI + config).
+type StatusOptions struct {
+	JSON    bool
+	Harness string
+	Estado  string
+	Agent   string
+	Window  time.Duration // 0 = config status.active_window
+	All     bool          // --all (X2): todas las sesiones, fuera de ventana también
+	Colors  bool
+}
+
+// AgentStatus es la fila de UN agente en la vista de status (con hijos
+// anidados, X2/D6).
+type AgentStatus struct {
+	AgentID      string         `json:"agent_id"`
+	Harness      string         `json:"harness"`
+	Estado       string         `json:"estado"` // re-evaluado EN LECTURA (C1)
+	Reason       string         `json:"reason"` // motivo SIEMPRE presente (§1.5)
+	Confidence   string         `json:"confidence,omitempty"`
+	Model        string         `json:"model,omitempty"`
+	TokensWindow int64          `json:"tokens_window"`
+	CostWindow   float64        `json:"cost_usd_window"`
+	HasCost      bool           `json:"has_cost"`
+	ProjectHash  string         `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
+	LastSampleMS int64          `json:"last_sample_ms"`
+	LastSeenMS   int64          `json:"last_seen_ms"`
+	Children     []*AgentStatus `json:"children,omitempty"`
+}
+
+// DaemonStatus es el estado del daemon visto en lectura (C1/C2).
+type DaemonStatus struct {
+	Running   bool   `json:"running"`
+	LockPath  string `json:"lock_path"`
+	HolderPID int    `json:"holder_pid,omitempty"`
+	PIDAlive  bool   `json:"pid_alive"`
+	Reason    string `json:"reason"`
+}
+
+// StatusSummary es el resumen superior (la "pregunta de producto": ¿cuántos
+// agentes tengo y cuánto consumieron?).
+type StatusSummary struct {
+	WindowMS  int64          `json:"window_ms"`
+	Agents    int            `json:"agents"` // SESIONES RAÍZ mostradas (X2)
+	Children  int            `json:"children"`
+	ByEstado  map[string]int `json:"by_estado"`
+	Tokens    int64          `json:"tokens_window"` // raíces + hijos mostrados
+	Cost      float64        `json:"cost_usd_window"`
+	HasCost   bool           `json:"has_cost"`
+	NoSamples int            `json:"without_samples"` // raíces omitidas por no tener muestra aún
+}
+
+// StatusView es la salida completa de status (tabla y --json salen de aquí).
+type StatusView struct {
+	GeneratedAtMS int64          `json:"generated_at_ms"`
+	ColdPath      bool           `json:"cold_path"`
+	WindowMS      int64          `json:"window_ms"`
+	Daemon        DaemonStatus   `json:"daemon"`
+	Summary       StatusSummary  `json:"summary"`
+	Agents        []*AgentStatus `json:"agents"`
+}
+
+// anyUnknown informa si algún agente mostrado quedó UNKNOWN (exit 3, §7).
+func (v *StatusView) anyUnknown() bool {
+	for _, a := range v.Agents {
+		if a.Estado == string(model.EstadoUnknown) {
+			return true
+		}
+	}
+	return false
+}
+
+func newStatusCmd() *cobra.Command {
+	var opts StatusOptions
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Estado de los agentes locales (ventana activa; lectura readonly del buffer, §7)",
+		RunE: func(c *cobra.Command, args []string) error {
+			ps, cfg, err := resolvePathsAndConfig(c)
+			if err != nil {
+				return err
+			}
+			opts.JSON, _ = c.Flags().GetBool("json")
+			opts.Colors = colorsEnabled(c, cfg, os.Stdout)
+			if w, _ := c.Flags().GetString("window"); strings.TrimSpace(w) != "" {
+				d, perr := time.ParseDuration(w)
+				if perr != nil {
+					return fmt.Errorf("--window %q no es una duración (p. ej. 24h, 48h): %w", w, perr)
+				}
+				opts.Window = d
+			}
+			exit, _, err := runStatus(c.Context(), ps, cfg, opts, os.Stderr)
+			if err != nil {
+				return err
+			}
+			if exit == 3 {
+				return ErrExit3
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filtra por harness (claude-code|opencode|hermes)")
+	cmd.Flags().StringVar(&opts.Estado, "estado", "", "filtra por estado del contrato (OK|WARNING|CRITICAL|UNKNOWN)")
+	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filtra por substring del id de agente")
+	cmd.Flags().String("window", "", "override de status.active_window (A3; p. ej. 2h)")
+	cmd.Flags().BoolVar(&opts.All, "all", false, "muestra TODAS las sesiones raíz e hijas, fuera de la ventana activa también (X2)")
+	cmd.Flags().String("color", "", "colores por estado: auto|on|off (default de config)")
+	return cmd
+}
+
+// runStatus ejecuta el reporte (devuelve el exit code del §7 y la vista).
+func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, stderr io.Writer) (int, *StatusView, error) {
+	// Liveness del daemon (C1/C2): sondeo del lock, jamás se toma.
+	probe, err := daemon.ProbeLock(ps.DaemonLock)
+	if err != nil {
+		return 1, nil, err
+	}
+	daemonSt := DaemonStatus{
+		Running:   probe.Running(),
+		LockPath:  probe.Path,
+		HolderPID: probe.HolderPID,
+		PIDAlive:  probe.PIDAlive,
+		Reason:    probe.ReasonText(),
+	}
+
+	window := opts.Window
+	if window <= 0 {
+		window = cfg.Status.ActiveWindow.D()
+	}
+	now := time.Now()
+
+	if !fileExists(ps.Buffer) {
+		return runStatusCold(ctx, ps, cfg, opts, daemonSt, window, now, stderr)
+	}
+	return runStatusHot(ctx, ps, cfg, opts, daemonSt, window, now)
+}
+
+// evalEstadoInRead aplica C1 sobre UNA muestra (función pura, testeable):
+//   - daemon muerto → UNKNOWN daemon_not_running (sin daemon vivo NINGUNA
+//     lectura muestra OK eterno, §1.5);
+//   - muestra más vieja que stale_after → UNKNOWN stale;
+//   - si no, el estado persistido se conserva (la historia no se reescribe).
+//
+// Un motivo PERSISTIDO de UNKNOWN (schema_drift/…) viaja si la muestra es
+// fresca: la honestidad del A1 no se descarta por estar dentro de ventana.
+func evalEstadoInRead(persistedEstado, persistedReason string, lastSampleMS, nowMS int64, staleAfter time.Duration, daemonRunning bool) (string, string) {
+	if !daemonRunning {
+		return string(model.EstadoUnknown), string(model.ReasonDaemonNotRunning)
+	}
+	if lastSampleMS <= 0 || nowMS-lastSampleMS > staleAfter.Milliseconds() {
+		return string(model.EstadoUnknown), string(model.ReasonStale)
+	}
+	if persistedEstado == "" {
+		return string(model.EstadoUnknown), string(model.ReasonStale)
+	}
+	return persistedEstado, persistedReason
+}
+
+// ---------------------------------------------------------------- camino caliente
+
+func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, daemonSt DaemonStatus, window time.Duration, now time.Time) (int, *StatusView, error) {
+	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
+	if err != nil {
+		return 1, nil, err // el store devuelve mensajes claros (versión futura, D2)
+	}
+	defer st.Close()
+
+	views, err := st.LoadAgentViews(ctx)
+	if err != nil {
+		return 1, nil, err
+	}
+	totals, err := st.WindowTotalsByAgent(ctx, now.Add(-window).UnixMilli())
+	if err != nil {
+		return 1, nil, err
+	}
+
+	view := &StatusView{
+		GeneratedAtMS: now.UnixMilli(),
+		WindowMS:      window.Milliseconds(),
+		Daemon:        daemonSt,
+	}
+	view.Summary.ByEstado = map[string]int{}
+
+	windowStart := now.Add(-window).UnixMilli()
+	viewOf := map[string]store.AgentView{}
+	byID := map[string]*AgentStatus{}
+	all := make([]*AgentStatus, 0, len(views))
+	for i := range views {
+		v := views[i]
+		viewOf[v.AgentID] = v
+		a := &AgentStatus{
+			AgentID:      v.AgentID,
+			Harness:      v.Harness,
+			ProjectHash:  v.ProjectHash,
+			LastSampleMS: v.SampleTS,
+			LastSeenMS:   v.LastSeen,
+		}
+		a.Estado, a.Reason = evalEstadoInRead(v.SampleEstado, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonSt.Running)
+		if v.HasSample {
+			a.Confidence = v.SampleConfidence
+			a.Model = v.SampleModel
+		}
+		if t, ok := totals[v.AgentID]; ok {
+			a.TokensWindow = t.Tokens()
+			a.CostWindow = t.Cost
+			a.HasCost = t.HasCost
+		}
+		byID[v.AgentID] = a
+		all = append(all, a)
+	}
+
+	// Anidar hijos bajo su padre (D6/X2); un hijo con padre colgante (no en el
+	// inventario) se presenta como raíz — la relación solo se declara con
+	// padre verificado (frontera del parser).
+	var roots []*AgentStatus
+	for _, a := range all {
+		if parent, ok := byID[viewOf[a.AgentID].ParentAgentID]; ok {
+			parent.Children = append(parent.Children, a)
+		} else {
+			roots = append(roots, a)
+		}
+	}
+
+	// Visibilidad: raíces activas dentro de la ventana (A3) o todas con --all;
+	// filtros de presentación. Los hijos siguen al padre.
+	var shown []*AgentStatus
+	noSamples := 0
+	for _, r := range roots {
+		v := viewOf[r.AgentID]
+		active := opts.All || v.LastSeen >= windowStart || v.SampleTS >= windowStart
+		if !active {
+			continue
+		}
+		if v.SampleTS <= 0 {
+			// Agente registrado sin NINGUNA muestra: no es evaluable aún (§1.5:
+			// el estado sin motivo no es una muestra válida) — se informa en el
+			// resumen, jamás se inventa un estado.
+			noSamples++
+			if !opts.All {
+				continue
+			}
+		}
+		if !statusFilterMatch(opts, r) {
+			continue
+		}
+		// Hijos visibles: todos con --all; en la ventana activa si no.
+		var visible []*AgentStatus
+		for _, ch := range r.Children {
+			cv := viewOf[ch.AgentID]
+			childActive := opts.All || cv.LastSeen >= windowStart
+			if !childActive || !statusFilterMatch(opts, ch) {
+				continue
+			}
+			visible = append(visible, ch)
+		}
+		r.Children = visible
+		shown = append(shown, r)
+	}
+
+	view.Agents = shown
+	fillSummary(view, shown, noSamples)
+
+	renderStatus(os.Stdout, view, opts)
+	if view.anyUnknown() {
+		return 3, view, nil
+	}
+	return 0, view, nil
+}
+
+// statusFilterMatch aplica los filtros de presentación (harness/estado/agent)
+// sobre una fila (raíz o hija).
+func statusFilterMatch(opts StatusOptions, a *AgentStatus) bool {
+	if opts.Harness != "" && a.Harness != opts.Harness {
+		return false
+	}
+	if opts.Estado != "" && !strings.EqualFold(a.Estado, opts.Estado) {
+		return false
+	}
+	if opts.Agent != "" && !strings.Contains(a.AgentID, opts.Agent) {
+		return false
+	}
+	return true
+}
+
+// fillSummary agrega el resumen (X2: el conteo es de SESIONES RAÍZ; el
+// consumo suma raíces + hijos mostrados — los subagentes consumen por sí).
+func fillSummary(view *StatusView, shown []*AgentStatus, noSamples int) {
+	s := &view.Summary
+	s.NoSamples = noSamples
+	s.ByEstado = map[string]int{}
+	for _, r := range shown {
+		s.Agents++
+		s.ByEstado[r.Estado]++
+		s.Tokens += r.TokensWindow
+		if r.HasCost {
+			s.Cost += r.CostWindow
+			s.HasCost = true
+		}
+		for _, ch := range r.Children {
+			s.Children++
+			s.ByEstado[ch.Estado]++
+			s.Tokens += ch.TokensWindow
+			if ch.HasCost {
+				s.Cost += ch.CostWindow
+				s.HasCost = true
+			}
+		}
+	}
+	for _, e := range model.Estados() {
+		if _, ok := s.ByEstado[string(e)]; !ok {
+			s.ByEstado[string(e)] = 0
+		}
+	}
+}
+
+// ---------------------------------------------------------------- camino frío
+
+// runStatusCold: sin buffer (A4/§13). Barrido one-shot EN-PROCESO con aviso
+// explícito y tope de config; los agentes encontrados salen con UNKNOWN
+// daemon_not_running (sin daemon vivo no hay lectura confiable, C1) + lo que
+// el barrido encuentra. NADA se escribe: ni buffer, ni cursors.
+func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, daemonSt DaemonStatus, window time.Duration, now time.Time, stderr io.Writer) (int, *StatusView, error) {
+	fmt.Fprintf(stderr, "camino frío: no hay buffer — escaneando fuentes de los harnesses (sin persistir nada; tope %s, objetivo §13 < 30 s)...\n", humanDur(cfg.Status.ColdScanTimeout.D()))
+	cold, err := daemon.ColdScan(ctx, daemon.ColdOptions{Paths: &ps, Config: &cfg})
+	if err != nil {
+		return 1, nil, err
+	}
+
+	view := &StatusView{
+		GeneratedAtMS: now.UnixMilli(),
+		ColdPath:      true,
+		WindowMS:      window.Milliseconds(),
+		Daemon:        daemonSt,
+	}
+	view.Summary.ByEstado = map[string]int{}
+
+	byID := map[string]*AgentStatus{}
+	var roots []*AgentStatus
+	noSamples := 0
+	for _, h := range cold.Harnesses {
+		if strings.Contains(h.Harness, ".yaml") || strings.Contains(h.Harness, "manifests.d") {
+			fmt.Fprintf(stderr, "aviso: %s inválido — harness deshabilitado: %s\n", h.Harness, strings.Join(h.Errors, "; "))
+			continue
+		}
+		if len(h.Roots) == 0 && len(h.Samples) == 0 {
+			continue
+		}
+		if h.SourceUnreadable {
+			fmt.Fprintf(stderr, "aviso: fuente de %s ilegible: %s\n", h.Harness, h.UnreadableDetail)
+		}
+		for _, s := range h.Samples {
+			a := &AgentStatus{
+				AgentID:      s.AgentID,
+				Harness:      h.Harness,
+				Estado:       string(model.EstadoUnknown), // C1: sin daemon vivo
+				Reason:       string(model.ReasonDaemonNotRunning),
+				Confidence:   string(s.Confidence),
+				Model:        s.Model,
+				LastSampleMS: s.Ts,
+				LastSeenMS:   s.Ts,
+			}
+			if s.Tokens != nil {
+				a.TokensWindow = *s.Tokens // acumulado de la sesión (no hay rollup aún)
+			}
+			if c, ok := s.Attrs["cost_usd"].(float64); ok {
+				a.CostWindow = c
+				a.HasCost = true
+			}
+			if h.SchemaIssue != "" {
+				// A1: el shape no matchea fixtures conocidos — honestidad en el
+				// motivo de fondo (el estado de presentación sigue siendo
+				// daemon_not_running: sin daemon vivo NINGUNA lectura muestra OK
+				// eterno, C1).
+				a.Reason = string(model.ReasonDaemonNotRunning) + "/" + string(h.SchemaIssue)
+			}
+			byID[s.AgentID] = a
+		}
+		// Anidamiento (D6/X2) con padre VERIFICADO del barrido; los registros
+		// sin muestra no son evaluables (§1.5) — conteo honesto, sin estado.
+		parentOf := map[string]string{}
+		for _, ag := range h.Agents {
+			parentOf[ag.AgentID] = ag.ParentAgentID
+		}
+		for _, ag := range h.Agents {
+			a, ok := byID[ag.AgentID]
+			if !ok {
+				noSamples++
+				continue
+			}
+			if parentID := parentOf[ag.AgentID]; parentID != "" {
+				if parent, ok := byID[parentID]; ok {
+					parent.Children = append(parent.Children, a)
+					continue
+				}
+			}
+			roots = append(roots, a)
+		}
+	}
+
+	var shown []*AgentStatus
+	for _, r := range roots {
+		if !statusFilterMatch(opts, r) {
+			continue
+		}
+		var visible []*AgentStatus
+		for _, ch := range r.Children {
+			if statusFilterMatch(opts, ch) {
+				visible = append(visible, ch)
+			}
+		}
+		r.Children = visible
+		shown = append(shown, r)
+	}
+	view.Agents = shown
+	fillSummary(view, shown, noSamples)
+
+	if cold.TimedOut {
+		fmt.Fprintln(stderr, "aviso: el barrido frío alcanzó el tope de tiempo (config status.cold_scan_timeout): el resultado es PARCIAL (A4/§13)")
+	}
+
+	if len(shown) == 0 && cold.InstalledCount() == 0 {
+		// Sin buffer y sin nada que escanear: mensaje claro (nunca stacktrace).
+		fmt.Fprintln(os.Stdout, "no hay buffer y no se encontraron datos de harnesses: corre `agentwatch watch` primero (crea el buffer y arranca el daemon)")
+		return 3, view, nil
+	}
+
+	renderStatus(os.Stdout, view, opts)
+	return 3, view, nil // todo el camino frío es UNKNOWN daemon_not_running (C1)
+}
+
+// ---------------------------------------------------------------- render
+
+func renderStatus(w *os.File, view *StatusView, opts StatusOptions) {
+	if opts.JSON {
+		renderStatusJSON(w, view)
+		return
+	}
+	renderStatusTable(w, view, opts.Colors)
+}
+
+func renderStatusJSON(w *os.File, view *StatusView) {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(view)
+}
+
+func renderStatusTable(w *os.File, view *StatusView, colors bool) {
+	nowMS := view.GeneratedAtMS
+	fmt.Fprintf(w, "agentwatch status — ventana %s — daemon: %s\n", humanDur(time.Duration(view.WindowMS)*time.Millisecond), view.Daemon.Reason)
+	s := &view.Summary
+	parts := make([]string, 0, 4)
+	for _, e := range model.Estados() {
+		if n := s.ByEstado[string(e)]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", string(e), n))
+		}
+	}
+	if parts == nil {
+		parts = []string{"(sin agentes en la ventana)"}
+	}
+	fmt.Fprintf(w, "%d agentes (raíz)%s — por estado: %s\n", s.Agents, childSuffix(s.Children), strings.Join(parts, " · "))
+	if s.HasCost {
+		fmt.Fprintf(w, "tokens ventana: %s — costo ventana: %s\n", humanTokens(s.Tokens), humanMoney(s.Cost))
+	} else {
+		fmt.Fprintf(w, "tokens ventana: %s\n", humanTokens(s.Tokens))
+	}
+	if view.ColdPath {
+		fmt.Fprintln(w, "(camino frío: datos de un barrido one-shot, SIN daemon vivo — todos los estados son UNKNOWN daemon_not_running, C1)")
+	}
+	if s.NoSamples > 0 {
+		fmt.Fprintf(w, "(%d agente(s) registrado(s) sin muestras aún: sin estado evaluable, §1.5)\n", s.NoSamples)
+	}
+	fmt.Fprintln(w)
+
+	t := newTable("AGENTE", "HARNESS", "ESTADO", "MODELO", "TOKENS", "COSTO", "RAÍZ", "ÚLTIMA MUESTRA")
+	t.setColorFn(2, func(v string) string { return colorEstado(colors, v) })
+	for _, a := range view.Agents {
+		t.row(
+			truncate(nativeID(a.AgentID), 28), a.Harness, a.Estado, truncate(a.Model, 22),
+			humanTokens(a.TokensWindow), costCell(a), hashShort(a.ProjectHash),
+			humanAgo(a.LastSampleMS, nowMS),
+		)
+		for _, ch := range a.Children {
+			t.row(
+				"└─ "+truncate(nativeID(ch.AgentID), 26), ch.Harness, ch.Estado, truncate(ch.Model, 22),
+				humanTokens(ch.TokensWindow), costCell(ch), hashShort(ch.ProjectHash),
+				humanAgo(ch.LastSampleMS, nowMS),
+			)
+		}
+	}
+	t.render(w)
+}
+
+// nativeID extrae el id nativo del agent_id '<harness>:<fuente-segura>:<id>'
+// (C4: la fuente-segura es hasheada; para la tabla basta el id nativo).
+func nativeID(agentID string) string {
+	if i := strings.LastIndexByte(agentID, ':'); i >= 0 {
+		return agentID[i+1:]
+	}
+	return agentID
+}
+
+func hashShort(h string) string {
+	if h == "" {
+		return "-"
+	}
+	if len(h) > 10 {
+		return h[:10]
+	}
+	return h
+}
+
+func costCell(a *AgentStatus) string {
+	if !a.HasCost {
+		return "-"
+	}
+	return humanMoney(a.CostWindow)
+}
+
+func childSuffix(children int) string {
+	if children > 0 {
+		return fmt.Sprintf(" (+%d hijos anidados)", children)
+	}
+	return ""
+}

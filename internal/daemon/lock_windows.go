@@ -26,3 +26,14 @@ func lockExclusive(f *os.File) error {
 		0, 1, 0, &ol,
 	)
 }
+
+// unlockExclusive libera el byte de lock (ProbeLock lo usa para SOLTAR el
+// sondeo: la CLI jamás conserva el lock del daemon, C2).
+func unlockExclusive(f *os.File) error {
+	var ol windows.Overlapped
+	ol.Offset = lockOffset
+	return windows.UnlockFileEx(
+		windows.Handle(f.Fd()),
+		0, 1, 0, &ol,
+	)
+}

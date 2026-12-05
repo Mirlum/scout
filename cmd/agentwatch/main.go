@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -18,7 +19,15 @@ var version = "dev"
 func main() {
 	cli.Version = version
 	if err := cli.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1) // exit codes estables: 1 error, 2 uso incorrecto, 3 UNKNOWN persistente (§7)
+		// Exit codes estables (§7): 1 error, 2 uso incorrecto (cobra), y el
+		// 3 = UNKNOWN persistente/pendientes críticos (sentinela ErrExit3 —
+		// el comando YA imprimió su reporte; el error no se repite).
+		code := 1
+		if errors.Is(err, cli.ErrExit3) {
+			code = 3
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(code)
 	}
 }

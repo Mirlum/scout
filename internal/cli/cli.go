@@ -1,6 +1,6 @@
 // Package cli implementa los comandos del binario único: status, doctor,
 // export y watch (contrato CLI §7 del diseño), con render tabla/json y --json
-// transversal. En este scaffold solo existen el root y el comando version.
+// transversal.
 package cli
 
 import (
@@ -12,26 +12,31 @@ import (
 // Version la fija cmd/agentwatch (main.version) antes de Execute.
 var Version = "dev"
 
-// Execute corre el root command.
+// Execute corre el root command. Los exit codes son estables (§7): 0 ok,
+// 1 error, 2 uso incorrecto, 3 UNKNOWN persistente/pendientes críticos —
+// el 3 lo maneja cmd/agentwatch con el sentinela ErrExit3.
 func Execute() error {
 	return NewRootCmd().Execute()
 }
 
 // NewRootCmd construye el comando raíz.
-// TODO(M1.4, §12 paso 5): comandos reales status / doctor / export / watch (§7),
-// flags persistentes --json y --config, exit code 3 para UNKNOWN persistente.
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:     "agentwatch",
 		Short:   "Observador local de solo lectura de agentes de IA (claude-code, opencode, hermes)",
 		Version: Version,
 		// Sin red por diseño (principio 4, §1.1): ningún comando escucha en
-		// ningún puerto, ni siquiera loopback.
+		// ningún puerto, ni siquiera loopback — la BD del buffer es la
+		// interfaz (D5).
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	root.SetVersionTemplate("agentwatch version {{.Version}}\n")
-	root.AddCommand(newVersionCmd(), newWatchCmd())
+	// Flags persistentes transversales (§7): --json en todos los comandos y
+	// --config para apuntar a la config TOML (D8).
+	root.PersistentFlags().Bool("json", false, "salida JSON en los comandos que la soportan (§7)")
+	root.PersistentFlags().String("config", "", "ruta de config.toml (D8: default ~/.config/agentwatch/agentwatch.toml)")
+	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd())
 	return root
 }
 

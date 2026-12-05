@@ -1,8 +1,8 @@
 package cli
 
 // Comando `agentwatch watch` (§7): el daemon residente (o `--once` para un
-// único ciclo — CI y camino frío). Los comandos status/doctor/export son el
-// paso 5 (§12): NO se implementan aquí (prohibido en el paso 4).
+// único ciclo — CI y camino frío). Los comandos status/doctor/export (paso 5)
+// leen el buffer en ModeReadOnly y JAMÁS tocan al daemon (D5).
 import (
 	"github.com/spf13/cobra"
 
@@ -11,10 +11,10 @@ import (
 	"agentwatch/internal/paths"
 )
 
-// newWatchCmd construye `agentwatch watch [--once] [--config PATH]` (§7).
+// newWatchCmd construye `agentwatch watch [--once]` (§7). El --config es el
+// flag PERSISTENTE del root (D8), compartido con status/doctor/export.
 func newWatchCmd() *cobra.Command {
 	var once bool
-	var configPath string
 	cmd := &cobra.Command{
 		Use:   "watch",
 		Short: "Corre el daemon residente (o un único ciclo con --once)",
@@ -23,6 +23,7 @@ func newWatchCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			configPath, _ := c.Flags().GetString("config")
 			if configPath == "" {
 				configPath, _ = config.FindFile(ps.ConfigDir)
 			}
@@ -34,6 +35,5 @@ func newWatchCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&once, "once", false, "ejecuta un único ciclo de descubrimiento+extracción y sale (§7)")
-	cmd.Flags().StringVar(&configPath, "config", "", "ruta de config.toml (D8: default ~/.config/agentwatch/agentwatch.toml)")
 	return cmd
 }
