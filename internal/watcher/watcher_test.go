@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -321,5 +322,145 @@ func TestProberNoFalla(t *testing.T) {
 			// disponible — la corroboración por harness sigue garantizada.
 			t.Logf("harness %s con %d procesos y cwd no disponible (A2: best-effort, doctor lo reporta)", h, hp.Procs)
 		}
+	}
+}
+
+// tocarArbol actualiza los mtimes de todos los .jsonl del árbol (actividad
+// "ahora" para las aserciones de hot set, §2.5).
+func tocarArbol(t *testing.T, root string) {
+	t.Helper()
+	now := time.Now()
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(p, ".jsonl") {
+			return os.Chtimes(p, now, now)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestWatcher1000SesionesRlimitHotSet (§9.3, C3/R3/§2.5, paso 6): fixture de
+// 1000 sesiones (50 slugs × 20 sesiones) contra el límite de descriptores.
+// Aserciones del diseño (§9.3):
+//   (a) el arranque sube RLIMIT_NOFILE soft→hard (POSIX) O degrada
+//       explícitamente al hot set con warning — registrado, jamás silencio;
+//   (b) CERO fallos EMFILE silenciosos: TODOS los objetivos quedan vigilados
+//       (un fsw.Add fallido saca al objetivo del hot set → el conteo lo
+//       detecta);
+//   (c) el hot set promueve/demueve según actividad (reconciliación).
+// Verificación OBLIGATORIA en el runner de macOS (kqueue abre descriptor por
+// archivo; soft default 256): corre SIEMPRE en las 3 plataformas de CI.
+func TestWatcher1000SesionesRlimitHotSet(t *testing.T) {
+	if testing.Short() {
+		t.Skip("fixture de 1000 sesiones omitido en -short")
+	}
+	const slugs, sesiones = 50, 20
+	root := t.TempDir()
+	for s := 0; s < slugs; s++ {
+		slug := fmt.Sprintf("-Users-dev-proyecto-%02d", s)
+		dir := filepath.Join(root, slug)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < sesiones; j++ {
+			uuid := fmt.Sprintf("%08x-0000-4000-8000-%012x", s*sesiones+j+1, s*sesiones+j+1)
+			if err := os.WriteFile(filepath.Join(dir, uuid+".jsonl"), []byte("{\"type\":\"user\"}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// (a) RLIMIT al arrancar: el watcher lo sube soft→hard o degrada con
+	// warning REGISTRADO (el caller ve el estado exacto; doctor lo reporta).
+	w, err := New(Config{HotWindow: time.Minute, ReconcileEnabled: false}, jsonlRoot(root), nil)
+	if err != nil {
+		t.Fatalf("watcher con 1000 sesiones: %v (R3: %s)", err, runtime.GOOS)
+	}
+	defer w.Close()
+	st := w.NOFILE()
+	t.Logf("RLIMIT_NOFILE (%s): soft=%d hard=%d raised=%v err=%v N/A=%v", runtime.GOOS, st.Soft, st.Hard, st.Raised, st.Err, st.N_A)
+	switch runtime.GOOS {
+	case "windows":
+		if !st.N_A {
+			t.Fatalf("Windows debe reportar N/A (RDCW no abre descriptor por archivo): %+v", st)
+		}
+	default:
+		if st.Hard == 0 {
+			t.Fatalf("RLIMIT_NOFILE sin hard limit registrado (§2.5): %+v", st)
+		}
+		if st.Hard < 1000 && st.Err == nil {
+			// Hard < fuentes del fixture y SIN degradación explícita = el caso
+			// que el diseño prohíbe (EMFILE silencioso esperable, R3).
+			t.Fatalf("hard limit %d < 1000 fuentes sin degradación explícita al hot set (R3): %+v", st.Hard, st)
+		}
+	}
+
+	// (b) reconciliación inicial: los 50 dirs de slug entran al hot set. Un
+	// EMFILE silencioso (fsw.Add fallido en promote) dejaría objetivos fuera.
+	evs := w.Reconcile(time.Now())
+	if len(evs) != slugs {
+		t.Fatalf("reconciliación = %d eventos, want %d (un por dir de slug)", len(evs), slugs)
+	}
+	hot := w.HotSet()
+	if len(hot) != slugs {
+		// R3: fallo silencioso de descriptores — el test FALLA con el dato.
+		t.Fatalf("hot set = %d/%d dirs (falta %d): EMFILE silencioso o fallo de fsw.Add no reportado (R3/§2.5) — NO puede darse por verde", len(hot), slugs, slugs-len(hot))
+	}
+
+	// Eventos del FS sobre el árbol grande: append a una fuente → OpWrite.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	f := filepath.Join(hot[0], fmt.Sprintf("%08x-0000-4000-8000-%012x.jsonl", 1, 1))
+	if st, err := os.Stat(f); err != nil || st.IsDir() {
+		t.Fatalf("fuente de prueba ausente: %s (%v)", f, err)
+	}
+	fh, err := os.OpenFile(f, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fh.WriteString("{\"type\":\"assistant\"}\n"); err != nil {
+		fh.Close()
+		t.Fatal(err)
+	}
+	fh.Close()
+	waitForEvent(t, w, func(e Event) bool {
+		return (e.Kind == OpWrite || e.Kind == OpCreate) && strings.Contains(e.Rel, "-Users-dev-proyecto-00")
+	})
+
+	// (c) promoción/democión del hot set: ventana corta → la reconciliación
+	// demueve los fríos; la actividad re-promueve (R11). El promote registra
+	// el mtime de ACTIVIDAD: con ventana corta, tocar TODO el árbol primero
+	// (si no, la misma pasada demueve lo de actividad vieja — comportamiento
+	// correcto del diseño, §2.5). La ventana (1 s) debe cubrir la duración
+	// del walk de Chtimes sobre 1000 archivos (~200 ms).
+	w2, err := New(Config{HotWindow: time.Second, ReconcileEnabled: false}, jsonlRoot(root), nil)
+	if err != nil {
+		t.Fatalf("watcher 2: %v", err)
+	}
+	defer w2.Close()
+	tocarArbol(t, root)
+	w2.Reconcile(time.Now())
+	if got := len(w2.HotSet()); got != slugs {
+		t.Fatalf("hot set inicial = %d, want %d", got, slugs)
+	}
+	time.Sleep(1500 * time.Millisecond) // > hot_window: fríos
+	w2.Reconcile(time.Now())
+	if got := len(w2.HotSet()); got != 0 {
+		t.Fatalf("hot set tras democión = %d, want 0 (§2.5 c)", got)
+	}
+	if err := os.Chtimes(f, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if evs := w2.Reconcile(time.Now()); len(evs) == 0 {
+		t.Fatal("reconciliación sin evento tras actividad nueva (promoción rota, R11)")
+	}
+	if got := len(w2.HotSet()); got != 1 {
+		t.Fatalf("hot set tras re-promoción = %d, want 1 (§2.5 c)", got)
 	}
 }
