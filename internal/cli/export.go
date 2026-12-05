@@ -1,12 +1,12 @@
-// `agentwatch export` (Â§7/A3, paso 5 Â§12): volcado local del histÃ³rico
+// `agentwatch export` (§7/A3, paso 5 §12): volcado local del histórico
 // completo (fuera de la ventana activa) a JSONL o CSV, para consumo externo o
 // como base del push futuro a la central (post-hito). Sin red: escribe al
-// stdout o al archivo indicado, nada mÃ¡s.
+// stdout o al archivo indicado, nada más.
 //
 // Lee samples + samples_rollup + agents (C5: la serie larga sobrevive a la
-// poda del crudo a 7 dÃ­as). La salida respeta redact (Â§6.2): todo lo que
-// sale ya saliÃ³ redactado en la ESCRITURA â€” los project_hash van COMO HASH
-// (jamÃ¡s se intentan resolver) y los attrs son solo-mÃ©tricas; los cursors
+// poda del crudo a 7 días). La salida respeta redact (§6.2): todo lo que
+// sale ya salió redactado en la ESCRITURA — los project_hash van COMO HASH
+// (jamás se intentan resolver) y los attrs son solo-métricas; los cursors
 // (internos, C4) NO se exportan.
 package cli
 
@@ -29,10 +29,10 @@ import (
 
 // ExportOptions parametriza el volcado.
 type ExportOptions struct {
-	Format  string // "jsonl" | "csv" (Â§7: [--format jsonl]; --json/--csv son azÃºcares)
+	Format  string // "jsonl" | "csv" (§7: [--format jsonl]; --json/--csv son azúcares)
 	JSON    bool
 	CSV     bool
-	Since   string // duraciÃ³n ("24h") o fecha RFC3339 (rango de fechas)
+	Since   string // duración ("24h") o fecha RFC3339 (rango de fechas)
 	Until   string
 	Out     string
 	Harness string
@@ -49,7 +49,7 @@ type exportRecord struct {
 	AgentID       string          `json:"agent_id,omitempty"`
 	Harness       string          `json:"harness,omitempty"`
 	Version       string          `json:"version,omitempty"`
-	ProjectHash   string          `json:"project_hash,omitempty"` // hash, jamÃ¡s ruta (Â§6.2)
+	ProjectHash   string          `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
 	ParentAgentID string          `json:"parent_agent_id,omitempty"`
 	FirstSeenMS   int64           `json:"first_seen_ms,omitempty"`
 	LastSeenMS    int64           `json:"last_seen_ms,omitempty"`
@@ -60,7 +60,7 @@ type exportRecord struct {
 	Estado        string          `json:"estado,omitempty"`
 	Confidence    string          `json:"confidence,omitempty"`
 	Reason        string          `json:"reason,omitempty"`
-	Attrs         json.RawMessage `json:"attrs,omitempty"` // ya redactado en la escritura (Â§6.2)
+	Attrs         json.RawMessage `json:"attrs,omitempty"` // ya redactado en la escritura (§6.2)
 	BucketStartMS int64           `json:"bucket_start_ms,omitempty"`
 	TokensIn      int64           `json:"tokens_in,omitempty"`
 	TokensOut     int64           `json:"tokens_out,omitempty"`
@@ -69,7 +69,7 @@ type exportRecord struct {
 	SamplesCount  int             `json:"rollup_samples,omitempty"`
 }
 
-// csvColumns es la uniÃ³n de columnas del CSV (Â§7/A3: una fila por registro,
+// csvColumns es la unión de columnas del CSV (§7/A3: una fila por registro,
 // blank donde no aplica).
 var csvColumns = []string{
 	"kind", "agent_id", "harness", "ts_ms", "ts", "model", "tokens",
@@ -82,7 +82,7 @@ func newExportCmd() *cobra.Command {
 	var opts ExportOptions
 	cmd := &cobra.Command{
 		Use:   "export",
-		Short: "Volcado local del histÃ³rico (samples + rollup + agents) a JSONL o CSV (Â§7)",
+		Short: "Volcado local del histórico (samples + rollup + agents) a JSONL o CSV (§7)",
 		RunE: func(c *cobra.Command, args []string) error {
 			ps, cfg, err := resolvePathsAndConfig(c)
 			if err != nil {
@@ -94,7 +94,7 @@ func newExportCmd() *cobra.Command {
 			}
 			if opts.CSV {
 				if opts.Format == "jsonl" && opts.JSON {
-					return fmt.Errorf("--json y --csv son excluyentes (Â§7: un solo formato por corrida)")
+					return fmt.Errorf("--json y --csv son excluyentes (§7: un solo formato por corrida)")
 				}
 				opts.Format = "csv"
 			}
@@ -107,19 +107,19 @@ func newExportCmd() *cobra.Command {
 			return runExport(c.Context(), ps, cfg, opts, os.Stdout, os.Stderr)
 		},
 	}
-	cmd.Flags().StringVar(&opts.Format, "format", "", "jsonl (default) | csv (Â§7)")
-	cmd.Flags().BoolVar(&opts.JSON, "json", false, "azÃºcar de --format jsonl")
-	cmd.Flags().BoolVar(&opts.CSV, "csv", false, "azÃºcar de --format csv")
-	cmd.Flags().StringVar(&opts.Since, "since", "", "lÃ­mite inferior: duraciÃ³n (24h) o fecha RFC3339; vacÃ­o = TODO el histÃ³rico (A3)")
-	cmd.Flags().StringVar(&opts.Until, "until", "", "lÃ­mite superior: duraciÃ³n (24h) o fecha RFC3339; vacÃ­o = hasta ahora")
+	cmd.Flags().StringVar(&opts.Format, "format", "", "jsonl (default) | csv (§7)")
+	cmd.Flags().BoolVar(&opts.JSON, "json", false, "azúcar de --format jsonl")
+	cmd.Flags().BoolVar(&opts.CSV, "csv", false, "azúcar de --format csv")
+	cmd.Flags().StringVar(&opts.Since, "since", "", "límite inferior: duración (24h) o fecha RFC3339; vacío = TODO el histórico (A3)")
+	cmd.Flags().StringVar(&opts.Until, "until", "", "límite superior: duración (24h) o fecha RFC3339; vacío = hasta ahora")
 	cmd.Flags().StringVar(&opts.Out, "out", "", "escribe a PATH en lugar de stdout (sin red: disco local)")
 	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filtra por harness exacto")
 	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filtra por substring del id de agente")
 	return cmd
 }
 
-// parseRange convierte --since/--until (duraciÃ³n relativa al ahora o fecha
-// RFC3339) a epoch ms; 0 = sin lÃ­mite.
+// parseRange convierte --since/--until (duración relativa al ahora o fecha
+// RFC3339) a epoch ms; 0 = sin límite.
 func parseRange(now time.Time, since, until string) (int64, int64, error) {
 	conv := func(v string) (int64, error) {
 		if strings.TrimSpace(v) == "" {
@@ -131,7 +131,7 @@ func parseRange(now time.Time, since, until string) (int64, int64, error) {
 		if t, err := time.Parse(time.RFC3339, v); err == nil {
 			return t.UnixMilli(), nil
 		}
-		return 0, fmt.Errorf("%q no es una duraciÃ³n (24h) ni una fecha RFC3339", v)
+		return 0, fmt.Errorf("%q no es una duración (24h) ni una fecha RFC3339", v)
 	}
 	s, err := conv(since)
 	if err != nil {
@@ -147,12 +147,12 @@ func parseRange(now time.Time, since, until string) (int64, int64, error) {
 func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts ExportOptions, stdout io.Writer, stderr io.Writer) error {
 	if !fileExists(ps.Buffer) {
 		// Mensaje claro (nunca stacktrace): export NO escanea (solo status
-		// tiene camino frÃ­o); sin buffer no hay histÃ³rico.
-		return fmt.Errorf("no hay buffer en %s: corre `agentwatch watch` primero para generar histÃ³rico", ps.Buffer)
+		// tiene camino frío); sin buffer no hay histórico.
+		return fmt.Errorf("no hay buffer en %s: corre `agentwatch watch` primero para generar histórico", ps.Buffer)
 	}
 	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
 	if err != nil {
-		return err // mensajes claros del store (versiÃ³n futura, D2)
+		return err // mensajes claros del store (versión futura, D2)
 	}
 	defer st.Close()
 
@@ -248,7 +248,7 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 			rec.Tokens = &t
 		}
 		if s.AttrsJSON != "" {
-			rec.Attrs = json.RawMessage(s.AttrsJSON) // Â§6.2: ya redactado en la escritura; se exporta TAL CUAL
+			rec.Attrs = json.RawMessage(s.AttrsJSON) // §6.2: ya redactado en la escritura; se exporta TAL CUAL
 		}
 		if err := emit(rec); err != nil {
 			return n, err

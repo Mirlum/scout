@@ -267,7 +267,9 @@ func checkDaemon(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 	if age > cfg.Thresholds.StaleAfter.DurationMs() {
 		b.add(g, "frescura (C1)", CheckWARN, fmt.Sprintf("la última muestra es más vieja que stale_after (%s): los estados en lectura serán UNKNOWN stale (C1) — corre el daemon para refrescar", humanDur(cfg.Thresholds.StaleAfter.D())))
 	} else {
-		b.add(g, "frescura (C1)", CheckOK, fmt.Sprintf("última muestra hace %s (dentro de stale_after %s)", humanAgo(newest, now.UnixMilli()), humanDur(cfg.Thresholds.StaleAfter.D())))
+		// humanAgo ya compone "hace X" — no repetirlo aquí (salida real:
+		// "última muestra hace 4m", no "hace hace 4m").
+		b.add(g, "frescura (C1)", CheckOK, fmt.Sprintf("última muestra %s (dentro de stale_after %s)", humanAgo(newest, now.UnixMilli()), humanDur(cfg.Thresholds.StaleAfter.D())))
 	}
 }
 

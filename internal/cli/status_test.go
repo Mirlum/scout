@@ -119,6 +119,11 @@ func TestEvalEstadoInRead(t *testing.T) {
 		{"PID muerto/lock huérfano → daemon_not_running (aunque la muestra sea fresca)", "OK", "actividad", fresh, false, "UNKNOWN", "daemon_not_running"},
 		{"sin muestra → stale", "OK", "actividad", 0, true, "UNKNOWN", "stale"},
 		{"UNKNOWN persistido fresco viaja (A1 honesto no se descarta)", "UNKNOWN", "schema_unverified", fresh, true, "UNKNOWN", "schema_unverified"},
+		// Motivo específico preservado como secundario (unificación de
+		// caminos): el motivo global de lectura no borra la causa persistida.
+		{"daemon muerto + UNKNOWN persistido → compuesto", "UNKNOWN", "schema_drift", fresh, false, "UNKNOWN", "daemon_not_running + schema_drift"},
+		{"stale + UNKNOWN persistido → compuesto", "UNKNOWN", "schema_unverified", vieja, true, "UNKNOWN", "stale + schema_unverified"},
+		{"daemon muerto + motivo de OK persistido (no UNKNOWN) no se compone", "OK", "actividad", fresh, false, "UNKNOWN", "daemon_not_running"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -188,6 +193,49 @@ func TestStatusCaminoCalienteEstadosC1(t *testing.T) {
 	exit3, view3, _, _ := runStatusCaptured(t, ps3, defaultCfg(), StatusOptions{})
 	if exit3 != 3 || view3.Agents[0].Estado != "UNKNOWN" || view3.Agents[0].Reason != "daemon_not_running" {
 		t.Fatalf("sin lock: exit=%d (%s,%s), want (UNKNOWN, daemon_not_running) — distinción daemon muerto (C1)", exit3, view3.Agents[0].Estado, view3.Agents[0].Reason)
+	}
+}
+
+// TestStatusHijaUnknownExit3: una hija UNKNOWN (anidada bajo una raíz OK,
+// dentro de la ventana y con daemon vivo) también dispara exit 3 (§7: UNKNOWN
+// persistente) — anyUnknown recorre el árbol completo (X2/D6).
+func TestStatusHijaUnknownExit3(t *testing.T) {
+	now := time.Now()
+	ms := now.UnixMilli()
+	ps := tmpPathSet(t)
+	root, child := "a:root:r1", "a:root:c1"
+	writeBuffer(t, ps,
+		[]store.AgentRow{
+			agentRow(root, "opencode", "", ms),
+			agentRow(child, "opencode", root, ms),
+		},
+		[]model.Sample{
+			sampleOf(root, ms, model.EstadoOK, "actividad", 100, nil),
+			sampleOf(child, ms, model.EstadoUnknown, "schema_drift", 20, nil),
+		})
+	release := holdLockFile(t, ps.DaemonLock)
+	defer release()
+
+	exit, view, _, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
+	if exit != 3 {
+		t.Fatalf("exit=%d, want 3 (hija UNKNOWN anidada es UNKNOWN persistente, §7)", exit)
+	}
+	if view.Summary.Agents != 1 || view.Summary.ByEstado["UNKNOWN"] != 1 {
+		t.Fatalf("summary=%+v (want 1 raíz, UNKNOWN:1 contado de la hija, X2)", view.Summary)
+	}
+	var r *AgentStatus
+	for _, a := range view.Agents {
+		if a.AgentID == root {
+			r = a
+		}
+	}
+	if r == nil || r.Estado != "OK" || len(r.Children) != 1 || r.Children[0].Estado != "UNKNOWN" || r.Children[0].Reason != "schema_drift" {
+		t.Fatalf("raíz=%+v (want OK con hija UNKNOWN/schema_drift anidada, D6)", r)
+	}
+	// El motivo específico preserva como secundario si el daemon muriera —
+	// aquí el daemon vive, así que el UNKNOWN persistido viaja entero (A1).
+	if !view.anyUnknown() {
+		t.Fatal("anyUnknown no detectó la hija UNKNOWN del árbol (recorrido de Children)")
 	}
 }
 

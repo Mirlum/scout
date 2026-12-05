@@ -623,6 +623,7 @@ CREATE TABLE schema_observations (
 - El agregador mantiene **contadores en memoria por ventana** (tokens in/out, costo, tool calls, nº de eventos crudos, transiciones de estado) para evaluar los umbrales del contrato de estados (§1.5: WARNING por consumo sobre umbral; CRITICAL por presupuesto agotado).
 - **Cada evaluación produce una muestra persistida** (`samples`): modelo, tokens, estado + motivo, `confidence`. Las series largas se materializan en `samples_rollup` (agregado HORARIO, v1.2, C5) antes de podar el crudo a 7 días (§5); el detalle fino posterior sale del push a la escala central.
 - El ritmo de muestreo es dirigido por eventos (nueva actividad de fuente) con un tick de estado lento (default 60 s) para degradar OK→WARNING→CRITICAL por inactividad/liveness sin sondeo pesado.
+- **Gotcha de la primera muestra post-instalación:** la primera medición de una sesión atribuye su acumulado histórico del buffer del harness a la ventana actual (baseline 0, mecánica C5); el número de la ventana queda inflado hasta 24 h de daemon corriendo.
 
 ### 6.2 Política de redacción (allowlist estricta + redactor de segunda barrera + hash local)
 
@@ -630,7 +631,7 @@ CREATE TABLE schema_observations (
 
 1. **Allowlist cerrada:** solo los campos de `allow` sobreviven. **Permitido:** agent_id/session_id nativo, id de harness/fuente, nombre del modelo, timestamps y duraciones, números (tokens, costo, contadores), estado + motivo, `confidence`, hash de schema, versión del harness.
 2. **Hash local (v1.1):** los campos declarados en `hash: [...]` (rutas y `cwd` de proyecto) **nunca se persisten en claro** (v1.3, H4: en claude-code el insumo del hash es el `cwd` de las líneas, NUNCA el slug — slug con pérdida total/colisionable): `redact` los convierte a `project_hash` = HMAC-SHA256(valor, clave_local) truncado (hex 16 bytes). La correlación local se mantiene (mismo proyecto → mismo hash en `agents.project_hash`).
-   - **Clave local:** 32 bytes generados con `crypto/rand` en el primer arranque del daemon; guardados en `<datadir>/hash.key` con permisos de solo-usuario (0600 en POSIX; ACL restrictiva en Windows). **La clave nunca viaja:** no está en el buffer, ni en logs, ni en `sync_outbox`, ni en backups del buffer.
+   - **Clave local:** 32 bytes generados con `crypto/rand` en el primer arranque del daemon; guardados en `<datadir>/hash.key` con permisos de solo-usuario (0600 en POSIX; ACL restrictiva en Windows). **La clave nunca viaja:** no está en el buffer, ni en logs, ni en `sync_outbox`, ni en backups del buffer. (Desviación documentada: el camino frío de `status` también genera `hash.key` en el primer uso — desviación de la regla "primer arranque del daemon", justificada por estabilidad de hashes entre corridas frías.)
    - **`meta.hash_key_id`** guarda solo una huella (SHA-256 de la clave, truncada) para detectar mismatch o rotación de clave: si `doctor` encuentra que la huella no corresponde a la clave vigente, reporta que los `project_hash` existentes dejaron de ser correlacionables (riesgo R8).
 3. **Redactor de patrones (segunda barrera):** los strings que SÍ pasan la allowlist atraviesan un redactor de patrones (claves API `sk-…`, `mgf_…`, `Bearer …`, rutas con nombres de usuario domésticos, emails) que sustituye por `[redacted]` — misma intención que la regla R4 de ARCHITECTURE-FLEET.
 
@@ -651,6 +652,8 @@ CREATE TABLE schema_observations (
 ## 7. Contrato CLI (hito 1)
 
 Binario único `agentwatch`. Salida tabla por defecto, `--json` en todos los comandos (exit codes estables: 0 ok, 1 error, 2 uso incorrecto, 3 no instalado/parcial/UNKNOWN persistente).
+
+Convención de exit codes entre comandos (paso 5): `doctor` solo sale 3 por FAIL de chequeos ACTIVOS; los UNKNOWN de lectura se reportan en `status` (asimetría intencional: la misma causa — daemon muerto — da `status` exit 3 y `doctor` exit 0/WARN).
 
 ```
 agentwatch status [--harness ID] [--json]

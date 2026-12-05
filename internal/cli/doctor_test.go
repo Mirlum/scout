@@ -368,3 +368,55 @@ func TestDoctorRLIMITNoAplica(t *testing.T) {
 		t.Fatalf("rlimit = %+v, estado fuera del vocabulario", c)
 	}
 }
+
+// TestDoctorBufferVersionFuturaFAIL: buffer de una versión futura → FAIL de
+// apertura readonly (D2) y el resto de checks de buffer se omiten honestos.
+func TestDoctorBufferVersionFuturaFAIL(t *testing.T) {
+	ps := tmpPathSet(t)
+	if err := ps.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ps.Buffer, store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta("schema_version", "9.9.9"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	checks, exit, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatalf("runDoctor: %v (el FAIL va en checks, no en error)", err)
+	}
+	c, ok := findCheck(checks, "buffer", "apertura readonly (D5)")
+	if !ok || c.State != CheckFAIL {
+		t.Fatalf("apertura de versión futura = %+v, want FAIL", c)
+	}
+	if exit != 3 {
+		t.Fatalf("exit=%d con FAIL, want 3 (§7)", exit)
+	}
+}
+
+// TestDoctorManifiestoInvalidoFAIL: un override manifests.d inválido → FAIL
+// del override (§3.1: deshabilita solo ese harness) y exit 3.
+func TestDoctorManifiestoInvalidoFAIL(t *testing.T) {
+	ps := tmpPathSet(t)
+	if err := ps.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	roto := filepath.Join(ps.ManifestsD, "roto.yaml")
+	if err := os.WriteFile(roto, []byte("harness: [sin cerrar\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	checks, exit, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := findCheck(checks, "manifiestos", "override roto.yaml")
+	if !ok || c.State != CheckFAIL {
+		t.Fatalf("override inválido = %+v, want FAIL", c)
+	}
+	if exit != 3 {
+		t.Fatalf("exit=%d con FAIL, want 3 (§7)", exit)
+	}
+}

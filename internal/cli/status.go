@@ -96,14 +96,20 @@ type StatusView struct {
 	Agents        []*AgentStatus `json:"agents"`
 }
 
-// anyUnknown informa si algún agente mostrado quedó UNKNOWN (exit 3, §7).
+// anyUnknown informa si algún agente MOSTRADO quedó UNKNOWN (exit 3, §7):
+// recorre el árbol completo — una hija UNKNOWN también lo es (§7: UNKNOWN
+// persistente, en raíz o anidada bajo su padre, X2/D6).
 func (v *StatusView) anyUnknown() bool {
-	for _, a := range v.Agents {
-		if a.Estado == string(model.EstadoUnknown) {
-			return true
+	var walk func(as []*AgentStatus) bool
+	walk = func(as []*AgentStatus) bool {
+		for _, a := range as {
+			if a.Estado == string(model.EstadoUnknown) || walk(a.Children) {
+				return true
+			}
 		}
+		return false
 	}
-	return false
+	return walk(v.Agents)
 }
 
 func newStatusCmd() *cobra.Command {
@@ -177,19 +183,43 @@ func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts St
 //   - muestra más vieja que stale_after → UNKNOWN stale;
 //   - si no, el estado persistido se conserva (la historia no se reescribe).
 //
-// Un motivo PERSISTIDO de UNKNOWN (schema_drift/…) viaja si la muestra es
-// fresca: la honestidad del A1 no se descarta por estar dentro de ventana.
+// Regla de presentación del motivo (unificación de caminos): un motivo GLOBAL
+// de lectura (daemon_not_running/stale) anula la confianza de la muestra —
+// jamás se presenta el estado persistido — pero NO BORRA la información del
+// motivo específico persistido (A1): si la muestra ya era UNKNOWN por una
+// causa propia (schema_drift, schema_unverified, …), esa causa preserva como
+// SECUNDARIA en el motivo compuesto ("daemon_not_running + schema_drift"),
+// igual que en el camino frío (status.go, composeReason).
 func evalEstadoInRead(persistedEstado, persistedReason string, lastSampleMS, nowMS int64, staleAfter time.Duration, daemonRunning bool) (string, string) {
+	secondary := model.StatusReason("")
+	if r := model.StatusReason(persistedReason); r.IsUnknownReason() {
+		// Solo un motivo de UNKNOWN persistido es "motivo específico" que
+		// merece preservarse (un motivo de OK como "actividad" no se compone).
+		secondary = r
+	}
 	if !daemonRunning {
-		return string(model.EstadoUnknown), string(model.ReasonDaemonNotRunning)
+		return string(model.EstadoUnknown), composeReason(model.ReasonDaemonNotRunning, secondary)
 	}
 	if lastSampleMS <= 0 || nowMS-lastSampleMS > staleAfter.Milliseconds() {
-		return string(model.EstadoUnknown), string(model.ReasonStale)
+		return string(model.EstadoUnknown), composeReason(model.ReasonStale, secondary)
 	}
 	if persistedEstado == "" {
 		return string(model.EstadoUnknown), string(model.ReasonStale)
 	}
 	return persistedEstado, persistedReason
+}
+
+// composeReason compone el motivo de PRESENTACIÓN cuando un motivo global de
+// lectura (daemon_not_running/stale, C1) convive con un motivo específico
+// persistido: un motivo global anula la confianza de la muestra (nunca se
+// presenta el estado persistido), pero no borra la información del motivo
+// específico (A1) — se preserva como secundario. Ambos caminos (caliente y
+// frío) salen por aquí: mismo formato, "primary + secondary".
+func composeReason(primary, secondary model.StatusReason) string {
+	if secondary == "" || secondary == primary {
+		return string(primary)
+	}
+	return string(primary) + " + " + string(secondary)
 }
 
 // ---------------------------------------------------------------- camino caliente
@@ -403,11 +433,12 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 				a.HasCost = true
 			}
 			if h.SchemaIssue != "" {
-				// A1: el shape no matchea fixtures conocidos — honestidad en el
-				// motivo de fondo (el estado de presentación sigue siendo
-				// daemon_not_running: sin daemon vivo NINGUNA lectura muestra OK
-				// eterno, C1).
-				a.Reason = string(model.ReasonDaemonNotRunning) + "/" + string(h.SchemaIssue)
+				// A1: el shape no matchea fixtures conocidos — el motivo
+				// específico preserva como SECUNDARIO en el compuesto (la
+				// regla es la MISMA que en el camino caliente, composeReason):
+				// el estado de presentación sigue siendo daemon_not_running
+				// (sin daemon vivo NINGUNA lectura muestra OK eterno, C1).
+				a.Reason = composeReason(model.ReasonDaemonNotRunning, h.SchemaIssue)
 			}
 			byID[s.AgentID] = a
 		}

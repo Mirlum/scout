@@ -99,6 +99,11 @@ func ColdScan(ctx context.Context, opts ColdOptions) (*ColdResult, error) {
 	// Clave local de hash (§6.2): se crea en el primer uso (estado PROPIO de
 	// agentwatch en SU datadir — jamás en el árbol de un harness, principio 1)
 	// para que los project_hash del camino frío sean ESTABLES entre corridas.
+	// DESVIACIÓN documentada de la regla de §6.2 ("la clave se genera en el
+	// primer arranque del DAEMON"): el camino frío de status también genera
+	// hash.key en el primer uso — sin ella, dos corridas frías producirían
+	// project_hash distintos y la correlación local desaparecería; NADA más
+	// se escribe aquí (ni buffer, ni cursors, ni outbox).
 	key, err := redact.LoadOrCreate(ps.HashKey)
 	if err != nil {
 		return nil, fmt.Errorf("daemon: %w", err)

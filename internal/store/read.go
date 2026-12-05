@@ -50,7 +50,12 @@ func (s *Store) LoadAgentViews(ctx context.Context) ([]AgentView, error) {
 		       COALESCE(sm.attrs, '')
 		FROM agents a
 		LEFT JOIN samples sm ON sm.id = (
-			SELECT id FROM samples WHERE agent_id = a.agent_id ORDER BY id DESC LIMIT 1
+			-- "última muestra" del agente: ORDER BY ts DESC, id DESC LIMIT 1
+			-- (desempate por id ante ts iguales) usa el índice
+			-- idx_samples_agent_ts (agent_id, ts DESC); ORDER BY id DESC era
+			-- O(k log k) por agente al no matchear el índice.
+			SELECT id FROM samples WHERE agent_id = a.agent_id
+			ORDER BY ts DESC, id DESC LIMIT 1
 		)
 		ORDER BY a.harness, a.last_seen DESC, a.agent_id`)
 	if err != nil {
@@ -222,31 +227,23 @@ type CursorStats struct {
 }
 
 // LoadCursorStats lee el resumen de cursors (§5, C4: fuente = ruta relativa
-// con slug hasheado — depurable, jamás ruta en claro).
+// con slug hasheado — depurable, jamás ruta en claro). SQL agregado: count +
+// min + max en UNA pasada del índice, sin cargar filas en memoria; la fuente
+// del cursor más viejo sale de la subconsulta (rowid como desempate
+// determinista ante updated_at iguales).
 func (s *Store) LoadCursorStats(ctx context.Context) (CursorStats, error) {
 	stats := CursorStats{}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT fuente, updated_at FROM cursors ORDER BY updated_at ASC`)
+	var fuente sql.NullString
+	err := s.db.QueryRowContext(ctx, `
+		SELECT count(*), COALESCE(min(updated_at), 0), COALESCE(max(updated_at), 0),
+		       (SELECT fuente FROM cursors ORDER BY updated_at ASC, rowid ASC LIMIT 1)
+		FROM cursors`).
+		Scan(&stats.Total, &stats.OldestAt, &stats.NewestAt, &fuente)
 	if err != nil {
 		return stats, fmt.Errorf("store: leyendo cursors: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var fuente string
-		var at int64
-		if err := rows.Scan(&fuente, &at); err != nil {
-			return stats, fmt.Errorf("store: escaneando cursors: %w", err)
-		}
-		if stats.Total == 0 {
-			stats.OldestAt = at
-			stats.StaleSource = fuente
-		}
-		if at > stats.NewestAt {
-			stats.NewestAt = at
-		}
-		stats.Total++
-	}
-	return stats, rows.Err()
+	stats.StaleSource = fuente.String
+	return stats, nil
 }
 
 // OutboxStats resume sync_outbox (§5) para doctor (salud del buffer).
