@@ -57,6 +57,8 @@
 package aggregate
 
 import (
+	"bufio"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -124,6 +126,20 @@ func (d *DedupStateStore) Load() error {
 }
 
 // Save persiste el estado atómicamente (tmp + rename). SIN CWD (§6.2).
+//
+// ── STREAMING (v1.5, presupuesto §9.4) ──
+// El árbol completo JAMÁS se materializa en memoria: el marshalIndent
+// anterior serializaba TODO el estado (a escala §9.4: 1000 fuentes × 257
+// entradas ≈ decenas de MB de JSON) en un único bytes.Buffer — el pico de
+// RSS del one-shot además de las copias de fromState del árbol entero.
+// Aquí las fuentes se escriben UNA A UNA sobre un writer buffered hacia el
+// archivo temporal: la memoria acotada es UNA fuente (≤ cap entradas).
+//
+// Formato: misma shape v1 que el marshalIndent anterior (version, sources,
+// {state, order}); encoding/json ordena las claves de mapa, así que las
+// fuentes se emiten ordenadas como antes — el único cambio es el
+// whitespace (compacto, una fuente por línea, igualmente válido para
+// unmarshalStrict). El archivo del formato anterior se lee SIN migración.
 func (d *DedupStateStore) Save() error {
 	if d.path == "" {
 		return nil
@@ -131,32 +147,72 @@ func (d *DedupStateStore) Save() error {
 	if err := os.MkdirAll(filepath.Dir(d.path), 0o700); err != nil {
 		return fmt.Errorf("aggregate: creando datadir del estado: %w", err)
 	}
-	raw := struct {
-		Version int `json:"version"`
-		Sources map[string]struct {
-			State persistedJSONLState `json:"state"`
-			Order []string            `json:"order"`
-		} `json:"sources"`
-	}{Version: 1, Sources: map[string]struct {
-		State persistedJSONLState `json:"state"`
-		Order []string            `json:"order"`
-	}{}}
-	for fuente, st := range d.states {
-		raw.Sources[fuente] = struct {
-			State persistedJSONLState `json:"state"`
-			Order []string            `json:"order"`
-		}{State: fromState(st), Order: d.order[fuente]}
-	}
-	b, err := marshalIndent(raw)
-	if err != nil {
-		return fmt.Errorf("aggregate: serializando estado de dedup: %w", err)
-	}
 	tmp := d.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return fmt.Errorf("aggregate: escribiendo estado de dedup: %w", err)
+	if err := d.saveStreaming(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	if err := os.Rename(tmp, d.path); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("aggregate: renombrando estado de dedup: %w", err)
+	}
+	return nil
+}
+
+// saveStreaming escribe el estado completo en tmp por streaming (una fuente
+// por Encode — ver Save).
+func (d *DedupStateStore) saveStreaming(tmp string) error {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("aggregate: abriendo estado temporal: %w", err)
+	}
+	defer f.Close() // cierre tolerado: el error real lo captura el Close explícito
+	w := bufio.NewWriterSize(f, 256<<10)
+	if _, werr := w.WriteString(`{"version":1,"sources":{`); werr != nil {
+		return fmt.Errorf("aggregate: escribiendo estado de dedup: %w", werr)
+	}
+	// Determinismo: las fuentes en el MISMO orden que el marshalIndent
+	// anterior (claves de mapa ordenadas por encoding/json).
+	fuentes := make([]string, 0, len(d.states))
+	for fuente := range d.states {
+		fuentes = append(fuentes, fuente)
+	}
+	sort.Strings(fuentes)
+	enc := json.NewEncoder(w)
+	for i, fuente := range fuentes {
+		if i > 0 {
+			if _, werr := w.WriteString(","); werr != nil {
+				return fmt.Errorf("aggregate: escribiendo estado de dedup: %w", werr)
+			}
+		}
+		key, merr := json.Marshal(fuente)
+		if merr != nil {
+			return fmt.Errorf("aggregate: serializando estado de dedup: %w", merr)
+		}
+		if _, werr := w.Write(key); werr != nil {
+			return fmt.Errorf("aggregate: escribiendo estado de dedup: %w", werr)
+		}
+		if _, werr := w.WriteString(":"); werr != nil {
+			return fmt.Errorf("aggregate: escribiendo estado de dedup: %w", werr)
+		}
+		raw := struct {
+			State persistedJSONLState `json:"state"`
+			Order []string            `json:"order"`
+		}{State: fromState(d.states[fuente]), Order: d.order[fuente]}
+		// Encode añade '\n': una fuente por línea (legible a ojo, JSON
+		// válido); el encoder es compacto por defecto.
+		if eerr := enc.Encode(raw); eerr != nil {
+			return fmt.Errorf("aggregate: serializando estado de dedup: %w", eerr)
+		}
+	}
+	if _, werr := w.WriteString("}}\n"); werr != nil {
+		return fmt.Errorf("aggregate: escribiendo estado de dedup: %w", werr)
+	}
+	if ferr := w.Flush(); ferr != nil {
+		return fmt.Errorf("aggregate: escribiendo estado de dedup: %w", ferr)
+	}
+	if cerr := f.Close(); cerr != nil {
+		return fmt.Errorf("aggregate: cerrando estado de dedup: %w", cerr)
 	}
 	return nil
 }

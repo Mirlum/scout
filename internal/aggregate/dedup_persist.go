@@ -59,20 +59,8 @@ func (p persistedJSONLState) toState() *parse.JSONLSourceState {
 	}
 }
 
-// marshalIndent/unmarshalStrict: serialización determinista y carga estricta
-// del estado persistido.
-func marshalIndent(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetIndent("", " ")
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// unmarshalStrict decodifica JSON rechazando claves desconocidas (el estado
-// es interno: un shape inesperado es corrupción, no un default silencioso).
+// unmarshalStrict: carga estricta del estado persistido (el guardado es
+// streaming, ver DedupStateStore.Save).
 func unmarshalStrict(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
