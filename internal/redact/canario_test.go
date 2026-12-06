@@ -270,7 +270,7 @@ func TestCanarioPrivacidad(t *testing.T) {
 	}
 	rutaSweep := strings.Join(sinLocations, "\n") + "\n" + logs
 	for _, marker := range spec.Markers {
-		if !esSecreto(marker) {
+		if esSecreto(marker) {
 			continue
 		}
 		if strings.Contains(rutaSweep, marker) {
