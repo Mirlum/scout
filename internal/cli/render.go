@@ -13,13 +13,15 @@ import (
 	"time"
 )
 
-// ANSI (§7 colores por estado).
+// ANSI (§7 colores por estado; el --live usa el bold para resaltar filas
+// que cambiaron desde el refresco anterior, req 5 del punto 4).
 const (
 	ansiReset  = "\x1b[0m"
 	ansiGreen  = "\x1b[32m"
 	ansiYellow = "\x1b[33m"
 	ansiRed    = "\x1b[31m"
 	ansiGray   = "\x1b[90m"
+	ansiBold   = "\x1b[1m"
 )
 
 // colorEstado pinta el estado (§7: OK/WARNING/CRITICAL/UNKNOWN). La decisión
@@ -66,6 +68,11 @@ type table struct {
 	headers []string
 	rows    [][]string
 	colors  []func(string) string // por columna: transformador de color (o nil)
+	// rowPaint (opcional): transformador POR FILA (índice de fila, celda) —
+	// el resaltado de filas cambiadas del --live (req 5 del punto 4). Se
+	// aplica solo a celdas sin color por columna (la columna ESTADO conserva
+	// su color por estado).
+	rowPaint func(row int, cell string) string
 }
 
 func newTable(headers ...string) *table { return &table{headers: headers} }
@@ -79,6 +86,9 @@ func (t *table) setColorFn(col int, fn func(string) string) {
 	}
 	t.colors[col] = fn
 }
+
+// setRowPaint registra el transformador por fila (resaltado del --live).
+func (t *table) setRowPaint(fn func(row int, cell string) string) { t.rowPaint = fn }
 
 func (t *table) render(w io.Writer) {
 	cols := len(t.headers)
@@ -94,18 +104,18 @@ func (t *table) render(w io.Writer) {
 		}
 	}
 	// Cabecera + separador.
-	writeRow(w, t.headers, widths, nil)
+	writeRow(w, -1, t.headers, widths, nil, nil)
 	seps := make([]string, cols)
 	for i := range seps {
 		seps[i] = strings.Repeat("-", widths[i])
 	}
-	writeRow(w, seps, widths, nil)
-	for _, r := range t.rows {
-		writeRow(w, r, widths, t.colors)
+	writeRow(w, -1, seps, widths, nil, nil)
+	for i, r := range t.rows {
+		writeRow(w, i, r, widths, t.colors, t.rowPaint)
 	}
 }
 
-func writeRow(w io.Writer, cells []string, widths []int, colors []func(string) string) {
+func writeRow(w io.Writer, row int, cells []string, widths []int, colors []func(string) string, rowPaint func(int, string) string) {
 	var b strings.Builder
 	for i := range widths {
 		cell := ""
@@ -115,6 +125,8 @@ func writeRow(w io.Writer, cells []string, widths []int, colors []func(string) s
 		visible := cell
 		if colors != nil && i < len(colors) && colors[i] != nil {
 			visible = colors[i](cell)
+		} else if rowPaint != nil {
+			visible = rowPaint(row, cell)
 		}
 		b.WriteString(visible)
 		pad := widths[i] - runeLen(cell)

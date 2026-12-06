@@ -160,8 +160,11 @@ agentwatch status --json              # salida JSON (flag persistente en todos l
 agentwatch status --json --with-paths # el JSON incluye working_directory (opt-in, v1.6)
 agentwatch status --harness opencode --estado UNKNOWN   # filtros por harness y estado
 agentwatch status --agent 3f2a --window 2h --all        # substring de id, ventana, todas las sesiones
+agentwatch status --live              # vista en vivo (v1.6): refresco local cada 2s; Ctrl+C sale
+agentwatch status --live --interval 1s --estado WARNING # mínimo 500ms (valores menores se recalcan con aviso)
 ```
 
+**Vista en vivo (`--live`, v1.6):** refresca la MISMA vista de `status` cada `--interval` (default 2 s, mínimo 500 ms) leyendo el buffer en local — sin red, sin teclado (solo lectura + Ctrl+C). Cada ciclo abre, lee y CIERRA la conexión readonly del buffer: los checkpoints del WAL del daemon nunca quedan bloqueados. Con terminal usa la pantalla alterna y restaura la terminal al salir (Ctrl+C incluido) en Windows/macOS/Linux; sin terminal (pipe) o con `--json` emite UNA línea por CAMBIO (delta del contrato §1.5 y de la salud del daemon; JSONL con `--json`). En pantalla, las filas que cambiaron quedan resaltadas y debajo va el registro de eventos (máx 8, más reciente arriba: `hace 4 s: ses_db… pasó a WARNING`); la cabecera lleva la salud del daemon sondeada fresca por ciclo — si el daemon cae, el ciclo siguiente lo anuncia. Es lectora pura: sin buffer pide correr `agentwatch watch` (nunca ejecuta el barrido frío).
 Filtros: `--harness`, `--estado`, `--agent` (substring), `--window` (override de la config, p. ej. `2h`), `--all`. Sin buffer, `status` ejecuta un barrido frío en-proceso (no persiste nada; todos los estados salen `UNKNOWN daemon_not_running`, C1).
 
 Exit codes estables (§7): `0` ok · `1` error · `2` uso incorrecto · `3` UNKNOWN persistente (algún agente mostrado, raíz o hija, quedó UNKNOWN; también el camino frío completo).

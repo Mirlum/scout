@@ -63,6 +63,7 @@ type StatusOptions struct {
 	Window    time.Duration // 0 = config status.active_window
 	All       bool          // --all (X2): todas las sesiones, fuera de ventana también
 	WithPaths bool          // --with-paths (v1.6): el --json lleva working_directory
+	Live      bool          // --live (v1.6, punto 4): la vista en vivo (live.go)
 	Clock     Clock
 }
 
@@ -180,6 +181,17 @@ func newStatusCmd() *cobra.Command {
 				}
 				opts.Window = d
 			}
+			if opts.Live {
+				// Vista en vivo (v1.6, punto 4): refresco LOCAL, cada ciclo
+				// abre/lee/cierra la conexión (live.go). Ctrl+C sale limpio.
+				raw, _ := c.Flags().GetString("interval")
+				iv, iverr := resolverInterval(raw, os.Stderr)
+				if iverr != nil {
+					return iverr
+				}
+				_, _, err := runStatusLive(c.Context(), ps, cfg, opts, iv, os.Stdout, os.Stderr)
+				return err
+			}
 			exit, _, err := runStatus(c.Context(), ps, cfg, opts, os.Stderr)
 			if err != nil {
 				return err
@@ -196,41 +208,51 @@ func newStatusCmd() *cobra.Command {
 	cmd.Flags().String("window", "", "override de status.active_window (A3; p. ej. 2h)")
 	cmd.Flags().BoolVar(&opts.All, "all", false, "muestra TODAS las sesiones raíz e hijas, fuera de la ventana activa también (X2)")
 	cmd.Flags().BoolVar(&opts.WithPaths, "with-paths", false, "en --json, incluye working_directory (v1.6: sin el flag, el JSON no lleva rutas — compartible por defecto)")
+	cmd.Flags().BoolVar(&opts.Live, "live", false, "vista en vivo (v1.6, punto 4): refresca LOCALMENTE cada --interval leyendo el buffer (sin red, sin teclado; Ctrl+C sale y restaura la terminal)")
+	cmd.Flags().String("interval", "2s", "intervalo de refresco del --live (default 2s; mínimo 500ms — valores menores se recalcan con aviso)")
 	return cmd
 }
 
 // runStatus ejecuta el reporte (devuelve el exit code del §7 y la vista).
 func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, stderr io.Writer) (int, *StatusView, error) {
-	// Salud del daemon (C1/C2): EL diagnóstico compartido con doctor
-	// (salud.go) — sondeo del lock, jamás se toma. La frescura (última
-	// muestra) la completa el camino caliente/frío sobre esta misma
-	// evaluación.
 	sal, err := sondearSaludDaemon(ps, cfg, opts.now(), 0)
-	daemonSt := DaemonStatus{
-		Running:   sal.Running,
-		LockPath:  sal.Probe.Path,
-		HolderPID: sal.Probe.HolderPID,
-		PIDAlive:  sal.Probe.PIDAlive,
-		Reason:    sal.Probe.ReasonText(),
-	}
-	if err != nil {
-		// Sondeo del lock no disponible (permisos/IO en el lockfile): el
-		// diagnóstico del LOCK es honesto (C2) y la frescura (C1) sigue
-		// evaluable con el struct parcial (salud.go) — el reporte NO se
-		// aborta (unificación con doctor también en el camino de error).
-		daemonSt.Reason = "sondeo del lock no disponible: " + err.Error()
-	}
-
-	window := opts.Window
-	if window <= 0 {
-		window = cfg.Status.ActiveWindow.D()
-	}
+	daemonSt := daemonStatusDe(sal, err)
+	window := ventanaStatus(opts, cfg)
 	now := opts.now()
 
 	if !fileExists(ps.Buffer) {
 		return runStatusCold(ctx, ps, cfg, opts, sal, daemonSt, window, now, stderr)
 	}
 	return runStatusHot(ctx, ps, cfg, opts, sal, daemonSt, window, now)
+}
+
+// daemonStatusDe traduce UNA salud sondeada (salud.go) al DaemonStatus del
+// JSON (§7) — compartido por status one-shot y cada ciclo del --live.
+func daemonStatusDe(sal SaludDaemon, probeErr error) DaemonStatus {
+	st := DaemonStatus{
+		Running:   sal.Running,
+		LockPath:  sal.Probe.Path,
+		HolderPID: sal.Probe.HolderPID,
+		PIDAlive:  sal.Probe.PIDAlive,
+		Reason:    sal.Probe.ReasonText(),
+	}
+	if probeErr != nil {
+		// Sondeo del lock no disponible (permisos/IO en el lockfile): el
+		// diagnóstico del LOCK es honesto (C2) y la frescura (C1) sigue
+		// evaluable con el struct parcial (salud.go) — el reporte NO se
+		// aborta (unificación con doctor también en el camino de error).
+		st.Reason = "sondeo del lock no disponible: " + probeErr.Error()
+	}
+	return st
+}
+
+// ventanaStatus resuelve la ventana activa efectiva (A3): flag --window o
+// config status.active_window (compartido por status one-shot y --live).
+func ventanaStatus(opts StatusOptions, cfg config.Config) time.Duration {
+	if opts.Window > 0 {
+		return opts.Window
+	}
+	return cfg.Status.ActiveWindow.D()
 }
 
 // evalEstadoInRead aplica C1 sobre UNA muestra (función pura, testeable):
@@ -275,26 +297,46 @@ func evalEstadoInRead(persistedEstado, persistedReason string, lastSampleMS, now
 // ---------------------------------------------------------------- camino caliente
 
 func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, sal SaludDaemon, daemonSt DaemonStatus, window time.Duration, now time.Time) (int, *StatusView, error) {
-	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
+	view, err := computeStatusHot(ctx, ps, cfg, opts, sal, daemonSt, window, now)
 	if err != nil {
 		return 1, nil, err // el store devuelve mensajes claros (versión futura, D2)
+	}
+	sal.LastSampleMS = view.LastSampleMS
+	renderStatus(os.Stdout, view, opts, sal)
+	if view.anyUnknown() {
+		return 3, view, nil
+	}
+	return 0, view, nil
+}
+
+// computeStatusHot construye la vista del camino caliente SIN renderizar.
+// Es el corazón compartido por `status` one-shot y CADA ciclo del --live
+// (punto 4: la vista en vivo REFRESCA esta vista — reutilización, jamás una
+// segunda lógica de evaluación). Req 7 del punto 4 vive aquí: la conexión
+// readonly se ABRE, LEE y CIERRA dentro de la llamada — jamás se sostiene
+// entre ciclos (D5: el daemon escribe en paralelo y sus checkpoints del WAL
+// de 60 s no pueden quedar bloqueados por un lector persistente).
+func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, sal SaludDaemon, daemonSt DaemonStatus, window time.Duration, now time.Time) (*StatusView, error) {
+	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
+	if err != nil {
+		return nil, err
 	}
 	defer st.Close()
 
 	views, err := st.LoadAgentViews(ctx)
 	if err != nil {
-		return 1, nil, err
+		return nil, err
 	}
 	totals, err := st.WindowTotalsByAgent(ctx, now.Add(-window).UnixMilli())
 	if err != nil {
-		return 1, nil, err
+		return nil, err
 	}
 	// agent_locations (v1.6, LOCAL-ONLY): nombre legible + ubicación por
 	// agente. Buffer "1.2" sin migrar → mapa vacío (LoadAgentLocations es
 	// tolerante): la presentación degrada a "(desconocida)" sin error.
 	locations, err := st.LoadAgentLocations(ctx)
 	if err != nil {
-		return 1, nil, err
+		return nil, err
 	}
 
 	view := &StatusView{
@@ -400,14 +442,8 @@ func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts
 
 	view.Agents = shown
 	view.LastSampleMS = newest
-	sal.LastSampleMS = newest
 	fillSummary(view, shown, noSamples)
-
-	renderStatus(os.Stdout, view, opts, sal)
-	if view.anyUnknown() {
-		return 3, view, nil
-	}
-	return 0, view, nil
+	return view, nil
 }
 
 // statusFilterMatch aplica los filtros de presentación (harness/estado/agent)
@@ -623,10 +659,17 @@ func renderStatusJSON(w *os.File, view *StatusView) {
 }
 
 func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
-	nowMS := view.GeneratedAtMS
 	// Cabecera (req 3): la MISMA salud del daemon que doctor evalúa
 	// (SaludDaemon — salud.go: una sola lógica, no dos).
 	fmt.Fprintf(w, "agentwatch status — ventana %s — %s\n", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera())
+	resumenStatus(w, view)
+	buildStatusTable(view, sal, nil).render(w)
+}
+
+// resumenStatus escribe el bloque de resumen tras la línea de título
+// (compartido por `status` one-shot y el frame de cada ciclo del --live,
+// punto 4: una sola lógica de presentación — reutilización, no duplicación).
+func resumenStatus(w io.Writer, view *StatusView) {
 	s := &view.Summary
 	parts := make([]string, 0, 4)
 	for _, e := range model.Estados() {
@@ -647,10 +690,18 @@ func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
 		fmt.Fprintln(w, "(camino frío: datos de un barrido one-shot, SIN daemon vivo — todos los estados son UNKNOWN daemon_not_running, C1)")
 	}
 	if s.NoSamples > 0 {
-		fmt.Fprintf(w, "(%d agente(s) registrado(s) sin muestras aún: sin estado evaluable, §1.5)\n", s.NoSamples)
+		fmt.Fprintln(w, fmt.Sprintf("(%d agente(s) registrado(s) sin muestras aún: sin estado evaluable, §1.5)", s.NoSamples))
 	}
 	fmt.Fprintln(w)
+}
 
+// buildStatusTable construye la tabla de filas (compartida por `status`
+// one-shot y el frame del --live, punto 4). `cambios` != nil resalta (req 5
+// del punto 4) las filas cuyo agent_id cambió desde el refresco anterior —
+// SOLO con color (colorEnabled, mecánica única del punto 2); la columna
+// ESTADO conserva su color por estado dentro de la fila resaltada.
+func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool) *table {
+	nowMS := view.GeneratedAtMS
 	// MOTIVO/CONF (req 2): el motivo del estado y la confianza van JUNTOS al
 	// estado en la tabla. Columna compacta: el motivo se trunca con "…" y la
 	// versión COMPLETA está en --json (reason/confidence, campos completos).
@@ -663,6 +714,17 @@ func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
 	home, _ := os.UserHomeDir()
 	t := newTable("AGENTE", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "UBICACIÓN", "ÚLTIMA MUESTRA")
 	t.setColorFn(2, colorEstado)
+	// Orden de las filas (raíces + hijos anidados, X2/D6) para el resaltado
+	// por fila del --live (rowPaint consulta ids por índice al renderizar).
+	ids := make([]string, 0, len(view.Agents))
+	if len(cambios) > 0 && colorEnabled() {
+		t.setRowPaint(func(i int, c string) string {
+			if i < len(ids) && cambios[ids[i]] {
+				return ansiBold + c + ansiReset
+			}
+			return c
+		})
+	}
 	cell := func(a *AgentStatus) []string {
 		agente := a.DisplayName
 		if agente == "" {
@@ -679,19 +741,25 @@ func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
 			humanAgo(a.LastSampleMS, nowMS),
 		}
 	}
+	row := func(a *AgentStatus, celdaAgente string) {
+		ids = append(ids, a.AgentID)
+		c := cell(a)
+		if celdaAgente != "" {
+			c[0] = celdaAgente
+		}
+		t.row(c...)
+	}
 	for _, a := range view.Agents {
-		t.row(cell(a)...)
+		row(a, "")
 		for _, ch := range a.Children {
-			c := cell(ch)
 			if ch.DisplayName == "" {
-				c[0] = "└─ " + truncate(nativeID(ch.AgentID), 26)
+				row(ch, "└─ "+truncate(nativeID(ch.AgentID), 26))
 			} else {
-				c[0] = "└─ " + truncate(ch.DisplayName, 28)
+				row(ch, "└─ "+truncate(ch.DisplayName, 28))
 			}
-			t.row(c...)
 		}
 	}
-	t.render(w)
+	return t
 }
 
 // confAbbr compacta la confianza para la tabla (la COMPLETA está en --json):

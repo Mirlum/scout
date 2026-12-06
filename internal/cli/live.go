@@ -1,0 +1,399 @@
+package cli
+
+// `agentwatch status --live` (v1.6, punto 4 del encargo): la VISTA EN VIVO.
+//
+// Prescripción del propietario, aplicada tal cual:
+//
+//   - Nombre `--live` (NUNCA `--watch`, que designa al daemon). Refresco
+//     LOCAL: sin red, sin loopback — cada ciclo construye la MISMA vista del
+//     camino caliente (computeStatusHot, status.go) leyendo el buffer en
+//     ModeReadOnly.
+//   - `--interval`: default 2 s, mínimo 500 ms. Decisión DOCUMENTADA: los
+//     valores menores se RECALCAN a 500 ms con aviso en stderr
+//     (resolverInterval) — el tope es lo que protege al buffer; un error
+//     rompería la invocación sin beneficio de protección.
+//   - Con terminal: pantalla alterna + refresco por cursor-home/clear-below
+//     (JAMÁS \x1b[2J); al salir con Ctrl+C la terminal se RESTAURA en las
+//     3 plataformas (liveScreen; Windows vía el mecanismo VT del punto 2).
+//   - Sin terminal (pipe) o con --json: UNA línea por CAMBIO (delta), no por
+//     tick; con --json, un objeto JSON por línea (JSONL).
+//   - Las filas que cambiaron se resaltan (con color si colorEnabled()) y
+//     debajo va el registro de eventos: 'hace 4 s: ses_db… pasó a WARNING'
+//     (máx 8 líneas, más reciente arriba), alimentado por las DELTAS entre
+//     la vista anterior y la nueva — TODO in-memory (req 8: el --live jamás
+//     escribe al buffer ni al datadir).
+//   - Cabecera con la salud del daemon (SaludDaemon/TextoCabecera del punto
+//     1, sondeada FRESCA en cada ciclo): si el daemon cae entre refrescos,
+//     el ciclo siguiente lo muestra; si la lectura falla, se mantienen los
+//     últimos datos con su edad (aviso visible).
+//   - Req 7: en cada ciclo la conexión readonly se ABRE, LEE y CIERRA
+//     (dentro de computeStatusHot) — nada sostenido entre ciclos; los
+//     checkpoints del WAL del daemon (60 s) no quedan bloqueados (D5).
+//
+// Fuera de alcance (post-hito): la interacción por teclado; el --live es
+// solo lectura + Ctrl+C. Es LECTOR puro: sin buffer devuelve un error claro
+// pidiendo `agentwatch watch` (nunca dispara el barrido frío — test de
+// reposo del encargo).
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"agentwatch/internal/config"
+	"agentwatch/internal/paths"
+)
+
+// Defaults y topes del --live (prescripción del punto 4).
+const (
+	liveIntervalDefault = 2 * time.Second
+	liveIntervalMin     = 500 * time.Millisecond
+	liveMaxEventos      = 8 // líneas del registro de eventos en pantalla
+)
+
+// errInterrumpido marca la salida por Ctrl+C/SIGTERM: salida LIMPIA (exit 0)
+// con la terminal restaurada (el restore corre en el defer de runStatusLive).
+var errInterrumpido = errors.New("live: interrumpido")
+
+// resolverInterval aplica la prescripción del punto 4: default 2 s, mínimo
+// 500 ms. Decisión documentada: valores menores se recalcan con aviso (no
+// error) — un script que pida 100 ms sigue obteniendo la vista, sin un
+// refresco que martillee el buffer.
+func resolverInterval(raw string, stderr io.Writer) (time.Duration, error) {
+	if strings.TrimSpace(raw) == "" {
+		return liveIntervalDefault, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("--interval %q no es una duración (p. ej. 2s, 1500ms): %w", raw, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("--interval %q debe ser positivo (p. ej. 2s)", raw)
+	}
+	if d < liveIntervalMin {
+		fmt.Fprintf(stderr, "aviso: --interval %s es menor que el mínimo %s — se recalca a %s\n", humanDur(d), humanDur(liveIntervalMin), humanDur(liveIntervalMin))
+		d = liveIntervalMin
+	}
+	return d, nil
+}
+
+// ---------------------------------------------------------------- deltas
+
+// eventoVivo es UNA transición detectada entre dos ciclos (req 8): la
+// entrada del registro de eventos en pantalla y la línea del modo delta.
+// Vive SOLO en memoria — el --live jamás escribe al buffer ni al datadir.
+type eventoVivo struct {
+	AtMS        int64  `json:"ts_ms"`
+	Tipo        string `json:"tipo"` // "estado" (contrato §1.5) | "daemon"
+	AgenteID    string `json:"agent_id,omitempty"`
+	Harness     string `json:"harness,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	De          string `json:"from,omitempty"`
+	A           string `json:"to"`
+	Motivo      string `json:"reason,omitempty"`
+}
+
+// texto redacta el evento ('hace 4 s: ses_db… pasó a WARNING', req 5) — el
+// MISMO texto sirve al registro en pantalla y a las líneas del modo delta.
+func (e eventoVivo) texto(nowMS int64) string {
+	cuando := humanAgo(e.AtMS, nowMS)
+	if e.Tipo == "daemon" {
+		return fmt.Sprintf("%s: el daemon pasó a %s", cuando, e.A)
+	}
+	nombre := e.DisplayName
+	if nombre == "" {
+		nombre = truncate(nativeID(e.AgenteID), 28)
+	}
+	return fmt.Sprintf("%s: %s pasó a %s", cuando, nombre, colorEstado(e.A))
+}
+
+// difEstados compara la vista anterior con la nueva (req 8): UN evento por
+// transición de estado/motivo (§1.5) de un agente presente en AMBAS vistas.
+// Los agentes que entran o salen de la ventana activa NO son transiciones
+// (el --window es un filtro de presentación, no un estado del agente); los
+// tokens/costo se refrescan en la tabla sin ser eventos (el delta es de
+// ESTADO — 'una línea por cambio', req 4/5).
+func difEstados(prev, cur *StatusView) []eventoVivo {
+	if prev == nil || cur == nil {
+		return nil
+	}
+	planas := func(v *StatusView) map[string]*AgentStatus {
+		m := map[string]*AgentStatus{}
+		var walk func(as []*AgentStatus)
+		walk = func(as []*AgentStatus) {
+			for _, a := range as {
+				m[a.AgentID] = a
+				walk(a.Children)
+			}
+		}
+		walk(v.Agents)
+		return m
+	}
+	antes, ahora := planas(prev), planas(cur)
+	var out []eventoVivo
+	for id, a := range ahora {
+		b, ok := antes[id]
+		if !ok {
+			continue
+		}
+		if b.Estado != a.Estado || b.Reason != a.Reason {
+			out = append(out, eventoVivo{
+				AtMS:        cur.GeneratedAtMS,
+				Tipo:        "estado",
+				AgenteID:    a.AgentID,
+				Harness:     a.Harness,
+				DisplayName: a.DisplayName,
+				De:          b.Estado,
+				A:           a.Estado,
+				Motivo:      a.Reason,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].AgenteID < out[j].AgenteID })
+	return out
+}
+
+// difSalud detecta el cambio de salud del daemon entre ciclos (req 6): el
+// daemon que cae entre refrescos aparece como evento en el ciclo siguiente
+// ('el daemon pasó a no corriendo (…)').
+func difSalud(prev string, sal SaludDaemon) (eventoVivo, bool) {
+	cur := sal.lockResumen()
+	if prev != "" && prev != cur {
+		return eventoVivo{AtMS: sal.NowMS, Tipo: "daemon", De: prev, A: cur}, true
+	}
+	return eventoVivo{}, false
+}
+
+// ---------------------------------------------------------------- estado
+
+// liveVista es el estado del --live entre ciclos (todo in-memory; req 8).
+type liveVista struct {
+	ps        paths.PathSet
+	cfg       config.Config
+	opts      StatusOptions
+	window    time.Duration
+	interval  time.Duration
+	out       io.Writer   // modo delta (pipe/JSONL)
+	errw      io.Writer   // avisos (stderr)
+	screen    *liveScreen // nil = modo delta (pipe, --json, consola sin VT)
+	now       func() time.Time
+	prev      *StatusView
+	prevSalud string
+	ultSal    SaludDaemon // el sondeo del último ciclo (fresco, req 6)
+	ultimos   time.Time   // instante de la última vista buena (edad de los datos)
+	ultErr    string      // aviso vigente (lectura fallida; en pantalla)
+	ultAviso  string      // último aviso EMITIDO a stderr (anti-spam, modo delta)
+	eventos   []eventoVivo
+}
+
+// ciclo ejecuta UN ciclo del --live: sondea la salud del daemon (fresca,
+// req 6), construye la vista con la MISMA lógica del camino caliente
+// (computeStatusHot: abre/lee/cierra la conexión readonly, req 7) y produce
+// la salida del modo correspondiente. Un error de lectura NO mata la vista:
+// se avisa y se mantienen los últimos datos con su edad.
+func (lv *liveVista) ciclo(ctx context.Context) error {
+	now := lv.now()
+	sal, perr := sondearSaludDaemon(lv.ps, lv.cfg, now, 0)
+	daemonSt := daemonStatusDe(sal, perr)
+	view, err := computeStatusHot(ctx, lv.ps, lv.cfg, lv.opts, sal, daemonSt, lv.window, now)
+	if err != nil {
+		aviso := fmt.Sprintf("lectura del buffer falló: %v — %s", err, lv.edadDatos(now.UnixMilli()))
+		lv.ultErr = aviso
+		if lv.screen != nil {
+			lv.renderFrame(now, nil, nil) // la pantalla mantiene el último estado + el aviso
+		} else if aviso != lv.ultAviso {
+			// Anti-spam en pipe: el aviso solo se emite cuando cambia.
+			lv.ultAviso = aviso
+			fmt.Fprintln(lv.errw, "live: "+aviso)
+		}
+		return nil
+	}
+	lv.ultErr = ""
+	lv.ultAviso = ""
+
+	evts := difEstados(lv.prev, view)
+	sal.LastSampleMS = view.LastSampleMS
+	if e, ok := difSalud(lv.prevSalud, sal); ok {
+		evts = append(evts, e)
+	}
+	lv.ultSal = sal
+	lv.prev = view
+	lv.prevSalud = sal.lockResumen()
+	lv.ultimos = now
+
+	// Registro de eventos (req 5): más reciente ARRIBA, tope liveMaxEventos.
+	if len(evts) > 0 {
+		lv.eventos = append(evts, lv.eventos...)
+		if len(lv.eventos) > liveMaxEventos {
+			lv.eventos = lv.eventos[:liveMaxEventos]
+		}
+	}
+
+	if lv.screen != nil {
+		lv.renderFrame(now, view, evts)
+	} else {
+		for _, e := range evts {
+			lv.escribirDelta(e)
+		}
+	}
+	return nil
+}
+
+// edadDatos es la edad de los datos EN PANTALLA (req 6): "de hace 2s" o
+// "sin datos en pantalla aún" cuando ningún ciclo llegó a leer.
+func (lv *liveVista) edadDatos(nowMS int64) string {
+	if lv.ultimos.IsZero() {
+		return "sin datos en pantalla aún"
+	}
+	return "de " + humanAgo(lv.ultimos.UnixMilli(), nowMS)
+}
+
+// escribirDelta emite UNA línea por CAMBIO (req 4): en pipe, la línea humana
+// del evento; con --json, un objeto JSON por línea (JSONL compacto).
+func (lv *liveVista) escribirDelta(e eventoVivo) {
+	if lv.opts.JSON {
+		_ = json.NewEncoder(lv.out).Encode(e)
+		return
+	}
+	fmt.Fprintln(lv.out, e.texto(lv.now().UnixMilli()))
+}
+
+// renderFrame escribe el frame completo del --live (req 3/5/6): cabecera con
+// la salud del daemon (TextoCabecera del punto 1), bloque de resumen
+// (resumenStatus), tabla con las filas cambiadas resaltadas
+// (buildStatusTable), registro de eventos y pie con la edad de los datos.
+// El refresco es cursor-home + clear-below DENTRO de la pantalla alterna —
+// JAMÁS \x1b[2J (limpiar la pantalla entera está prohibido, req 3).
+func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []eventoVivo) {
+	if lv.screen == nil {
+		return
+	}
+	nowMS := now.UnixMilli()
+	sal := lv.ultSal
+	sal.NowMS = nowMS
+	var b strings.Builder
+	b.WriteString(seqCursorHome)
+	fmt.Fprintf(&b, "agentwatch status --live — cada %s — ventana %s — %s\n", humanDur(lv.interval), humanDur(lv.window), sal.TextoCabecera())
+	if view == nil {
+		// Lectura fallida: se mantienen los últimos datos (si los hubo) con
+		// su edad y el aviso visible (req 6: honestidad sobre datos viejos).
+		if lv.ultErr != "" {
+			fmt.Fprintln(&b, "aviso: "+lv.ultErr)
+		}
+	} else {
+		resumenStatus(&b, view)
+		cambID := map[string]bool{}
+		for _, e := range cambios {
+			if e.Tipo == "estado" {
+				cambID[e.AgenteID] = true
+			}
+		}
+		buildStatusTable(view, sal, cambID).render(&b)
+	}
+	if len(lv.eventos) > 0 {
+		fmt.Fprintln(&b, "\neventos:")
+		for _, e := range lv.eventos {
+			fmt.Fprintf(&b, "  %s\n", e.texto(nowMS))
+		}
+	}
+	fmt.Fprintln(&b)
+	if lv.ultimos.IsZero() {
+		fmt.Fprintln(&b, "(sin datos aún · Ctrl+C para salir)")
+	} else {
+		fmt.Fprintf(&b, "(datos de %s · Ctrl+C para salir)\n", humanAgo(lv.ultimos.UnixMilli(), nowMS))
+	}
+	if lv.ultErr != "" && view != nil {
+		fmt.Fprintln(&b, "aviso: "+lv.ultErr)
+	}
+	b.WriteString(seqClearBelow) // SOLO desde el cursor hacia abajo (req 3)
+	lv.screen.escribir(b.String())
+}
+
+// ---------------------------------------------------------------- bucle
+
+// runStatusLive es el punto de entrada del --live: resuelve el modo de
+// salida (pantalla alterna vs delta), arma la captura de Ctrl+C/SIGTERM y
+// corre el bucle. Devuelve (exit, última vista, error): exit 0 en la salida
+// por señal (terminal ya restaurada); error solo en el arranque (sin buffer).
+func runStatusLive(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, interval time.Duration, out *os.File, stderr io.Writer) (int, *StatusView, error) {
+	if !fileExists(ps.Buffer) {
+		return 1, nil, fmt.Errorf("--live es lector puro del buffer y %s no existe: corre `agentwatch watch` primero (la vista en vivo no ejecuta el barrido frío del one-shot)", ps.Buffer)
+	}
+	lv := &liveVista{
+		ps:       ps,
+		cfg:      cfg,
+		opts:     opts,
+		window:   ventanaStatus(opts, cfg),
+		interval: interval,
+		out:      out,
+		errw:     stderr,
+		now:      opts.now,
+	}
+	// Modo de salida (req 3/4): pantalla alterna SOLO con terminal y sin
+	// --json (un JSONL de deltas no tiene sentido en una pantalla que se
+	// reescribe); pipe, --json o consola legacy → una línea por cambio.
+	if !opts.JSON {
+		lv.screen = nuevaLiveScreen(out)
+		if lv.screen == nil && isTTY(out) {
+			fmt.Fprintln(stderr, "aviso: la consola no soporta secuencias VT (o el color está degradado) — modo delta: una línea por cambio")
+		}
+	}
+
+	// Ctrl+C / SIGTERM (req 3): la señal termina la ESPERA del bucle y la
+	// salida limpia — la restauración de la terminal corre en el defer de
+	// correrLive en TODAS las rutas (señal, contexto, error fatal).
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigc)
+	wait := func(d time.Duration) error {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-sigc:
+			return errInterrumpido
+		case <-t.C:
+			return nil
+		}
+	}
+	exit, view, err := correrLive(ctx, lv, wait, 0)
+	if err != nil {
+		return 1, view, err
+	}
+	return exit, view, nil
+}
+
+// correrLive es el bucle del --live (separable para tests: `wait` inyectable
+// y tope de ciclos — 0 = hasta señal/contexto, producción). El bucle es
+// SECUENCIAL (req de arrastre): un ciclo nuevo NUNCA arranca antes de que el
+// anterior termine — si un ciclo dura más que --interval, se ENCADENA (el
+// siguiente corre en cuanto termina el anterior) y jamás se acumulan
+// lectores en paralelo.
+func correrLive(ctx context.Context, lv *liveVista, wait func(time.Duration) error, maxCycles int) (int, *StatusView, error) {
+	// Entrada y restauración de la terminal (req 3) aquí, en el bucle: el
+	// defer corre en TODAS las salidas — Ctrl+C/SIGTERM, contexto o error —
+	// y sobre *liveScreen nil es no-op (modo delta).
+	lv.screen.enter()
+	defer lv.screen.restore()
+	for ciclo := 1; ; ciclo++ {
+		if err := lv.ciclo(ctx); err != nil {
+			return 1, lv.prev, err
+		}
+		if maxCycles > 0 && ciclo >= maxCycles {
+			return 0, lv.prev, nil
+		}
+		if err := wait(lv.interval); err != nil {
+			// Ctrl+C / SIGTERM / contexto: salida limpia (exit 0).
+			return 0, lv.prev, nil
+		}
+	}
+}

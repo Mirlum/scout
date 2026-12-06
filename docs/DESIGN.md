@@ -711,6 +711,33 @@ agentwatch status [--harness ID] [--json] [--with-paths] [--all]
     solo rige `working_directory` (jamás `display_name`, que no tiene flag propio).
     Sin buffer previo: ejecuta un ciclo one-shot en-proceso antes de responder (camino frío, §13).
 
+agentwatch status --live [--interval 2s] [+ flags de status]
+    Vista en vivo (v1.6, punto 4 del encargo del propietario): REFRESCA la MISMA vista de
+    status cada `--interval` (default 2 s; mínimo 500 ms — los valores menores se RECALCAN
+    con aviso, decisión documentada: el tope es lo que protege, no un error). Refresco
+    LOCAL: sin red, sin loopback, sin teclado (post-hito) — LECTOR puro del buffer. En
+    cada ciclo la conexión readonly se ABRE, LEE y CIERRA (req 7, D5): jamás sostenida
+    entre ciclos — los checkpoints PASSIVE del WAL del daemon (60 s) no quedan bloqueados
+    (tests de reposo y WAL acotado, §9.3).
+    Con terminal: PANTALLA ALTERNA (alternate screen buffer; elección documentada: el
+    contenido del usuario queda intacto durante y después) con refresco por ciclo
+    cursor-home + clear-below (\x1b[H + \x1b[0J) — JAMÁS limpieza de pantalla entera.
+    Al salir (Ctrl+C/SIGTERM incluido) la terminal se RESTAURA en las 3 plataformas:
+    cursor visible, buffer primario y en Windows el modo de consola guardado al entrar
+    (el MISMO mecanismo VT del punto 2: SetConsoleMode/ENABLE_VIRTUAL_TERMINAL_PROCESSING).
+    Sin terminal (pipe) o con --json: UNA línea por CAMBIO (delta), no por tick — JSONL
+    con --json. El delta es del CONTRATO §1.5 (estado+motivo) y de la salud del daemon;
+    los agentes que entran/salen de la ventana activa no son transiciones.
+    En pantalla: filas cambiadas RESALTADAS (solo con color — colorEnabled, punto 2) y
+    registro de eventos alimentado por las DELTAS entre ciclos (todo in-memory, req 8:
+    el --live jamás escribe al buffer ni al datadir; máx 8 líneas, más reciente arriba:
+    'hace 4 s: ses_db… pasó a WARNING'). Cabecera con la salud del daemon (SaludDaemon/
+    TextoCabecera del punto 1, sondeada FRESCA en cada ciclo): el daemon que cae entre
+    refrescos se anuncia en el ciclo siguiente; si la lectura falla se mantienen los
+    últimos datos con su edad. Respeta --color, --with-paths, --json, --harness,
+    --estado, --agent, --window y --all de status. Sin buffer: error claro pidiendo
+    `agentwatch watch` — el --live NUNCA ejecuta el barrido frío (es lectora pura).
+
 agentwatch doctor [--json] [--privacy]
     Chequeos activos: rutas por OS resueltas o no, permisos de lectura efectivos (incl.
     los tres archivos .db/-wal/-shm de las BD de harness, D2),
