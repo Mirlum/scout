@@ -284,7 +284,8 @@ func TestStatusUmbralConRelojInyectado(t *testing.T) {
 
 // TestDoctorYStatusCoincidenEnDaemon (A3 de aceptación): el diagnóstico del
 // daemon es EL MISMO en doctor y status (SaludDaemon, salud.go) — comparados
-// contra el MISMO fixture de lock/lockfile en tres escenarios.
+// contra el MISMO fixture de lock/lockfile en cuatro escenarios (el cuarto es
+// el camino de ERROR del sondeo del lock).
 func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	fresh := func(ps paths.PathSet) {
 		ms := time.Now().UnixMilli()
@@ -376,6 +377,45 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	}
 	if view3.Agents[0].Estado != "UNKNOWN" || view3.Agents[0].Reason != "stale" {
 		t.Fatalf("status con muestra vieja=(%s,%s), want (UNKNOWN, stale) — doctor y status deben coincidir", view3.Agents[0].Estado, view3.Agents[0].Reason)
+	}
+
+	// (4) Sondeo del lock QUE FALLA (lockfile ilegible: un directorio ocupa
+	// daemon.lock — ReadFile/OpenFile fallan en TODOS los OS) + muestra
+	// VIEJA: el camino de ERROR también unifica (regresión de 5cf681c — el
+	// struct parcial de sondearSaludDaemon mantiene la frescura computable
+	// aunque el probe del lock falle: el error afecta al diagnóstico del
+	// LOCK, no a C1). Doctor: WARN "sondeo no disponible" en liveness y
+	// WARN stale en frescura — NUNCA el OK "última muestra nunca" que
+	// ocultaba el stale real; status: UNKNOWN stale (coinciden).
+	ps4 := tmpPathSet(t)
+	viejo(ps4)
+	if err := os.Mkdir(ps4.DaemonLock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	checks4, _, err := runDoctor(context.Background(), ps4, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liv4 := checkDe(checks4, "lock/liveness (C2)")
+	if liv4.State != CheckWARN || !strings.Contains(liv4.Detail, "sondeo no disponible") {
+		t.Fatalf("doctor liveness con sondeo roto = %+v (want WARN sondeo no disponible)", liv4)
+	}
+	fre4 := checkDe(checks4, "frescura (C1)")
+	if fre4.State != CheckWARN || !strings.Contains(fre4.Detail, "más vieja que stale_after") {
+		t.Fatalf("doctor frescura en el camino de error = %+v (want WARN stale_after; el OK \"última muestra nunca\" ocultaría el stale real)", fre4)
+	}
+	exit4, view4, tabla4, _ := runStatusCaptured(t, ps4, defaultCfg(), StatusOptions{})
+	if exit4 != 3 {
+		t.Fatalf("status con sondeo roto + muestra vieja: exit=%d, want 3", exit4)
+	}
+	if view4.Daemon.Running || !strings.Contains(view4.Daemon.Reason, "sondeo del lock no disponible") {
+		t.Fatalf("status daemon=%+v (want running=false + motivo honesto del sondeo roto, C2)", view4.Daemon)
+	}
+	if view4.Agents[0].Estado != "UNKNOWN" || view4.Agents[0].Reason != "stale" {
+		t.Fatalf("status con sondeo roto + muestra vieja = (%s,%s), want (UNKNOWN, stale) — la unificación se mantiene en el camino de error", view4.Agents[0].Estado, view4.Agents[0].Reason)
+	}
+	if !strings.Contains(tabla4, "sondeo no disponible") || !strings.Contains(tabla4, "última muestra hace") {
+		t.Fatalf("cabecera sin el diagnóstico honesto del sondeo roto + la última muestra real:\n%s", strings.SplitN(tabla4, "\n", 2)[0])
 	}
 }
 

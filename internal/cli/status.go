@@ -186,15 +186,19 @@ func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts St
 	// muestra) la completa el camino caliente/frío sobre esta misma
 	// evaluación.
 	sal, err := sondearSaludDaemon(ps, cfg, opts.now(), 0)
-	if err != nil {
-		return 1, nil, err
-	}
 	daemonSt := DaemonStatus{
 		Running:   sal.Running,
 		LockPath:  sal.Probe.Path,
 		HolderPID: sal.Probe.HolderPID,
 		PIDAlive:  sal.Probe.PIDAlive,
 		Reason:    sal.Probe.ReasonText(),
+	}
+	if err != nil {
+		// Sondeo del lock no disponible (permisos/IO en el lockfile): el
+		// diagnóstico del LOCK es honesto (C2) y la frescura (C1) sigue
+		// evaluable con el struct parcial (salud.go) — el reporte NO se
+		// aborta (unificación con doctor también en el camino de error).
+		daemonSt.Reason = "sondeo del lock no disponible: " + err.Error()
 	}
 
 	window := opts.Window
@@ -291,7 +295,17 @@ func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts
 			LastSampleMS: v.SampleTS,
 			LastSeenMS:   v.LastSeen,
 		}
-		par := evalEstadoInRead(v.SampleEstado, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonSt.Running)
+		// C1 en lectura: "daemon muerto" SOLO se afirma con un sondeo
+		// CONCLUYENTE. Con el sondeo no disponible (ProbeErr, permisos/IO
+		// en el lockfile) no se aplica daemon_not_running — decide la
+		// frescura de la muestra (UNKNOWN stale si venció stale_after),
+		// el MISMO criterio que doctor reporta (unificación también en el
+		// camino de error).
+		daemonVivo := daemonSt.Running
+		if sal.ProbeErr != nil {
+			daemonVivo = true
+		}
+		par := evalEstadoInRead(v.SampleEstado, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonVivo)
 		a.Estado, a.Reason = string(par.Estado()), par.Motivo()
 		if v.HasSample {
 			a.Confidence = v.SampleConfidence

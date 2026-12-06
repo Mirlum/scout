@@ -29,22 +29,31 @@ type SaludDaemon struct {
 	LastSampleMS int64            // epoch ms de la ÚLTIMA muestra del buffer (0 = sin muestras)
 	NowMS        int64            // epoch ms del instante de la evaluación (reloj inyectable en status)
 	StaleAfter   time.Duration    // config thresholds.stale_after (C1)
+	ProbeErr     error            // el sondeo del lock NO fue concluyente (permisos/IO en el lockfile); nil = sondeo OK
 }
 
 // sondearSaludDaemon construye el diagnóstico compartido: ProbeLock (C2, sin
 // tomar el lock) + los umbrales de frescura (C1).
+//
+// Si ProbeLock falla (permisos/IO en el lockfile) el struct se devuelve
+// PARCIAL junto al error: el error del probe afecta al diagnóstico del LOCK
+// (C2 — lo reportan lockResumen/livenessDetalle como "sondeo no
+// disponible"), NO a la frescura (C1) — son diagnósticos INDEPENDIENTES y
+// la frescura es computable con el struct parcial. Devolverlo vacío
+// descartaría el newest ya computado y la frescura caería en "última
+// muestra nunca" (Stale()=false → OK en doctor), ocultando el WARN real de
+// stale (regresión del camino de error de 5cf681c).
 func sondearSaludDaemon(ps paths.PathSet, cfg config.Config, now time.Time, newestSampleMS int64) (SaludDaemon, error) {
 	probe, err := daemon.ProbeLock(ps.DaemonLock)
-	if err != nil {
-		return SaludDaemon{}, err
-	}
-	return SaludDaemon{
+	sal := SaludDaemon{
 		Probe:        probe,
 		Running:      probe.Running(),
 		LastSampleMS: newestSampleMS,
 		NowMS:        now.UnixMilli(),
 		StaleAfter:   cfg.Thresholds.StaleAfter.D(),
-	}, nil
+		ProbeErr:     err,
+	}
+	return sal, err
 }
 
 // Stale informa si la última muestra venció stale_after (C1): el MISMO
@@ -59,6 +68,12 @@ func (s SaludDaemon) Stale() bool {
 //	daemon vivo (PID X) / no corriendo (PID X muerto / lock huérfano) /
 //	no corriendo (sin archivo de lock) / no corriendo (lock libre).
 func (s SaludDaemon) lockResumen() string {
+	// Sondeo no concluyente (permisos/IO en el lockfile): NO se afirma ni
+	// "vivo" ni "no corriendo" (reporte honesto, ADR-0008) — lo único
+	// verificable es el error del sondeo mismo.
+	if s.ProbeErr != nil {
+		return "sondeo no disponible (" + s.ProbeErr.Error() + ")"
+	}
 	switch {
 	case s.Running:
 		return fmt.Sprintf("vivo (PID %d)", s.Probe.HolderPID)
