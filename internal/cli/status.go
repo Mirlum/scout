@@ -54,7 +54,6 @@ type StatusOptions struct {
 	Agent   string
 	Window  time.Duration // 0 = config status.active_window
 	All     bool          // --all (X2): todas las sesiones, fuera de ventana también
-	Colors  bool
 	Clock   Clock
 }
 
@@ -152,7 +151,9 @@ func newStatusCmd() *cobra.Command {
 				return err
 			}
 			opts.JSON, _ = c.Flags().GetBool("json")
-			opts.Colors = colorsEnabled(c, cfg, os.Stdout)
+			// Mecanismo ÚNICO de color (color.go): resuelto UNA vez aquí; el
+			// render consulta colorEnabled() — nada de opts.Colors.
+			setupColorMode(c, cfg, os.Stdout)
 			if w, _ := c.Flags().GetString("window"); strings.TrimSpace(w) != "" {
 				d, perr := time.ParseDuration(w)
 				if perr != nil {
@@ -175,7 +176,6 @@ func newStatusCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filtra por substring del id de agente")
 	cmd.Flags().String("window", "", "override de status.active_window (A3; p. ej. 2h)")
 	cmd.Flags().BoolVar(&opts.All, "all", false, "muestra TODAS las sesiones raíz e hijas, fuera de la ventana activa también (X2)")
-	cmd.Flags().String("color", "", "colores por estado: auto|on|off (default de config)")
 	return cmd
 }
 
@@ -558,7 +558,7 @@ func renderStatus(w *os.File, view *StatusView, opts StatusOptions, sal SaludDae
 		renderStatusJSON(w, view)
 		return
 	}
-	renderStatusTable(w, view, opts.Colors, sal)
+	renderStatusTable(w, view, sal)
 }
 
 func renderStatusJSON(w *os.File, view *StatusView) {
@@ -567,7 +567,7 @@ func renderStatusJSON(w *os.File, view *StatusView) {
 	_ = enc.Encode(view)
 }
 
-func renderStatusTable(w *os.File, view *StatusView, colors bool, sal SaludDaemon) {
+func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
 	nowMS := view.GeneratedAtMS
 	// Cabecera (req 3): la MISMA salud del daemon que doctor evalúa
 	// (SaludDaemon — salud.go: una sola lógica, no dos).
@@ -600,7 +600,7 @@ func renderStatusTable(w *os.File, view *StatusView, colors bool, sal SaludDaemo
 	// estado en la tabla. Columna compacta: el motivo se trunca con "…" y la
 	// versión COMPLETA está en --json (reason/confidence, campos completos).
 	t := newTable("AGENTE", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "RAÍZ", "ÚLTIMA MUESTRA")
-	t.setColorFn(2, func(v string) string { return colorEstado(colors, v) })
+	t.setColorFn(2, colorEstado)
 	cell := func(a *AgentStatus) []string {
 		return []string{
 			truncate(nativeID(a.AgentID), 28), a.Harness, a.Estado,

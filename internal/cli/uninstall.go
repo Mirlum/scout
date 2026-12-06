@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"agentwatch/internal/config"
 	"agentwatch/internal/daemon"
 	"agentwatch/internal/paths"
 	gopsprocess "github.com/shirou/gopsutil/v4/process"
@@ -51,6 +52,9 @@ func newUninstallCmd() *cobra.Command {
      exige confirmación interactiva ('y') o --yes para scripts.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			opts.JSON, _ = c.Flags().GetBool("json")
+			// uninstall no carga config (D8): modo auto con el flag --color
+			// del root (mecanismo ÚNICO de color, color.go).
+			setupColorMode(c, config.Config{}, os.Stdout)
 			steps, err := runUninstall(opts, c.InOrStdin(), os.Stdout)
 			renderSteps(os.Stdout, "uninstall", steps, opts.JSON, err != nil)
 			return err

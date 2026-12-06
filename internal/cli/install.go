@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 
+	"agentwatch/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -41,6 +42,10 @@ func newInstallCmd() *cobra.Command {
 Idempotente: correrlo de nuevo actualiza el binario si es más nuevo.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			opts.JSON, _ = c.Flags().GetBool("json")
+			// install no carga config (D8): modo auto con el flag --color del
+			// root (mecanismo ÚNICO de color, color.go — renderSteps consulta
+			// colorEnabled()).
+			setupColorMode(c, config.Config{}, os.Stdout)
 			steps, err := runInstall(opts)
 			renderSteps(os.Stdout, "install", steps, opts.JSON, err != nil)
 			return err

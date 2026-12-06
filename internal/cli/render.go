@@ -1,9 +1,10 @@
 package cli
 
 // Render de salida de la CLI (§7): tabla de texto (sin dependencias — el
-// binario no habla con nadie, §8.2), colores por estado SOLO si TTY
-// (OK verde, WARNING amarillo, CRITICAL rojo, UNKNOWN gris) y formato humano
-// de números y tiempos.
+// binario no habla con nadie, §8.2), colores por estado según el mecanismo
+// ÚNICO de color (color.go: colorEnabled — terminal + NO_COLOR/TERM=dumb +
+// VT en Windows) con OK verde, WARNING amarillo, CRITICAL rojo, UNKNOWN gris,
+// y formato humano de números y tiempos.
 
 import (
 	"fmt"
@@ -21,10 +22,12 @@ const (
 	ansiGray   = "\x1b[90m"
 )
 
-// colorEstado pinta el estado (§7: OK/WARNING/CRITICAL/UNKNOWN).
-func colorEstado(on bool, estado string) string {
+// colorEstado pinta el estado (§7: OK/WARNING/CRITICAL/UNKNOWN). La decisión
+// de color NO se pasa por parámetro: consulta la ÚNICA puerta (colorEnabled,
+// color.go) resuelta una vez por ejecución.
+func colorEstado(estado string) string {
 	s := strings.ToUpper(estado)
-	if !on {
+	if !colorEnabled() {
 		return s
 	}
 	switch strings.ToUpper(estado) {

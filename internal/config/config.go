@@ -101,7 +101,9 @@ type StatusConfig struct {
 	// margen de render.
 	ColdScanTimeout Duration `toml:"cold_scan_timeout"`
 	// Colors: colores por estado en la salida de status/doctor:
-	// "auto" (default: colores SOLO si stdout es TTY), "on", "off".
+	// "auto" (default: colores SOLO en TTY, sin NO_COLOR ni TERM=dumb, y con
+	// el modo VT de la consola activado en Windows), "on", "off". El flag
+	// persistente --color del root (auto|always|never) lo pisa (color.go).
 	Colors string `toml:"colors"`
 	// ShowAll (X2): mostrar también las sesiones hijas fuera del anidamiento
 	// y agentes fuera de la ventana activa (`--all` de la CLI lo pisa).

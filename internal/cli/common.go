@@ -2,8 +2,8 @@ package cli
 
 // Helpers compartidos de los comandos status/doctor/export/watch (§7):
 // resolución de rutas + carga de config con el flag persistente --config,
-// detección de TTY para los colores por estado, y el sentinela de exit code
-// 3 (§7: "3 no instalado/parcial/UNKNOWN persistente").
+// detección de TTY (insumo del mecanismo único de color, color.go) y el
+// sentinela de exit code 3 (§7: "3 no instalado/parcial/UNKNOWN persistente").
 
 import (
 	"errors"
@@ -43,35 +43,14 @@ func resolvePathsAndConfig(cmd *cobra.Command) (paths.PathSet, config.Config, er
 	return ps, cfg, nil
 }
 
-// isTTY informa si el writer es una terminal (colores por estado, §7: "sin
-// color si pipe").
+// isTTY informa si el writer es una terminal (insumo del modo auto del
+// color, color.go; §7: "sin color si pipe").
 func isTTY(f *os.File) bool {
 	st, err := f.Stat()
 	if err != nil {
 		return false
 	}
 	return st.Mode()&os.ModeCharDevice != 0
-}
-
-// colorsEnabled resuelve el modo de color: config status.colors = auto|on|off
-// (auto: colores SOLO si stdout es TTY, §7), pisado por el flag --color del
-// comando si el usuario lo pasó.
-func colorsEnabled(cmd *cobra.Command, cfg config.Config, out *os.File) bool {
-	mode := strings.ToLower(strings.TrimSpace(cfg.Status.Colors))
-	if mode == "" {
-		mode = "auto"
-	}
-	if f := cmd.Flags().Lookup("color"); f != nil && f.Changed {
-		mode = strings.ToLower(strings.TrimSpace(f.Value.String()))
-	}
-	switch mode {
-	case "on", "always":
-		return true
-	case "off", "never":
-		return false
-	default:
-		return isTTY(out)
-	}
 }
 
 // fileExists informa si existe y NO es un directorio.

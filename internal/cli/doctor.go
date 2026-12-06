@@ -65,7 +65,6 @@ type Check struct {
 type DoctorOptions struct {
 	JSON    bool
 	Privacy bool
-	Colors  bool
 }
 
 func newDoctorCmd() *cobra.Command {
@@ -80,7 +79,8 @@ func newDoctorCmd() *cobra.Command {
 			}
 			opts.JSON, _ = c.Flags().GetBool("json")
 			opts.Privacy, _ = c.Flags().GetBool("privacy")
-			opts.Colors = colorsEnabled(c, cfg, os.Stdout)
+			// Mecanismo ÚNICO de color (color.go), compartido con status.
+			setupColorMode(c, cfg, os.Stdout)
 			checks, exit, err := runDoctor(c.Context(), ps, cfg, opts)
 			if err != nil {
 				return err
@@ -93,7 +93,6 @@ func newDoctorCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&opts.Privacy, "privacy", false, "imprime allowlist vigente, campos hasheados, huella hash_key_id y una muestra de attrs (§6.2)")
-	cmd.Flags().String("color", "", "colores por estado: auto|on|off (default de config)")
 	return cmd
 }
 
@@ -649,8 +648,9 @@ func checkPrivacy(ctx context.Context, b *checkBuilder, ps paths.PathSet, cfg co
 
 // renderSteps imprime el resumen accionable de install/uninstall (tabla
 // [ESTADO] paso: detalle) + las notas de cierre. En JSON codifica los pasos.
+// El color NO se decide aquí con isTTY: consulta la ÚNICA puerta
+// (colorEnabled, color.go) que el comando resolvió al arrancar.
 func renderSteps(w *os.File, cmdName string, steps []Check, asJSON, failed bool) {
-	colors := isTTY(w)
 	if asJSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
@@ -659,7 +659,7 @@ func renderSteps(w *os.File, cmdName string, steps []Check, asJSON, failed bool)
 	}
 	fmt.Fprintf(w, "\n== %s ==\n", cmdName)
 	for _, c := range steps {
-		fmt.Fprintf(w, "[%s] %s: %s\n", colorDoctorState(colors, c.State), c.Name, c.Detail)
+		fmt.Fprintf(w, "[%s] %s: %s\n", colorDoctorState(c.State), c.Name, c.Detail)
 	}
 	fmt.Fprintf(w, "%s: %d paso(s)\n", cmdName, len(steps))
 	switch {
@@ -688,14 +688,14 @@ func renderDoctor(w *os.File, checks []Check, opts DoctorOptions) {
 			group = c.Group
 			fmt.Fprintf(w, "\n== %s ==\n", group)
 		}
-		fmt.Fprintf(w, "[%s] %s: %s\n", colorDoctorState(opts.Colors, c.State), c.Name, c.Detail)
+		fmt.Fprintf(w, "[%s] %s: %s\n", colorDoctorState(c.State), c.Name, c.Detail)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintf(w, "doctor: %d check(s)\n", len(checks))
 }
 
-func colorDoctorState(on bool, s CheckState) string {
-	if !on {
+func colorDoctorState(s CheckState) string {
+	if !colorEnabled() {
 		return string(s)
 	}
 	switch s {
