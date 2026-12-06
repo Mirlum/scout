@@ -135,22 +135,22 @@ func TestOutboxKinds(t *testing.T) {
 // el acumulado de sesión JAMÁS entra (inflaría la ventana con el histórico).
 func TestBudgetEval(t *testing.T) {
 	b := Budget{WindowMS: 24 * 3_600_000, WarningTokens: 100, CriticalTokens: 1000, WarningCost: 1.0, CriticalCost: 10.0}
-	if estado, reason := BudgetEval(50, 0, b); estado != "" {
-		t.Fatalf("50 < warning(100): %s/%s", estado, reason)
+	if par, ok := BudgetEval(50, 0, b); ok {
+		t.Fatalf("50 < warning(100): %s/%s disparó", par.Estado(), par.Motivo())
 	}
-	if estado, reason := BudgetEval(900, 0, b); estado != model.EstadoWarning || reason != "presupuesto_warning" {
-		t.Fatalf("900 en ventana ≥ 100 warning: %s/%s", estado, reason)
+	if par, ok := BudgetEval(900, 0, b); !ok || par.Estado() != model.EstadoWarning || par.Motivo() != "presupuesto_warning" {
+		t.Fatalf("900 en ventana ≥ 100 warning: %s/%s", par.Estado(), par.Motivo())
 	}
-	if estado, reason := BudgetEval(1500, 0, b); estado != model.EstadoCritical || reason != "presupuesto_agotado" {
-		t.Fatalf("1500 en ventana ≥ 1000 critical: %s/%s", estado, reason)
+	if par, ok := BudgetEval(1500, 0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "presupuesto_agotado" {
+		t.Fatalf("1500 en ventana ≥ 1000 critical: %s/%s", par.Estado(), par.Motivo())
 	}
 	// Por costo.
-	if estado, reason := BudgetEval(0, 11.0, b); estado != model.EstadoCritical || reason != "presupuesto_agotado" {
-		t.Fatalf("costo 11 ≥ 10: %s/%s", estado, reason)
+	if par, ok := BudgetEval(0, 11.0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "presupuesto_agotado" {
+		t.Fatalf("costo 11 ≥ 10: %s/%s", par.Estado(), par.Motivo())
 	}
 	// Desactivado (WindowMS 0) y sin umbrales.
-	if estado, _ := BudgetEval(500, 0, Budget{}); estado != "" {
-		t.Fatalf("budget desactivado elevó el estado: %s", estado)
+	if par, _ := BudgetEval(500, 0, Budget{}); par.Estado() != "" {
+		t.Fatalf("budget desactivado elevó el estado: %s", par.Estado())
 	}
 }
 

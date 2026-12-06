@@ -229,47 +229,55 @@ func checkHashKey(b *checkBuilder, ps paths.PathSet, meta map[string]string, buf
 
 // ---------------------------------------------------------------- daemon (C2/C1)
 
+// checkDaemon evalúa la salud del daemon (C2/C1) vía SaludDaemon (salud.go):
+// la MISMA lógica que consume `status` para su cabecera y su campo daemon
+// (unificación: no dos lógicas de diagnóstico).
 func checkDaemon(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store.Store, now time.Time) {
 	g := "daemon"
-	probe, err := daemon.ProbeLock(ps.DaemonLock)
-	if err != nil {
-		b.add(g, "lock/liveness (C2)", CheckWARN, "sondeo no disponible: "+err.Error())
-	} else if probe.Running() {
-		b.add(g, "lock/liveness (C2)", CheckOK, probe.ReasonText())
-	} else {
-		b.add(g, "lock/liveness (C2)", CheckWARN, probe.ReasonText()+" — los estados en lectura serán UNKNOWN daemon_not_running (C1)")
-	}
-	// Frescura (C1): la última muestra del buffer vs stale_after.
-	if st == nil {
-		b.add(g, "frescura (C1)", CheckINFO, "sin buffer: sin muestras que evaluar")
-		return
-	}
-	views, err := st.LoadAgentViews(context.Background())
-	if err != nil {
-		b.add(g, "frescura (C1)", CheckWARN, "inventario no legible: "+err.Error())
-		return
-	}
+	// Frescura (C1): la última muestra del buffer vs stale_after (el insumo
+	// del diagnóstico compartido).
 	var newest int64
 	samples := 0
-	for _, v := range views {
-		if v.SampleTS > newest {
-			newest = v.SampleTS
-		}
-		if v.HasSample {
-			samples++
+	inventarioOK := true
+	if st != nil {
+		views, err := st.LoadAgentViews(context.Background())
+		if err != nil {
+			b.add(g, "frescura (C1)", CheckWARN, "inventario no legible: "+err.Error())
+			inventarioOK = false
+		} else {
+			for _, v := range views {
+				if v.SampleTS > newest {
+					newest = v.SampleTS
+				}
+				if v.HasSample {
+					samples++
+				}
+			}
 		}
 	}
-	if samples == 0 {
+	sal, err := sondearSaludDaemon(ps, cfg, now, newest)
+	switch {
+	case err != nil:
+		b.add(g, "lock/liveness (C2)", CheckWARN, "sondeo no disponible: "+err.Error())
+	case sal.Running:
+		b.add(g, "lock/liveness (C2)", CheckOK, sal.livenessDetalle())
+	default:
+		b.add(g, "lock/liveness (C2)", CheckWARN, sal.livenessDetalle())
+	}
+	// Frescura (C1) — la MISMA evaluación Stale() que status/evalEstadoInRead.
+	switch {
+	case st == nil:
+		b.add(g, "frescura (C1)", CheckINFO, "sin buffer: sin muestras que evaluar")
+	case !inventarioOK:
+		// ya reportado arriba (WARN del inventario)
+	case samples == 0:
 		b.add(g, "frescura (C1)", CheckINFO, "el buffer no tiene muestras todavía (corre `agentwatch watch --once` o el daemon)")
-		return
-	}
-	age := now.UnixMilli() - newest
-	if age > cfg.Thresholds.StaleAfter.DurationMs() {
-		b.add(g, "frescura (C1)", CheckWARN, fmt.Sprintf("la última muestra es más vieja que stale_after (%s): los estados en lectura serán UNKNOWN stale (C1) — corre el daemon para refrescar", humanDur(cfg.Thresholds.StaleAfter.D())))
-	} else {
+	case sal.Stale():
+		b.add(g, "frescura (C1)", CheckWARN, fmt.Sprintf("la última muestra es más vieja que stale_after (%s): los estados en lectura serán UNKNOWN stale (C1) — corre el daemon para refrescar", humanDur(sal.StaleAfter)))
+	default:
 		// humanAgo ya compone "hace X" — no repetirlo aquí (salida real:
 		// "última muestra hace 4m", no "hace hace 4m").
-		b.add(g, "frescura (C1)", CheckOK, fmt.Sprintf("última muestra %s (dentro de stale_after %s)", humanAgo(newest, now.UnixMilli()), humanDur(cfg.Thresholds.StaleAfter.D())))
+		b.add(g, "frescura (C1)", CheckOK, sal.frescuraDetalle())
 	}
 }
 

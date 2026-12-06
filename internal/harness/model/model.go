@@ -143,6 +143,122 @@ func UnknownReasons() []StatusReason {
 	}
 }
 
+// ---------------------------------------------------------------- EstadoConMotivo
+
+// EstadoConMotivo es el par (estado, motivo) INSEPARABLE del contrato §1.5.
+// Es la forma SANCIONADA de producir un estado: los campos no exportados
+// fuerzan a pasar por los constructors, y un estado no-OK SIN motivo es
+// IMPOSIBLE DE CONSTRUIR (en compilación, no en runtime):
+//
+//   - UNKNOWN solo sale de UnknownMotivado, que EXIGE un StatusReason tipado
+//     (uno de los cinco de §1.5): omitir el argumento no compila; pasar ""
+//     exige un cast explícito — evasión, no omisión — y el constructor la
+//     rechaza con panic (error de programación, como un índice fuera de
+//     rango).
+//   - OK/WARNING/CRITICAL salen de OKMotivado/WarningMotivado/
+//     CriticalMotivado, que EXIGEN pasar un motivo (omisión no compila);
+//     el motivo es libre (p. ej. "agent_turn_failed", motivo propio E1 de
+//     opencode) pero NO vacío (panics ante evasión) y nunca puede ser uno
+//     de los motivos tipados de UNKNOWN (§1.5: son honestidad del
+//     observador, no diagnóstico de régimen del agente).
+//
+// Sample (la representación plana de persistencia/JSON) conserva sus campos
+// para el escaneo de la BD; Validate SIGUE siendo la barrera en los límites
+// de E/S (BD, outbox). La invariante del contrato se garantiza AQUÍ, en el
+// punto donde el estado SE DECIDE.
+type EstadoConMotivo struct {
+	estado Estado
+	motivo string
+}
+
+// Estado devuelve el estado del par.
+func (p EstadoConMotivo) Estado() Estado { return p.estado }
+
+// Motivo devuelve el motivo del par (SIEMPRE no vacío, §1.5).
+func (p EstadoConMotivo) Motivo() string { return p.motivo }
+
+// motivoLibre valida un motivo libre (OK/WARNING/CRITICAL): no vacío y jamás
+// uno de los motivos tipados de UNKNOWN. Panic = evasión explícita, no dato.
+func motivoLibre(estado Estado, motivo string) string {
+	if strings.TrimSpace(motivo) == "" {
+		panic(fmt.Sprintf("model: estado %s SIN motivo — el estado sin motivo no es una muestra válida (§1.5): el constructor exige un motivo no vacío", estado))
+	}
+	if StatusReason(motivo).IsUnknownReason() {
+		panic(fmt.Sprintf("model: motivo %q de UNKNOWN en estado %s — los motivos UNKNOWN pertenecen SOLO a UNKNOWN (§1.5, C1)", motivo, estado))
+	}
+	return motivo
+}
+
+// OKMotivado construye un estado OK con su motivo libre (no vacío).
+func OKMotivado(motivo string) EstadoConMotivo {
+	return EstadoConMotivo{estado: EstadoOK, motivo: motivoLibre(EstadoOK, motivo)}
+}
+
+// WarningMotivado construye un estado WARNING con su motivo libre (no vacío).
+func WarningMotivado(motivo string) EstadoConMotivo {
+	return EstadoConMotivo{estado: EstadoWarning, motivo: motivoLibre(EstadoWarning, motivo)}
+}
+
+// CriticalMotivado construye un estado CRITICAL con su motivo libre
+// (no vacío; p. ej. "agent_turn_failed", motivo propio E1 de opencode).
+func CriticalMotivado(motivo string) EstadoConMotivo {
+	return EstadoConMotivo{estado: EstadoCritical, motivo: motivoLibre(EstadoCritical, motivo)}
+}
+
+// UnknownMotivado construye un estado UNKNOWN con uno de los CINCO
+// StatusReason tipados de §1.5 (omisión no compila; un cast con "" o con un
+// valor fuera de la lista PANICA: evasión, no omisión).
+func UnknownMotivado(r StatusReason) EstadoConMotivo {
+	if !r.IsUnknownReason() {
+		panic(fmt.Sprintf("model: UNKNOWN con motivo %q no válido: los motivos son %v (§1.5)", string(r), UnknownReasons()))
+	}
+	return EstadoConMotivo{estado: EstadoUnknown, motivo: string(r)}
+}
+
+// EstadoConMotivoPersistido reconstruye el par desde datos PERSISTIDOS (BD,
+// outbox) — la frontera externa: los valores no los decide este proceso, así
+// que un par inválido (estado sin motivo, UNKNOWN con motivo libre, motivo
+// UNKNOWN en estado de régimen) devuelve ERROR y el caller degrada con
+// honestidad (C1: nunca se presenta un estado sin motivo).
+func EstadoConMotivoPersistido(estado, motivo string) (EstadoConMotivo, error) {
+	e := Estado(estado)
+	if !e.Valid() {
+		return EstadoConMotivo{}, fmt.Errorf("estado %q fuera del contrato (§1.5): %v", estado, Estados())
+	}
+	if strings.TrimSpace(motivo) == "" {
+		return EstadoConMotivo{}, fmt.Errorf("estado %s persistido SIN motivo (§1.5: el estado sin motivo no es una muestra válida)", estado)
+	}
+	if e == EstadoUnknown && !StatusReason(motivo).IsUnknownReason() {
+		return EstadoConMotivo{}, fmt.Errorf("UNKNOWN persistido con motivo %q no válido: los motivos son %v (§1.5)", motivo, UnknownReasons())
+	}
+	if e != EstadoUnknown && StatusReason(motivo).IsUnknownReason() {
+		return EstadoConMotivo{}, fmt.Errorf("motivo %q de UNKNOWN persistido en estado %s (§1.5, C1)", motivo, e)
+	}
+	return EstadoConMotivo{estado: e, motivo: motivo}, nil
+}
+
+// ConSecundaria compone el motivo de PRESENTACIÓN (unificación de caminos,
+// C1): un motivo GLOBAL de lectura (daemon_not_running/stale) anula la
+// confianza de la muestra pero NO borra la causa específica persistida (A1) —
+// se preserva como SECUNDARIA en "primary + secondary". Solo tiene sentido
+// sobre UNKNOWN (panic si no: error de programación); una secundaria vacía o
+// igual a la primaria no compone nada.
+func (p EstadoConMotivo) ConSecundaria(secundaria StatusReason) EstadoConMotivo {
+	if p.estado != EstadoUnknown {
+		panic(fmt.Sprintf("model: ConSecundaria sobre estado %s — la composición solo aplica a UNKNOWN (C1)", p.estado))
+	}
+	if secundaria == "" || secundaria == StatusReason(p.motivo) {
+		return p
+	}
+	return EstadoConMotivo{estado: p.estado, motivo: p.motivo + " + " + string(secundaria)}
+}
+
+// Aplicar es la forma SANCIONADA de poblar Estado/Reason de una muestra a
+// partir del par tipado (la invariante viaja completa hacia la persistencia).
+func (s *Sample) Aplicar(p EstadoConMotivo) {
+	s.Estado, s.Reason = p.estado, p.motivo
+}
+
 // IsUnknownReason informa si r es uno de los cinco motivos de UNKNOWN (§1.5).
 func (r StatusReason) IsUnknownReason() bool {
 	switch r {

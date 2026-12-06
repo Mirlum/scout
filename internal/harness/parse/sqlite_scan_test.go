@@ -633,7 +633,7 @@ func TestR16JSON1Equivalencia(t *testing.T) {
 		if a.SessionID != b.SessionID || a.ModelID != b.ModelID || a.ModelProvider != b.ModelProvider || a.ModelVariant != b.ModelVariant {
 			t.Errorf("sesión %d difiere entre plan A y B: %+v vs %+v", i, a, b)
 		}
-		if a.Estado != b.Estado || a.Reason != b.Reason || a.PartsRunning != b.PartsRunning {
+		if a.Par != b.Par || a.PartsRunning != b.PartsRunning {
 			t.Errorf("sesión %d: estado/series difieren entre plan A y B", i)
 		}
 		if a.TokensInput != b.TokensInput || a.TokensOutput != b.TokensOutput || a.Cost != b.Cost {

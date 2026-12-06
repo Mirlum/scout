@@ -704,23 +704,22 @@ func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSO
 	// Estado (§1.5): el schema issue decide PRIMERO (honestidad — el estado
 	// derivado NO se inventa cuando el shape no es confiable); si no, la vida
 	// se deriva de los timestamps de las líneas (H5: sin registro terminal;
-	// "terminado" = mtime, que llega del watcher en el paso 4).
+	// "terminado" = mtime, que llega del watcher en el paso 4). El par
+	// EstadoConMotivo hace imposible un estado no-OK sin motivo.
+	var par model.EstadoConMotivo
 	switch {
 	case fr.Unreadable:
-		sample.Estado = model.EstadoUnknown
-		sample.Reason = string(model.ReasonSourceUnreadable)
+		par = model.UnknownMotivado(model.ReasonSourceUnreadable)
 	case res.SchemaIssue != "":
-		sample.Estado = model.EstadoUnknown
-		sample.Reason = string(res.SchemaIssue)
+		par = model.UnknownMotivado(res.SchemaIssue)
 	case st.LastSeenMS > 0 && nowMs-st.LastSeenMS <= s.th.ActiveAfter.Milliseconds():
-		sample.Estado = model.EstadoOK
-		sample.Reason = "actividad_reciente"
+		par = model.OKMotivado("actividad_reciente")
 	default:
 		// Sesión sin actividad dentro del umbral: reposo legítimo (§1.5 OK:
 		// "sin actividad esperada: el agente terminó su turno").
-		sample.Estado = model.EstadoOK
-		sample.Reason = "historica"
+		par = model.OKMotivado("historica")
 	}
+	sample.Aplicar(par)
 	if v, ok := redacted["message.model"].(string); ok {
 		sample.Model = v
 	}

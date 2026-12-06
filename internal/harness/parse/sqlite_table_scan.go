@@ -146,8 +146,7 @@ type SQLiteSession struct {
 	PartsRunning     int
 	ToolCalls        int
 	SeqLast          int64
-	Estado           model.Estado
-	Reason           string
+	Par              model.EstadoConMotivo // estado+motivo inseparables (§1.5)
 	Confidence       model.Confidence
 }
 
@@ -474,11 +473,11 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 		if res.SchemaIssue != "" {
 			// §1.5: UNKNOWN es honestidad — el estado derivado NO se inventa
 			// cuando el shape no es confiable; las métricas legibles siguen
-			// viajando (§1.1 principio 6).
-			sess.Estado = model.EstadoUnknown
-			sess.Reason = string(res.SchemaIssue)
+			// viajando (§1.1 principio 6). El motivo es el StatusReason
+			// tipado del issue (construcción imposible sin motivo).
+			sess.Par = model.UnknownMotivado(res.SchemaIssue)
 		} else {
-			sess.Estado, sess.Reason = deriveEstadoE1(sess, nowMs, s.th)
+			sess.Par = deriveEstadoE1(sess, nowMs, s.th)
 		}
 
 		fields := s.sessionFields(*sess, res, plan)
@@ -569,11 +568,10 @@ func (s *SQLiteScan) assemble(sess SQLiteSession, res *SQLiteScanResult, now tim
 	sample := model.Sample{
 		AgentID:    agentID,
 		Ts:         now.UnixMilli(),
-		Estado:     sess.Estado,
 		Confidence: sess.Confidence,
-		Reason:     sess.Reason,
 		Attrs:      map[string]any{},
 	}
+	sample.Aplicar(sess.Par) // estado+motivo del par tipado (§1.5)
 	if v, ok := redacted["model"].(string); ok {
 		sample.Model = v
 	}
@@ -629,24 +627,26 @@ func (s *SQLiteScan) assemble(sess SQLiteSession, res *SQLiteScanResult, now tim
 // "sigue en curso", y el fallo previo no se eleva por encima de esa señal.
 // El reorden (CRITICAL primero) se decide en el paso 4 SOLO si los fixtures
 // lo justifican; hoy se documenta el comportamiento, no se cambia.
-func deriveEstadoE1(sess *SQLiteSession, nowMs int64, th Thresholds) (model.Estado, string) {
+// El retorno es model.EstadoConMotivo: un estado no-OK SIN motivo es
+// imposible de construir (§1.5).
+func deriveEstadoE1(sess *SQLiteSession, nowMs int64, th Thresholds) model.EstadoConMotivo {
 	fresh := func(ts int64) bool { return ts > 0 && nowMs-ts <= th.StaleAfter.Milliseconds() }
 	switch {
 	case sess.PartsRunning > 0:
 		if fresh(sess.TimeUpdated) {
-			return model.EstadoOK, "turno_en_curso"
+			return model.OKMotivado("turno_en_curso")
 		}
 		// Partes running sin avance del WAL/sesión sobre el umbral.
-		return model.EstadoWarning, "running_sin_avance"
+		return model.WarningMotivado("running_sin_avance")
 	case sess.IdleOutcome == "failed" && (fresh(sess.TimeIdle) || fresh(sess.TimeUpdated)):
-		return model.EstadoCritical, "agent_turn_failed" // motivo propio E1 (D5)
+		return model.CriticalMotivado("agent_turn_failed") // motivo propio E1 (D5)
 	case fresh(sess.TimeUpdated) && sess.IdleOutcome == "":
-		return model.EstadoOK, "actividad_reciente"
+		return model.OKMotivado("actividad_reciente")
 	case sess.IdleOutcome == "succeeded":
-		return model.EstadoOK, "turno_succeeded"
+		return model.OKMotivado("turno_succeeded")
 	default:
 		// Sesión histórica sin nada en curso: reposo legítimo (§1.5 OK).
-		return model.EstadoOK, "historica"
+		return model.OKMotivado("historica")
 	}
 }
 

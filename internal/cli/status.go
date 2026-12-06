@@ -6,7 +6,16 @@
 //     estado: última muestra más vieja que stale_after → UNKNOWN `stale`;
 //     daemon no vivo (lock huérfano/PID muerto) → UNKNOWN
 //     `daemon_not_running`. Lock vivo pero muestra vieja = stale; PID muerto
-//     o lock huérfano = daemon_not_running.
+//     o lock huérfano = daemon_not_running. El resultado sale como
+//     model.EstadoConMotivo: un estado no-OK sin motivo es imposible
+//     (req 1 del hito).
+//   - Presentación (req 2): el motivo y la confianza van JUNTOS al estado —
+//     en tabla (columnas compactas MOTIVO/CONF, truncadas; el valor completo
+//     está en --json con reason/confidence) y en --json.
+//   - Cabecera (req 3): salud del daemon (SaludDaemon, salud.go — la MISMA
+//     lógica que doctor consume, req 4) + la hora de la última muestra;
+//     daemon muerto → "daemon: no corriendo (PID X muerto / lock huérfano)".
+//     Reloj inyectable (StatusOptions.Clock) para testear umbrales sin dormir.
 //   - "Agentes" = SESIONES RAÍZ activas dentro de status.active_window
 //     (default 24 h, A3): las hijas (parent_agent_id poblado, D6) se muestran
 //     ANIDADAS bajo su padre y NO inflan el conteo (X2). --all las muestra
@@ -35,7 +44,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// StatusOptions parametriza el reporte (flags de la CLI + config).
+// StatusOptions parametriza el reporte (flags de la CLI + config). Clock es
+// el reloj INYECTABLE (C1: los umbrales stale/daemon_not_running se testean
+// sin dormir; nil = reloj del sistema).
 type StatusOptions struct {
 	JSON    bool
 	Harness string
@@ -44,6 +55,23 @@ type StatusOptions struct {
 	Window  time.Duration // 0 = config status.active_window
 	All     bool          // --all (X2): todas las sesiones, fuera de ventana también
 	Colors  bool
+	Clock   Clock
+}
+
+// Clock es el reloj de status (inyectable para testear los umbrales C1).
+type Clock interface{ Now() time.Time }
+
+// systemClock es el reloj real (default).
+type systemClock struct{}
+
+func (systemClock) Now() time.Time { return time.Now() }
+
+// now devuelve el instante de la evaluación (inyección de reloj, C1).
+func (o StatusOptions) now() time.Time {
+	if o.Clock != nil {
+		return o.Clock.Now()
+	}
+	return systemClock{}.Now()
 }
 
 // AgentStatus es la fila de UN agente en la vista de status (con hijos
@@ -91,6 +119,7 @@ type StatusView struct {
 	GeneratedAtMS int64          `json:"generated_at_ms"`
 	ColdPath      bool           `json:"cold_path"`
 	WindowMS      int64          `json:"window_ms"`
+	LastSampleMS  int64          `json:"last_sample_ms"` // la MÁS reciente del buffer (0 = sin muestras)
 	Daemon        DaemonStatus   `json:"daemon"`
 	Summary       StatusSummary  `json:"summary"`
 	Agents        []*AgentStatus `json:"agents"`
@@ -152,29 +181,32 @@ func newStatusCmd() *cobra.Command {
 
 // runStatus ejecuta el reporte (devuelve el exit code del §7 y la vista).
 func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, stderr io.Writer) (int, *StatusView, error) {
-	// Liveness del daemon (C1/C2): sondeo del lock, jamás se toma.
-	probe, err := daemon.ProbeLock(ps.DaemonLock)
+	// Salud del daemon (C1/C2): EL diagnóstico compartido con doctor
+	// (salud.go) — sondeo del lock, jamás se toma. La frescura (última
+	// muestra) la completa el camino caliente/frío sobre esta misma
+	// evaluación.
+	sal, err := sondearSaludDaemon(ps, cfg, opts.now(), 0)
 	if err != nil {
 		return 1, nil, err
 	}
 	daemonSt := DaemonStatus{
-		Running:   probe.Running(),
-		LockPath:  probe.Path,
-		HolderPID: probe.HolderPID,
-		PIDAlive:  probe.PIDAlive,
-		Reason:    probe.ReasonText(),
+		Running:   sal.Running,
+		LockPath:  sal.Probe.Path,
+		HolderPID: sal.Probe.HolderPID,
+		PIDAlive:  sal.Probe.PIDAlive,
+		Reason:    sal.Probe.ReasonText(),
 	}
 
 	window := opts.Window
 	if window <= 0 {
 		window = cfg.Status.ActiveWindow.D()
 	}
-	now := time.Now()
+	now := opts.now()
 
 	if !fileExists(ps.Buffer) {
-		return runStatusCold(ctx, ps, cfg, opts, daemonSt, window, now, stderr)
+		return runStatusCold(ctx, ps, cfg, opts, sal, daemonSt, window, now, stderr)
 	}
-	return runStatusHot(ctx, ps, cfg, opts, daemonSt, window, now)
+	return runStatusHot(ctx, ps, cfg, opts, sal, daemonSt, window, now)
 }
 
 // evalEstadoInRead aplica C1 sobre UNA muestra (función pura, testeable):
@@ -183,48 +215,42 @@ func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts St
 //   - muestra más vieja que stale_after → UNKNOWN stale;
 //   - si no, el estado persistido se conserva (la historia no se reescribe).
 //
-// Regla de presentación del motivo (unificación de caminos): un motivo GLOBAL
-// de lectura (daemon_not_running/stale) anula la confianza de la muestra —
-// jamás se presenta el estado persistido — pero NO BORRA la información del
-// motivo específico persistido (A1): si la muestra ya era UNKNOWN por una
-// causa propia (schema_drift, schema_unverified, …), esa causa preserva como
+// El resultado es model.EstadoConMotivo: el estado de lectura NUNCA sale sin
+// motivo (imposible por construcción; req 1 del hito). Regla de presentación
+// del motivo (unificación de caminos): un motivo GLOBAL de lectura
+// (daemon_not_running/stale) anula la confianza de la muestra — jamás se
+// presenta el estado persistido — pero NO BORRA la información del motivo
+// específico persistido (A1): si la muestra ya era UNKNOWN por una causa
+// propia (schema_drift, schema_unverified, …), esa causa preserva como
 // SECUNDARIA en el motivo compuesto ("daemon_not_running + schema_drift"),
-// igual que en el camino frío (status.go, composeReason).
-func evalEstadoInRead(persistedEstado, persistedReason string, lastSampleMS, nowMS int64, staleAfter time.Duration, daemonRunning bool) (string, string) {
+// igual que en el camino frío. Una muestra persistida que no reconstruye un
+// par válido (p. ej. estado sin motivo en el buffer) NO se presenta como OK:
+// degrada a UNKNOWN stale (honestidad, §1.5).
+func evalEstadoInRead(persistedEstado, persistedReason string, lastSampleMS, nowMS int64, staleAfter time.Duration, daemonRunning bool) model.EstadoConMotivo {
+	// Solo un motivo de UNKNOWN persistido es "motivo específico" que merece
+	// preservarse (un motivo de OK como "actividad" no se compone).
 	secondary := model.StatusReason("")
 	if r := model.StatusReason(persistedReason); r.IsUnknownReason() {
-		// Solo un motivo de UNKNOWN persistido es "motivo específico" que
-		// merece preservarse (un motivo de OK como "actividad" no se compone).
 		secondary = r
 	}
 	if !daemonRunning {
-		return string(model.EstadoUnknown), composeReason(model.ReasonDaemonNotRunning, secondary)
+		return model.UnknownMotivado(model.ReasonDaemonNotRunning).ConSecundaria(secondary)
 	}
 	if lastSampleMS <= 0 || nowMS-lastSampleMS > staleAfter.Milliseconds() {
-		return string(model.EstadoUnknown), composeReason(model.ReasonStale, secondary)
+		return model.UnknownMotivado(model.ReasonStale).ConSecundaria(secondary)
 	}
-	if persistedEstado == "" {
-		return string(model.EstadoUnknown), string(model.ReasonStale)
+	if par, err := model.EstadoConMotivoPersistido(persistedEstado, persistedReason); err == nil {
+		return par
 	}
-	return persistedEstado, persistedReason
-}
-
-// composeReason compone el motivo de PRESENTACIÓN cuando un motivo global de
-// lectura (daemon_not_running/stale, C1) convive con un motivo específico
-// persistido: un motivo global anula la confianza de la muestra (nunca se
-// presenta el estado persistido), pero no borra la información del motivo
-// específico (A1) — se preserva como secundario. Ambos caminos (caliente y
-// frío) salen por aquí: mismo formato, "primary + secondary".
-func composeReason(primary, secondary model.StatusReason) string {
-	if secondary == "" || secondary == primary {
-		return string(primary)
-	}
-	return string(primary) + " + " + string(secondary)
+	// Muestra persistida que viola el par (estado sin motivo u otra
+	// corrupción): no es evaluable (§1.5: el estado sin motivo no es una
+	// muestra válida) → UNKNOWN stale honesto, nunca un estado "sin motivo".
+	return model.UnknownMotivado(model.ReasonStale)
 }
 
 // ---------------------------------------------------------------- camino caliente
 
-func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, daemonSt DaemonStatus, window time.Duration, now time.Time) (int, *StatusView, error) {
+func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, sal SaludDaemon, daemonSt DaemonStatus, window time.Duration, now time.Time) (int, *StatusView, error) {
 	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
 	if err != nil {
 		return 1, nil, err // el store devuelve mensajes claros (versión futura, D2)
@@ -251,8 +277,12 @@ func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts
 	viewOf := map[string]store.AgentView{}
 	byID := map[string]*AgentStatus{}
 	all := make([]*AgentStatus, 0, len(views))
+	newest := int64(0)
 	for i := range views {
 		v := views[i]
+		if v.SampleTS > newest {
+			newest = v.SampleTS
+		}
 		viewOf[v.AgentID] = v
 		a := &AgentStatus{
 			AgentID:      v.AgentID,
@@ -261,7 +291,8 @@ func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts
 			LastSampleMS: v.SampleTS,
 			LastSeenMS:   v.LastSeen,
 		}
-		a.Estado, a.Reason = evalEstadoInRead(v.SampleEstado, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonSt.Running)
+		par := evalEstadoInRead(v.SampleEstado, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonSt.Running)
+		a.Estado, a.Reason = string(par.Estado()), par.Motivo()
 		if v.HasSample {
 			a.Confidence = v.SampleConfidence
 			a.Model = v.SampleModel
@@ -324,9 +355,11 @@ func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts
 	}
 
 	view.Agents = shown
+	view.LastSampleMS = newest
+	sal.LastSampleMS = newest
 	fillSummary(view, shown, noSamples)
 
-	renderStatus(os.Stdout, view, opts)
+	renderStatus(os.Stdout, view, opts, sal)
 	if view.anyUnknown() {
 		return 3, view, nil
 	}
@@ -385,7 +418,7 @@ func fillSummary(view *StatusView, shown []*AgentStatus, noSamples int) {
 // explícito y tope de config; los agentes encontrados salen con UNKNOWN
 // daemon_not_running (sin daemon vivo no hay lectura confiable, C1) + lo que
 // el barrido encuentra. NADA se escribe: ni buffer, ni cursors.
-func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, daemonSt DaemonStatus, window time.Duration, now time.Time, stderr io.Writer) (int, *StatusView, error) {
+func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, sal SaludDaemon, daemonSt DaemonStatus, window time.Duration, now time.Time, stderr io.Writer) (int, *StatusView, error) {
 	fmt.Fprintf(stderr, "camino frío: no hay buffer — escaneando fuentes de los harnesses (sin persistir nada; tope %s, objetivo §13 < 30 s)...\n", humanDur(cfg.Status.ColdScanTimeout.D()))
 	cold, err := daemon.ColdScan(ctx, daemon.ColdOptions{Paths: &ps, Config: &cfg})
 	if err != nil {
@@ -403,6 +436,7 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 	byID := map[string]*AgentStatus{}
 	var roots []*AgentStatus
 	noSamples := 0
+	newest := int64(0)
 	for _, h := range cold.Harnesses {
 		if strings.Contains(h.Harness, ".yaml") || strings.Contains(h.Harness, "manifests.d") {
 			fmt.Fprintf(stderr, "aviso: %s inválido — harness deshabilitado: %s\n", h.Harness, strings.Join(h.Errors, "; "))
@@ -415,11 +449,25 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 			fmt.Fprintf(stderr, "aviso: fuente de %s ilegible: %s\n", h.Harness, h.UnreadableDetail)
 		}
 		for _, s := range h.Samples {
+			if s.Ts > newest {
+				newest = s.Ts
+			}
+			// C1: sin daemon vivo — estado UNKNOWN daemon_not_running
+			// (construcción imposible sin motivo, req 1 del hito).
+			par := model.UnknownMotivado(model.ReasonDaemonNotRunning)
+			if h.SchemaIssue != "" {
+				// A1: el shape no matchea fixtures conocidos — el motivo
+				// específico preserva como SECUNDARIO en el compuesto (la
+				// regla es la MISMA que en el camino caliente, ConSecundaria):
+				// el estado de presentación sigue siendo daemon_not_running
+				// (sin daemon vivo NINGUNA lectura muestra OK eterno, C1).
+				par = par.ConSecundaria(h.SchemaIssue)
+			}
 			a := &AgentStatus{
 				AgentID:      s.AgentID,
 				Harness:      h.Harness,
-				Estado:       string(model.EstadoUnknown), // C1: sin daemon vivo
-				Reason:       string(model.ReasonDaemonNotRunning),
+				Estado:       string(par.Estado()),
+				Reason:       par.Motivo(),
 				Confidence:   string(s.Confidence),
 				Model:        s.Model,
 				LastSampleMS: s.Ts,
@@ -431,14 +479,6 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 			if c, ok := s.Attrs["cost_usd"].(float64); ok {
 				a.CostWindow = c
 				a.HasCost = true
-			}
-			if h.SchemaIssue != "" {
-				// A1: el shape no matchea fixtures conocidos — el motivo
-				// específico preserva como SECUNDARIO en el compuesto (la
-				// regla es la MISMA que en el camino caliente, composeReason):
-				// el estado de presentación sigue siendo daemon_not_running
-				// (sin daemon vivo NINGUNA lectura muestra OK eterno, C1).
-				a.Reason = composeReason(model.ReasonDaemonNotRunning, h.SchemaIssue)
 			}
 			byID[s.AgentID] = a
 		}
@@ -479,6 +519,8 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 		shown = append(shown, r)
 	}
 	view.Agents = shown
+	view.LastSampleMS = newest
+	sal.LastSampleMS = newest
 	fillSummary(view, shown, noSamples)
 
 	if cold.TimedOut {
@@ -491,18 +533,18 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 		return 3, view, nil
 	}
 
-	renderStatus(os.Stdout, view, opts)
+	renderStatus(os.Stdout, view, opts, sal)
 	return 3, view, nil // todo el camino frío es UNKNOWN daemon_not_running (C1)
 }
 
 // ---------------------------------------------------------------- render
 
-func renderStatus(w *os.File, view *StatusView, opts StatusOptions) {
+func renderStatus(w *os.File, view *StatusView, opts StatusOptions, sal SaludDaemon) {
 	if opts.JSON {
 		renderStatusJSON(w, view)
 		return
 	}
-	renderStatusTable(w, view, opts.Colors)
+	renderStatusTable(w, view, opts.Colors, sal)
 }
 
 func renderStatusJSON(w *os.File, view *StatusView) {
@@ -511,9 +553,11 @@ func renderStatusJSON(w *os.File, view *StatusView) {
 	_ = enc.Encode(view)
 }
 
-func renderStatusTable(w *os.File, view *StatusView, colors bool) {
+func renderStatusTable(w *os.File, view *StatusView, colors bool, sal SaludDaemon) {
 	nowMS := view.GeneratedAtMS
-	fmt.Fprintf(w, "agentwatch status — ventana %s — daemon: %s\n", humanDur(time.Duration(view.WindowMS)*time.Millisecond), view.Daemon.Reason)
+	// Cabecera (req 3): la MISMA salud del daemon que doctor evalúa
+	// (SaludDaemon — salud.go: una sola lógica, no dos).
+	fmt.Fprintf(w, "agentwatch status — ventana %s — %s\n", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera())
 	s := &view.Summary
 	parts := make([]string, 0, 4)
 	for _, e := range model.Estados() {
@@ -538,23 +582,41 @@ func renderStatusTable(w *os.File, view *StatusView, colors bool) {
 	}
 	fmt.Fprintln(w)
 
-	t := newTable("AGENTE", "HARNESS", "ESTADO", "MODELO", "TOKENS", "COSTO", "RAÍZ", "ÚLTIMA MUESTRA")
+	// MOTIVO/CONF (req 2): el motivo del estado y la confianza van JUNTOS al
+	// estado en la tabla. Columna compacta: el motivo se trunca con "…" y la
+	// versión COMPLETA está en --json (reason/confidence, campos completos).
+	t := newTable("AGENTE", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "RAÍZ", "ÚLTIMA MUESTRA")
 	t.setColorFn(2, func(v string) string { return colorEstado(colors, v) })
-	for _, a := range view.Agents {
-		t.row(
-			truncate(nativeID(a.AgentID), 28), a.Harness, a.Estado, truncate(a.Model, 22),
+	cell := func(a *AgentStatus) []string {
+		return []string{
+			truncate(nativeID(a.AgentID), 28), a.Harness, a.Estado,
+			truncate(a.Reason, 20), confAbbr(a.Confidence), truncate(a.Model, 22),
 			humanTokens(a.TokensWindow), costCell(a), hashShort(a.ProjectHash),
 			humanAgo(a.LastSampleMS, nowMS),
-		)
+		}
+	}
+	for _, a := range view.Agents {
+		t.row(cell(a)...)
 		for _, ch := range a.Children {
-			t.row(
-				"└─ "+truncate(nativeID(ch.AgentID), 26), ch.Harness, ch.Estado, truncate(ch.Model, 22),
-				humanTokens(ch.TokensWindow), costCell(ch), hashShort(ch.ProjectHash),
-				humanAgo(ch.LastSampleMS, nowMS),
-			)
+			c := cell(ch)
+			c[0] = "└─ " + truncate(nativeID(ch.AgentID), 26)
+			t.row(c...)
 		}
 	}
 	t.render(w)
+}
+
+// confAbbr compacta la confianza para la tabla (la COMPLETA está en --json):
+// measured → "med", estimated → "est", vacía → "-".
+func confAbbr(c string) string {
+	switch c {
+	case string(model.ConfidenceMeasured):
+		return "med"
+	case string(model.ConfidenceEstimated):
+		return "est"
+	default:
+		return "-"
+	}
 }
 
 // nativeID extrae el id nativo del agent_id '<harness>:<fuente-segura>:<id>'

@@ -132,6 +132,111 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------- EstadoConMotivo
+
+// TestEstadoConMotivoInvariante: el par (estado, motivo) es inseparable — un
+// estado no-OK SIN motivo es imposible de construir. Con el tipo esto es
+// COMPILACIÓN (omitir el argumento del constructor no compila; el motivo de
+// UNKNOWN es un StatusReason tipado, no un string); lo que la compilación no
+// puede ver (la evasión EXPLÍCITA mediante casts: `StatusReason("")`,
+// strings vacíos) la rechaza el constructor con panic, igual que un índice
+// fuera de rango.
+func TestEstadoConMotivoInvariante(t *testing.T) {
+	// 1) Construcciones válidas: el motivo viaja SIEMPRE con el estado.
+	parOK := OKMotivado("turno_en_curso")
+	if parOK.Estado() != EstadoOK || parOK.Motivo() != "turno_en_curso" {
+		t.Fatalf("OKMotivado = (%s,%s)", parOK.Estado(), parOK.Motivo())
+	}
+	parWarn := WarningMotivado("running_sin_avance")
+	if parWarn.Estado() != EstadoWarning || parWarn.Motivo() == "" {
+		t.Fatalf("WarningMotivado = (%s,%s)", parWarn.Estado(), parWarn.Motivo())
+	}
+	// El motivo libre específico de opencode (E1/D5) es representable:
+	parCrit := CriticalMotivado("agent_turn_failed")
+	if parCrit.Estado() != EstadoCritical || parCrit.Motivo() != "agent_turn_failed" {
+		t.Fatalf("CriticalMotivado agent_turn_failed = (%s,%s)", parCrit.Estado(), parCrit.Motivo())
+	}
+	for _, r := range UnknownReasons() {
+		par := UnknownMotivado(r)
+		if par.Estado() != EstadoUnknown || par.Motivo() != string(r) {
+			t.Fatalf("UnknownMotivado(%s) = (%s,%s)", r, par.Estado(), par.Motivo())
+		}
+	}
+	// Invariante GENERAL del tipo: estado no-OK ⇒ motivo no vacío.
+	for _, p := range []EstadoConMotivo{parOK, parWarn, parCrit,
+		UnknownMotivado(ReasonStale), UnknownMotivado(ReasonDaemonNotRunning)} {
+		if p.Estado() != EstadoOK && p.Motivo() == "" {
+			t.Fatalf("estado %s sin motivo salió del tipo (invariante rota)", p.Estado())
+		}
+	}
+
+	// 2) Evasión por cast → panic (la compilación no puede verla; el panic
+	// la hace imposible de pasar inadvertida).
+	panicCon := func(fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatal("la evasión NO entró en panic (la invariante quedó evadible)")
+			}
+		}()
+		fn()
+	}
+	panicCon(func() { OKMotivado("") })
+	panicCon(func() { WarningMotivado("   ") })
+	panicCon(func() { CriticalMotivado("") })
+	panicCon(func() { UnknownMotivado(StatusReason("")) })           // cast vacío
+	panicCon(func() { UnknownMotivado(StatusReason("lo_que_sea")) }) // motivo libre en UNKNOWN
+	// Los motivos de UNKNOWN pertenecen SOLO a UNKNOWN (§1.5/C1).
+	panicCon(func() { OKMotivado(string(ReasonStale)) })
+	panicCon(func() { WarningMotivado(string(ReasonDaemonNotRunning)) })
+	panicCon(func() { CriticalMotivado(string(ReasonSchemaDrift)) })
+	// ConSecundaria solo sobre UNKNOWN.
+	panicCon(func() { OKMotivado("actividad").ConSecundaria(ReasonStale) })
+
+	// 3) ConSecundaria: composición de presentación (C1) sin borrar la
+	// causa específica (A1).
+	comp := UnknownMotivado(ReasonDaemonNotRunning).ConSecundaria(ReasonSchemaDrift)
+	if comp.Motivo() != "daemon_not_running + schema_drift" {
+		t.Fatalf("composición = %q, want %q", comp.Motivo(), "daemon_not_running + schema_drift")
+	}
+	if got := UnknownMotivado(ReasonStale).ConSecundaria(ReasonStale).Motivo(); got != "stale" {
+		t.Fatalf("secundaria == primaria no debe duplicar: %q", got)
+	}
+	if got := UnknownMotivado(ReasonStale).ConSecundaria("").Motivo(); got != "stale" {
+		t.Fatalf("secundaria vacía no debe componer: %q", got)
+	}
+
+	// 4) Aplicar: la forma sancionada de poblar Sample.Estado/Reason.
+	var s Sample
+	s.Aplicar(parCrit)
+	if s.Estado != EstadoCritical || s.Reason != "agent_turn_failed" {
+		t.Fatalf("Aplicar = (%s,%s)", s.Estado, s.Reason)
+	}
+}
+
+// TestEstadoConMotivoPersistido: la frontera externa (BD/outbox) reconstruye
+// el par con ERROR (no panic) ante datos que violan el contrato — el caller
+// degrada con honestidad (nunca presenta un estado sin motivo).
+func TestEstadoConMotivoPersistido(t *testing.T) {
+	if par, err := EstadoConMotivoPersistido("OK", "turno_succeeded"); err != nil || par.Estado() != EstadoOK || par.Motivo() != "turno_succeeded" {
+		t.Fatalf("persistido válido rechazado: (%+v, %v)", par, err)
+	}
+	if _, err := EstadoConMotivoPersistido("UNKNOWN", "schema_drift"); err != nil {
+		t.Fatalf("UNKNOWN persistido con motivo tipado rechazado: %v", err)
+	}
+	for _, bad := range [][2]string{
+		{"", "x"},            // estado fuera del contrato
+		{"OK", ""},           // estado sin motivo (§1.5)
+		{"UNKNOWN", "libre"}, // UNKNOWN sin motivo tipado
+		{"OK", "stale"},      // motivo de UNKNOWN en estado de régimen
+		{"WARNING", "daemon_not_running"},
+	} {
+		if _, err := EstadoConMotivoPersistido(bad[0], bad[1]); err == nil {
+			t.Fatalf("persistido inválido aceptado: %q/%q", bad[0], bad[1])
+		}
+	}
+}
+
 func TestMaxEstado(t *testing.T) {
 	// Contrato del rollup (§5): OK < WARNING < CRITICAL; UNKNOWN cuenta aparte.
 	cases := []struct {

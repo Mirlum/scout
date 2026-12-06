@@ -127,8 +127,8 @@ func TestEvalEstadoInRead(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			gotEstado, gotReason := evalEstadoInRead(c.persisted, c.persistedWhy, c.sampleTS, now, staleAfter, c.daemonRunning)
-			if gotEstado != c.wantEstado || gotReason != c.wantReason {
+			par := evalEstadoInRead(c.persisted, c.persistedWhy, c.sampleTS, now, staleAfter, c.daemonRunning)
+			if gotEstado, gotReason := string(par.Estado()), par.Motivo(); gotEstado != c.wantEstado || gotReason != c.wantReason {
 				t.Fatalf("evalEstadoInRead = (%q, %q), want (%q, %q)", gotEstado, gotReason, c.wantEstado, c.wantReason)
 			}
 		})
@@ -162,13 +162,18 @@ func TestStatusCaminoCalienteEstadosC1(t *testing.T) {
 		[]store.AgentRow{agentRow("a:root:s2", "opencode", "", vieja)},
 		[]model.Sample{sampleOf("a:root:s2", vieja, model.EstadoOK, "actividad", 50, nil)})
 	release2 := holdLockFile(t, ps2.DaemonLock)
-	exit2, view2, _, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
+	exit2, view2, tabla2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
 	release2()
 	if exit2 != 3 {
 		t.Fatalf("muestra vieja con lock vivo: exit=%d, want 3 (UNKNOWN persistente, §7)", exit2)
 	}
 	if view2.Agents[0].Estado != "UNKNOWN" || view2.Agents[0].Reason != "stale" {
 		t.Fatalf("lock vivo + muestra vieja = (%s,%s), want (UNKNOWN, stale) — distinción stale (C1)", view2.Agents[0].Estado, view2.Agents[0].Reason)
+	}
+	// MOTIVO/CONF en la tabla (req 2): el motivo y la confianza van juntos al
+	// estado (columnas compactas; la versión completa está en --json).
+	if !strings.Contains(tabla2, "stale") || !strings.Contains(tabla2, "med") {
+		t.Fatalf("la tabla no muestra motivo/conf junto al estado (req 2):\n%s", tabla2)
 	}
 	// La historia en samples NO se reescribe (C1): la fila persistida sigue OK.
 	ro, err := store.Open(ps2.Buffer, store.ModeReadOnly)
@@ -193,6 +198,252 @@ func TestStatusCaminoCalienteEstadosC1(t *testing.T) {
 	exit3, view3, _, _ := runStatusCaptured(t, ps3, defaultCfg(), StatusOptions{})
 	if exit3 != 3 || view3.Agents[0].Estado != "UNKNOWN" || view3.Agents[0].Reason != "daemon_not_running" {
 		t.Fatalf("sin lock: exit=%d (%s,%s), want (UNKNOWN, daemon_not_running) — distinción daemon muerto (C1)", exit3, view3.Agents[0].Estado, view3.Agents[0].Reason)
+	}
+}
+
+// relojFalso es el reloj inyectable de los tests de umbral (C1): Now()
+// devuelve un instante que el test avanza SIN dormir.
+type relojFalso struct{ t time.Time }
+
+func (r *relojFalso) Now() time.Time { return r.t }
+
+// TestStatusUmbralConRelojInyectado (A1 de aceptación, reloj inyectable): los
+// umbrales C1 se testean SIN dormir — un reloj falso avanza "el tiempo" y el
+// buffer queda fijado a la misma base:
+//   - daemon vivo + dentro de stale_after (límite exacto incluido) → OK;
+//   - daemon vivo + muestra que CRUZA stale_after → UNKNOWN stale;
+//   - daemon MUERTO (lock huérfano/PID muerto) + muestra FRESCA →
+//     UNKNOWN daemon_not_running (la distinción C1: lock huérfano/PID muerto
+//     = daemon_not_running aunque la muestra sea fresca).
+func TestStatusUmbralConRelojInyectado(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0).UTC() // epoch fijo: determinista
+	ck := &relojFalso{t: base}
+	clockOpts := func() StatusOptions { return StatusOptions{Clock: ck} }
+
+	// Reloj falso: Now() avanza "el tiempo" sin dormir (implementa cli.Clock).
+	avanzar := func(d time.Duration) { ck.t = ck.t.Add(d) }
+
+	// (1) daemon VIVO + muestra fresca (hace 1m) → estado persistido preservado.
+	ps1 := tmpPathSet(t)
+	writeBuffer(t, ps1,
+		[]store.AgentRow{agentRow("a:root:clk1", "opencode", "", base.UnixMilli())},
+		[]model.Sample{sampleOf("a:root:clk1", base.UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+	release := holdLockFile(t, ps1.DaemonLock)
+	avanzar(1 * time.Minute)
+	exit, view, tabla, _ := runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
+	defer release()
+	if exit != 0 || len(view.Agents) != 1 || view.Agents[0].Estado != "OK" || view.Agents[0].Reason != "actividad" {
+		t.Fatalf("daemon vivo + muestra fresca: exit=%d agents=%+v (want OK preservado)", exit, view.Agents)
+	}
+	if !strings.Contains(tabla, "daemon: vivo (PID") || !strings.Contains(tabla, "última muestra hace 1m") {
+		t.Fatalf("cabecera sin salud del daemon (req 3):\n%s", strings.SplitN(tabla, "\n", 2)[0])
+	}
+
+	// (2) En el límite EXACTO de stale_after (15m) sigue OK (umbral >).
+	avanzar(14 * time.Minute) // total 15m desde la muestra
+	exit, view, _, _ = runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
+	if exit != 0 || view.Agents[0].Estado != "OK" {
+		t.Fatalf("en el límite exacto de stale_after (15m) el estado se degradó: exit=%d %s (umbral es estricto: > stale_after)", exit, view.Agents[0].Estado)
+	}
+
+	// (3) Un minuto MÁS (muestra a 16m > stale_after) → UNKNOWN stale.
+	avanzar(1 * time.Minute)
+	exit, view, tabla, _ = runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
+	if exit != 3 || view.Agents[0].Estado != "UNKNOWN" || view.Agents[0].Reason != "stale" {
+		t.Fatalf("umbral stale cruzado: exit=%d (%s,%s), want (UNKNOWN, stale)", exit, view.Agents[0].Estado, view.Agents[0].Reason)
+	}
+	if !strings.Contains(tabla, "stale") || !strings.Contains(tabla, "med") {
+		t.Fatalf("la tabla no muestra el motivo/conf del stale (req 2):\n%s", tabla)
+	}
+
+	// (4) Daemon MUERTO con muestra FRESCA: lock huérfano (PID muerto en el
+	// archivo, lock libre) → UNKNOWN daemon_not_running AUNQUE la muestra
+	// esté dentro de stale_after (distinción C1).
+	ps4 := tmpPathSet(t)
+	writeBuffer(t, ps4,
+		[]store.AgentRow{agentRow("a:root:clk4", "opencode", "", base.UnixMilli())},
+		[]model.Sample{sampleOf("a:root:clk4", base.UnixMilli(), model.EstadoOK, "actividad", 7, nil)})
+	if err := os.WriteFile(ps4.DaemonLock, []byte("PID 999999 2026-01-01T00:00:00Z\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	avanzar(-16*time.Minute + 5*time.Minute) // muestra fresca de nuevo (hace 5m)
+	exit, view, tabla, _ = runStatusCaptured(t, ps4, defaultCfg(), clockOpts())
+	if exit != 3 || view.Agents[0].Estado != "UNKNOWN" || view.Agents[0].Reason != "daemon_not_running" {
+		t.Fatalf("lock huérfano + muestra fresca: exit=%d (%s,%s), want (UNKNOWN, daemon_not_running)", exit, view.Agents[0].Estado, view.Agents[0].Reason)
+	}
+	if !strings.Contains(tabla, "daemon: no corriendo (PID 999999 muerto / lock huérfano)") {
+		t.Fatalf("cabecera sin el diagnóstico del lock huérfano (req 3):\n%s", strings.SplitN(tabla, "\n", 2)[0])
+	}
+	if !strings.Contains(tabla, "daemon_not_running") {
+		t.Fatalf("la tabla no muestra el motivo daemon_not_running (req 2):\n%s", tabla)
+	}
+	if view.LastSampleMS != base.UnixMilli() {
+		t.Fatalf("last_sample_ms=%d, want %d (req 3: la hora de la última muestra)", view.LastSampleMS, base.UnixMilli())
+	}
+}
+
+// TestDoctorYStatusCoincidenEnDaemon (A3 de aceptación): el diagnóstico del
+// daemon es EL MISMO en doctor y status (SaludDaemon, salud.go) — comparados
+// contra el MISMO fixture de lock/lockfile en tres escenarios.
+func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
+	fresh := func(ps paths.PathSet) {
+		ms := time.Now().UnixMilli()
+		writeBuffer(t, ps,
+			[]store.AgentRow{agentRow("a:root:ag", "opencode", "", ms)},
+			[]model.Sample{sampleOf("a:root:ag", ms, model.EstadoOK, "actividad", 10, nil)})
+	}
+	viejo := func(ps paths.PathSet) {
+		ms := time.Now().Add(-2 * time.Hour).UnixMilli()
+		writeBuffer(t, ps,
+			[]store.AgentRow{agentRow("a:root:ag", "opencode", "", ms)},
+			[]model.Sample{sampleOf("a:root:ag", ms, model.EstadoOK, "actividad", 10, nil)})
+	}
+	checkDe := func(checks []Check, name string) Check {
+		for _, c := range checks {
+			if c.Group == "daemon" && c.Name == name {
+				return c
+			}
+		}
+		return Check{}
+	}
+
+	// (1) lock VIVO + muestra fresca: ambos dicen daemon vivo + frescura OK.
+	ps1 := tmpPathSet(t)
+	fresh(ps1)
+	release := holdLockFile(t, ps1.DaemonLock)
+	checks, _, err := runDoctor(context.Background(), ps1, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, view, tabla, _ := runStatusCaptured(t, ps1, defaultCfg(), StatusOptions{})
+	release()
+	if exit != 0 {
+		t.Fatalf("status con daemon vivo: exit=%d", exit)
+	}
+	liv := checkDe(checks, "lock/liveness (C2)")
+	if liv.State != CheckOK || liv.Detail != view.Daemon.Reason {
+		t.Fatalf("doctor liveness=%q vs status daemon.reason=%q — NO coinciden (unificación rota)", liv.Detail, view.Daemon.Reason)
+	}
+	fre := checkDe(checks, "frescura (C1)")
+	if fre.State != CheckOK || !strings.Contains(fre.Detail, "última muestra") {
+		t.Fatalf("doctor frescura=%+v — sin el detalle compartido", fre)
+	}
+	if !strings.Contains(tabla, "daemon: vivo (PID") {
+		t.Fatalf("status header=%q sin la salud del daemon", strings.SplitN(tabla, "\n", 2)[0])
+	}
+
+	// (2) lock AUSENTE (PID muerto/lock huérfano) + muestra fresca: ambos
+	// dicen daemon_not_running (el motivo del contrato).
+	ps2 := tmpPathSet(t)
+	fresh(ps2)
+	checks2, _, err := runDoctor(context.Background(), ps2, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit2, view2, tabla2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
+	if exit2 != 3 {
+		t.Fatalf("status sin lock: exit=%d, want 3", exit2)
+	}
+	liv2 := checkDe(checks2, "lock/liveness (C2)")
+	if liv2.State != CheckWARN || !strings.Contains(liv2.Detail, "daemon_not_running") {
+		t.Fatalf("doctor sin lock = %q (want WARN daemon_not_running)", liv2.Detail)
+	}
+	if view2.Daemon.Running || view2.Agents[0].Estado != "UNKNOWN" || view2.Agents[0].Reason != "daemon_not_running" {
+		t.Fatalf("status sin lock = %+v/%s (want daemon muerto + UNKNOWN daemon_not_running)", view2.Daemon, view2.Agents[0].Estado)
+	}
+	// El motivo del contrato aparece en AMBAS presentaciones: el detail de
+	// doctor y el motivo compuesto de status comparten el ReasonText del probe.
+	if !strings.Contains(liv2.Detail, view2.Daemon.Reason) {
+		t.Fatalf("doctor liveness=%q no contiene el ReasonText de status=%q", liv2.Detail, view2.Daemon.Reason)
+	}
+	if !strings.Contains(tabla2, "daemon: no corriendo") {
+		t.Fatalf("cabecera sin daemon muerto: %q", strings.SplitN(tabla2, "\n", 2)[0])
+	}
+
+	// (3) lock VIVO + muestra VIEJA: ambos coinciden en daemon vivo + STALE.
+	ps3 := tmpPathSet(t)
+	viejo(ps3)
+	release3 := holdLockFile(t, ps3.DaemonLock)
+	checks3, _, err := runDoctor(context.Background(), ps3, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, view3, _, _ := runStatusCaptured(t, ps3, defaultCfg(), StatusOptions{JSON: true})
+	release3()
+	fre3 := checkDe(checks3, "frescura (C1)")
+	if fre3.State != CheckWARN || !strings.Contains(fre3.Detail, "más vieja que stale_after") {
+		t.Fatalf("doctor frescura con muestra vieja=%+v (want WARN stale_after)", fre3)
+	}
+	if view3.Agents[0].Estado != "UNKNOWN" || view3.Agents[0].Reason != "stale" {
+		t.Fatalf("status con muestra vieja=(%s,%s), want (UNKNOWN, stale) — doctor y status deben coincidir", view3.Agents[0].Estado, view3.Agents[0].Reason)
+	}
+}
+
+// TestInvarianteEstadoNoOKConMotivo (A2 de aceptación): la invariante
+// "ningún estado no-OK sin motivo" a nivel COMPILACIÓN es el tipo
+// (model.EstadoConMotivo — model_test.go); aquí se documenta la evasión
+// posible VÍA ATTRS/persistencia y se prueba que ninguna queda:
+//   - el store AUMENTA attrs con status_reason (§5) y RECHAZA muestras
+//     no-OK sin motivo (Validate en el límite de escritura);
+//   - en lectura, toda muestra no-OK del buffer restaura su motivo desde
+//     attrs (LoadAgentViews → SampleReason).
+func TestInvarianteEstadoNoOKConMotivo(t *testing.T) {
+	ms := time.Now().UnixMilli()
+	ps := tmpPathSet(t)
+	pares := []model.EstadoConMotivo{
+		model.WarningMotivado("running_sin_avance"),
+		model.CriticalMotivado("agent_turn_failed"), // motivo propio E1 opencode
+		model.UnknownMotivado(model.ReasonSchemaDrift),
+	}
+	var agents []store.AgentRow
+	var samples []model.Sample
+	for i, par := range pares {
+		id := fmt.Sprintf("a:root:inv%d", i)
+		agents = append(agents, agentRow(id, "opencode", "", ms))
+		s := sampleOf(id, ms, "", "", 10, nil) // estado/motivo vacíos: SOLO el par decide
+		s.Aplicar(par)
+		samples = append(samples, s)
+	}
+	writeBuffer(t, ps, agents, samples)
+
+	ro, err := store.Open(ps.Buffer, store.ModeReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	views, err := ro.LoadAgentViews(context.Background())
+	ro.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range views {
+		if v.SampleEstado == string(model.EstadoOK) {
+			continue
+		}
+		if v.SampleReason == "" {
+			t.Fatalf("muestra %s persistió estado %s SIN motivo (invariante attrs rota)", v.AgentID, v.SampleEstado)
+		}
+		if model.StatusReason(v.SampleReason).IsUnknownReason() != (v.SampleEstado == string(model.EstadoUnknown)) {
+			t.Fatalf("muestra %s = (%s,%s): motivos UNKNOWN solo en UNKNOWN (§1.5)", v.AgentID, v.SampleEstado, v.SampleReason)
+		}
+		attrs := store.ParseAttrsJSON(v.SampleAttrsJSON)
+		if attrs["status_reason"] != v.SampleReason {
+			t.Fatalf("muestra %s: attrs.status_reason=%v ≠ reason=%q (evade-vía-attrs)", v.AgentID, attrs["status_reason"], v.SampleReason)
+		}
+		if got := views[i]; got.SampleEstado != string(pares[i].Estado()) || got.SampleReason != pares[i].Motivo() {
+			t.Fatalf("muestra %s = (%s,%s), want (%s,%s) — el par no sobrevivió a la persistencia", got.AgentID, got.SampleEstado, got.SampleReason, pares[i].Estado(), pares[i].Motivo())
+		}
+	}
+
+	// Evasión DIRECTA por struct literal (sin el tipo): el límite de escritura
+	// la rechaza — ningún estado no-OK sin motivo llega al buffer.
+	st, err := store.Open(ps.Buffer, store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	evade := model.Sample{AgentID: "a:root:evade", Ts: ms, Estado: model.EstadoWarning, Confidence: model.ConfidenceMeasured, Reason: ""}
+	if err := st.PersistCycle(context.Background(), []store.AgentRow{agentRow("a:root:evade", "opencode", "", ms)}, []model.Sample{evade}, nil, nil, nil, nil); err == nil {
+		t.Fatal("el store aceptó un estado no-OK sin motivo (evade vía struct literal)")
 	}
 }
 
@@ -604,6 +855,11 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 	}
 	if !strings.Contains(out, "UNKNOWN") {
 		t.Fatalf("la tabla no muestra los UNKNOWN del contrato:\n%s", out)
+	}
+	// MOTIVO/CONF en la tabla (req 2) y cabecera de salud del daemon (req 3):
+	// el camino frío es UNKNOWN daemon_not_running con el daemon muerto.
+	if !strings.Contains(out, "daemon_not_running") || !strings.Contains(out, "daemon: no corriendo") {
+		t.Fatalf("la tabla sin el motivo del UNKNOWN o la cabecera sin la salud del daemon:\n%s", out)
 	}
 }
 

@@ -179,25 +179,26 @@ type Budget struct {
 // ventana con todo el histórico de una sesión larga y los umbrales §1.5 se
 // dispararían sin consumo real por ventana.
 // SOLO ELEVA: un UNKNOWN no se degrada ni un CRITICAL por fallo de agente
-// (E1, motivo propio) se baja por presupuesto; devuelve "", "" si el
-// consumo no excede umbral.
-func BudgetEval(windowTokens int64, windowCost float64, b Budget) (model.Estado, string) {
+// (E1, motivo propio) se baja por presupuesto; devuelve ok=false si el
+// consumo no excede umbral. El estado sale como model.EstadoConMotivo: un
+// WARNING/CRITICAL sin motivo es imposible de construir (§1.5).
+func BudgetEval(windowTokens int64, windowCost float64, b Budget) (model.EstadoConMotivo, bool) {
 	if b.WindowMS <= 0 {
-		return "", ""
+		return model.EstadoConMotivo{}, false
 	}
 	if b.CriticalTokens > 0 && windowTokens >= b.CriticalTokens {
-		return model.EstadoCritical, "presupuesto_agotado"
+		return model.CriticalMotivado("presupuesto_agotado"), true
 	}
 	if b.WarningTokens > 0 && windowTokens >= b.WarningTokens {
-		return model.EstadoWarning, "presupuesto_warning"
+		return model.WarningMotivado("presupuesto_warning"), true
 	}
 	if b.CriticalCost > 0 && windowCost >= b.CriticalCost {
-		return model.EstadoCritical, "presupuesto_agotado"
+		return model.CriticalMotivado("presupuesto_agotado"), true
 	}
 	if b.WarningCost > 0 && windowCost >= b.WarningCost {
-		return model.EstadoWarning, "presupuesto_warning"
+		return model.WarningMotivado("presupuesto_warning"), true
 	}
-	return "", ""
+	return model.EstadoConMotivo{}, false
 }
 
 // attrsJSON serializa los attrs de una muestra para samples.attrs/sync_outbox.

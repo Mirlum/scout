@@ -318,9 +318,9 @@ func (d *Daemon) deltasDe(ctx context.Context, samples []model.Sample) ([]store.
 				if delta.HasCost {
 					windowCost += delta.Cost
 				}
-				if estado, reason := aggregate.BudgetEval(windowTok, windowCost, d.budget); estado != "" {
-					if estado.Severity() > s.Estado.Severity() {
-						s.Estado, s.Reason = estado, reason
+				if par, hit := aggregate.BudgetEval(windowTok, windowCost, d.budget); hit {
+					if par.Estado().Severity() > s.Estado.Severity() {
+						s.Aplicar(par) // estado+motivo del par tipado (§1.5)
 					}
 				}
 			}
