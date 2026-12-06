@@ -17,8 +17,8 @@ package cli
 //   - encadenamiento sin arrastre (aceptación): ciclo → espera → ciclo,
 //     jamás lectores en paralelo.
 //   - salud del daemon en cada ciclo (req 6): el daemon que cae entre
-//     refrescos se anuncia en el ciclo siguiente; lectura fallida → aviso
-//     con la edad de los datos.
+//     refrescos se anuncia en el ciclo siguiente; lectura fallida → los
+//     últimos datos se REDIBUJAN con el aviso (y su edad) encima.
 //   - --interval: default 2 s / mínimo 500 ms recalco con aviso.
 
 import (
@@ -584,8 +584,10 @@ func TestLiveDaemonCaeEntreCiclos(t *testing.T) {
 	}
 }
 
-// req 6 (edad de los datos): si la lectura falla el --live NO muere — avisa
-// y mantiene los últimos datos con su edad.
+// req 6 (edad de los datos) — conducta FIJADA (decisión documentada en
+// DESIGN.md): si la lectura falla el --live NO muere; el frame REDIBUJA los
+// últimos datos (la tabla del último refresco exitoso) con el aviso — y su
+// edad — ENCIMA de la tabla.
 func TestLiveLecturaFallidaMantieneDatos(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
@@ -606,6 +608,7 @@ func TestLiveLecturaFallidaMantieneDatos(t *testing.T) {
 	if err := lv.ciclo(ctx); err != nil {
 		t.Fatal(err)
 	}
+	buf.Reset() // el frame del ciclo siguiente se aserta SOLO (falla de lectura)
 	ck.t = ck.t.Add(2 * time.Second)
 	// Windows mantiene el buffer abierto mientras el escritor vive (como el
 	// daemon real): se cierra para poder borrar el archivo.
@@ -625,6 +628,64 @@ func TestLiveLecturaFallidaMantieneDatos(t *testing.T) {
 	}
 	if !strings.Contains(frame, "daemon: vivo") {
 		t.Fatalf("la salud del daemon debe seguir reportándose: %q", frame)
+	}
+	// Conducta fijada: los datos del último refresco exitoso SIGUEN en
+	// pantalla (resumen + fila del agente), con el aviso ENCIMA de la tabla.
+	if !strings.Contains(frame, "1 agentes (raíz)") {
+		t.Fatalf("el resumen de los últimos datos no se redibujó: %q", frame)
+	}
+	if !strings.Contains(frame, "claude-code") {
+		t.Fatalf("la fila del agente de los últimos datos no se redibujó: %q", frame)
+	}
+	if i, j := strings.Index(frame, "aviso: lectura del buffer falló"), strings.Index(frame, "claude-code"); i < 0 || j < 0 || i > j {
+		t.Fatalf("el aviso no va encima de la tabla redibujada (aviso@%d, tabla@%d): %q", i, j, frame)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(frame), strings.TrimSpace(seqClearBelow)) {
+		t.Fatalf("el frame no termina en clear-below: %q", frame)
+	}
+}
+
+// req 6 + cabecera (primer ciclo fallido): si la PRIMERA lectura falla, la
+// cabecera NO imprime el sondeo cero — "no corriendo (sin archivo de lock)" —
+// sino el diagnóstico REAL del sondeo del mismo ciclo ("vivo").
+func TestLivePrimerCicloFallidoCabeceraFresca(t *testing.T) {
+	ctx := context.Background()
+	ps := tmpPathSet(t)
+	release := holdLockFile(t, ps.DaemonLock)
+	defer release()
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	ck := &relojFalso{t: base}
+	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
+		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+
+	var buf bytes.Buffer
+	lv := &liveVista{
+		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
+		window: 24 * time.Hour, interval: 2 * time.Second,
+		out: io.Discard, errw: io.Discard, now: ck.Now,
+		screen: &liveScreen{out: &buf, tty: true},
+	}
+	// La PRIMERA lectura falla (buffer ausente) PERO el sondeo del lock del
+	// MISMO ciclo es concluyente: "vivo (PID 999999)".
+	_ = wr.Close() // la limpieza de writeBuffer cierra de nuevo (idempotente)
+	if err := os.Remove(ps.Buffer); err != nil {
+		t.Fatal(err)
+	}
+	if err := lv.ciclo(ctx); err != nil {
+		t.Fatalf("una lectura fallida no debe matar la vista: %v", err)
+	}
+	frame := buf.String()
+	if strings.Contains(frame, "sin archivo de lock") {
+		t.Fatalf("la cabecera imprimió el sondeo cero en el primer ciclo fallido: %q", frame)
+	}
+	if !strings.Contains(frame, "daemon: vivo") {
+		t.Fatalf("la cabecera no refleja el sondeo concluyente del ciclo: %q", frame)
+	}
+	if !strings.Contains(frame, "sin datos en pantalla aún") {
+		t.Fatalf("sin aviso de que aún no hay datos: %q", frame)
+	}
+	if !strings.Contains(frame, "(sin datos aún · Ctrl+C para salir)") {
+		t.Fatalf("pie incorrecto sin datos previos: %q", frame)
 	}
 }
 

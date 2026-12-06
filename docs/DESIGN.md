@@ -733,8 +733,10 @@ agentwatch status --live [--interval 2s] [+ flags de status]
     el --live jamás escribe al buffer ni al datadir; máx 8 líneas, más reciente arriba:
     'hace 4 s: ses_db… pasó a WARNING'). Cabecera con la salud del daemon (SaludDaemon/
     TextoCabecera del punto 1, sondeada FRESCA en cada ciclo): el daemon que cae entre
-    refrescos se anuncia en el ciclo siguiente; si la lectura falla se mantienen los
-    últimos datos con su edad. Respeta --color, --with-paths, --json, --harness,
+    refrescos se anuncia en el ciclo siguiente; si la lectura falla se REDIBUJAN los
+    últimos datos con su edad (la tabla del último refresco exitoso permanece en
+    pantalla — el frame pasa lv.prev — con el aviso de la falla y la edad ENCIMA;
+    en el primer ciclo, sin datos previos, solo cabecera + aviso). Respeta --color, --with-paths, --json, --harness,
     --estado, --agent, --window y --all de status. Sin buffer: error claro pidiendo
     `agentwatch watch` — el --live NUNCA ejecuta el barrido frío (es lectora pura).
 

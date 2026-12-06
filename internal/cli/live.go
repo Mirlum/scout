@@ -24,8 +24,9 @@ package cli
 //     escribe al buffer ni al datadir).
 //   - Cabecera con la salud del daemon (SaludDaemon/TextoCabecera del punto
 //     1, sondeada FRESCA en cada ciclo): si el daemon cae entre refrescos,
-//     el ciclo siguiente lo muestra; si la lectura falla, se mantienen los
-//     últimos datos con su edad (aviso visible).
+//     el ciclo siguiente lo muestra; si la lectura falla, el frame REDIBUJA
+//     los últimos datos (lv.prev) con el aviso encima — los datos viejos
+//     quedan visibles con su edad (decisión documentada en DESIGN.md).
 //   - Req 7: en cada ciclo la conexión readonly se ABRE, LEE y CIERRA
 //     (dentro de computeStatusHot) — nada sostenido entre ciclos; los
 //     checkpoints del WAL del daemon (60 s) no quedan bloqueados (D5).
@@ -198,17 +199,29 @@ type liveVista struct {
 // req 6), construye la vista con la MISMA lógica del camino caliente
 // (computeStatusHot: abre/lee/cierra la conexión readonly, req 7) y produce
 // la salida del modo correspondiente. Un error de lectura NO mata la vista:
-// se avisa y se mantienen los últimos datos con su edad.
+// se avisa y se REDIBUJAN los últimos datos con su edad (renderFrame con
+// lv.prev y el aviso encima — decisión documentada en DESIGN.md).
 func (lv *liveVista) ciclo(ctx context.Context) error {
 	now := lv.now()
 	sal, perr := sondearSaludDaemon(lv.ps, lv.cfg, now, 0)
 	daemonSt := daemonStatusDe(sal, perr)
+	// El sal FRESCO de este ciclo alimenta la cabecera del frame AUNQUE la
+	// lectura falle (req 6): sin esta asignación previa, el primer ciclo
+	// fallido imprimiría el sondeo cero — "no corriendo (sin archivo de
+	// lock)" — aunque el sondeo del MISMO ciclo haya concluido "vivo".
+	lv.ultSal = sal
 	view, err := computeStatusHot(ctx, lv.ps, lv.cfg, lv.opts, sal, daemonSt, lv.window, now)
 	if err != nil {
+		if lv.prev != nil {
+			// La cabecera conserva la hora de la ÚLTIMA MUESTRA buena (el
+			// sal fresco llega sin muestras: el sondeo del lock no las mira).
+			sal.LastSampleMS = lv.prev.LastSampleMS
+			lv.ultSal = sal
+		}
 		aviso := fmt.Sprintf("lectura del buffer falló: %v — %s", err, lv.edadDatos(now.UnixMilli()))
 		lv.ultErr = aviso
 		if lv.screen != nil {
-			lv.renderFrame(now, nil, nil) // la pantalla mantiene el último estado + el aviso
+			lv.renderFrame(now, lv.prev, nil) // redibuja los últimos datos con el aviso encima
 		} else if aviso != lv.ultAviso {
 			// Anti-spam en pipe: el aviso solo se emite cuando cambia.
 			lv.ultAviso = aviso
@@ -270,7 +283,10 @@ func (lv *liveVista) escribirDelta(e eventoVivo) {
 // la salud del daemon (TextoCabecera del punto 1), bloque de resumen
 // (resumenStatus), tabla con las filas cambiadas resaltadas
 // (buildStatusTable), registro de eventos y pie con la edad de los datos.
-// El refresco es cursor-home + clear-below DENTRO de la pantalla alterna —
+// En fallo de lectura (view == lv.prev, ultErr vigente) el aviso — con la
+// edad — va ENCIMA de la tabla: los datos del último refresco exitoso
+// siguen visibles (decisión documentada en DESIGN.md). El refresco es
+// cursor-home + clear-below DENTRO de la pantalla alterna —
 // JAMÁS \x1b[2J (limpiar la pantalla entera está prohibido, req 3).
 func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []eventoVivo) {
 	if lv.screen == nil {
@@ -283,12 +299,19 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 	b.WriteString(seqCursorHome)
 	fmt.Fprintf(&b, "agentwatch status --live — cada %s — ventana %s — %s\n", humanDur(lv.interval), humanDur(lv.window), sal.TextoCabecera())
 	if view == nil {
-		// Lectura fallida: se mantienen los últimos datos (si los hubo) con
-		// su edad y el aviso visible (req 6: honestidad sobre datos viejos).
+		// Fallo de lectura SIN datos previos (primer ciclo): cabecera + aviso
+		// con la edad, sin tabla — nada que redibujar (req 6: honestidad).
 		if lv.ultErr != "" {
 			fmt.Fprintln(&b, "aviso: "+lv.ultErr)
 		}
 	} else {
+		if lv.ultErr != "" {
+			// Fallo de lectura en ESTE ciclo: los datos de la tabla son los
+			// del ÚLTIMO refresco exitoso (view == lv.prev) — el aviso (con
+			// la edad) va ENCIMA de la tabla (req 6: honestidad sobre datos
+			// viejos; el doc promete que los últimos datos se mantienen).
+			fmt.Fprintln(&b, "aviso: "+lv.ultErr)
+		}
 		resumenStatus(&b, view)
 		cambID := map[string]bool{}
 		for _, e := range cambios {
@@ -309,9 +332,6 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 		fmt.Fprintln(&b, "(sin datos aún · Ctrl+C para salir)")
 	} else {
 		fmt.Fprintf(&b, "(datos de %s · Ctrl+C para salir)\n", humanAgo(lv.ultimos.UnixMilli(), nowMS))
-	}
-	if lv.ultErr != "" && view != nil {
-		fmt.Fprintln(&b, "aviso: "+lv.ultErr)
 	}
 	b.WriteString(seqClearBelow) // SOLO desde el cursor hacia abajo (req 3)
 	lv.screen.escribir(b.String())
