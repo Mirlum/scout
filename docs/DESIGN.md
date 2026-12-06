@@ -1,10 +1,20 @@
 # agentwatch — Diseño técnico · Hito 1: "Escala 1, solo local"
 
-- **Estado:** v1.5 — 4 de diciembre de 2026 (v1.4 → v1.5: decisiones del propietario sobre el análisis opencode — columnas-candidatas, json_extract, deny dura, estados E1, X1/X2, G1/G2)
+- **Estado:** v1.6 — 6 de diciembre de 2026 (v1.5 → v1.6: punto 3 del propietario — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`; el título de sesión de opencode queda DESCARTADO como insumo por ser contenido derivado del prompt)
 - **Alcance del hito:** daemon + CLI en Go, binario único estático, que descubre y reporta el estado de agentes locales de IA corriendo en **claude-code**, **opencode** y **hermes**. Solo lectura. Sin central. Windows / macOS / Linux.
 - **Fuera de alcance (explícito):** push a central (OTLP/ClickHouse, multi-inquilino), canal de comandos (pausar/cambiar modelo/desplegar), adapters ejecutables (WASM/subproceso) implementados, UI web embebida, ingesta OTLP.
 - **Referencias obligatorias:** `managent/RESEARCH-HARNESSES.md` (landscape de harnesses; rutas de sesiones y formatos), `managent/ARCHITECTURE-FLEET.md` §1.3 (contrato de responsabilidad), §2.3 (mapeo de eventos y telemetría, límites S6a, `disk_scrape`), §3.2 (protocolo register/heartbeat/runs), §9 (riesgos y decisiones S1/S7/S11).
 - **Nota sobre rutas:** todas las rutas y formatos de sesión citados provienen de RESEARCH-HARNESSES.md y de la documentación pública de cada harness. Lo no verificado contra una instalación real está marcado **[A VERIFICAR]**; el mecanismo de verificación es la suite de fixtures (§9). Los hallazgos v1.3 de claude-code (H1–H6) provienen de análisis documental/fuentes verificadas: el host de desarrollo NO tiene claude-code instalado (§12, ORD). Los hallazgos v1.4 de opencode (O1–O7) provienen de análisis empírico REAL del host (sesiones reales en `~/.local/share/opencode`). v1.5 fija las decisiones del propietario sobre ese análisis (D1–D7, C1–C5, X1–X2, G1–G2).
+
+### Changelog v1.5 → v1.6 (punto 3: ubicación del agente y nombre legible)
+| # | Cambio | Sección |
+|---|---|---|
+| L1 | Tabla nueva **`agent_locations`** (agent_id, working_directory, host, display_name, updated_at): LOCAL-ONLY — jamás en samples, attrs, sync_outbox, cursors, export por defecto ni logs; NO viaja en el push futuro (si la central la quisiera: decisión posterior con path_policy). Migración ligera 1.2 → 1.3 (solo añade la tabla) | §5 |
+| L2 | Origen de la ruta: opencode = `session_v2.directory` (forward-slashes, O1); claude-code = campo `cwd` del JSONL (H3, ya extraído como insumo del hash — sin cambios en parsers). JAMÁS se reconstruye desde un slug (R5/H4). Sin dato → `(desconocida)` | §2.1, §2.2, §5 |
+| L3 | **Título de sesión DESCARTADO como insumo del nombre legible**: verificación empírica en la BD real del host (84/84 `session_v2.title` poblados, NINGUNO coincide con el primer prompt) + código fuente de opencode (`SessionTitle.Service` / `generateTitle(content)`) → el título lo genera un LLM a partir del CONTENIDO = contenido derivado del prompt, NO metadato puro del usuario. El nombre legible es `<carpeta-del-proyecto> <id-corto-de-sesión>` (p. ej. `mi-proyecto b3f5F`) | §5, §7 |
+| L4 | `status`: la columna críptica RAÍZ-hash se REEMPLAZA por **UBICACIÓN** (ruta con `~` para el home) y AGENTE muestra el nombre legible (fallback: id nativo sin `agent_locations`); tabla local puede mostrar la ruta en claro (es el disco del usuario). `--json` NO lleva `working_directory` salvo con **`--with-paths`** (compartible por defecto; `display_name` — basename + id corto — viaja siempre) | §7 |
+| L5 | **`paths.path_policy` = `hash` / `basename` / `clear`** en config (default `hash`): SOLO rige `export` y el push futuro, NUNCA `status` local ni `agent_locations`. `hash` = como hoy (sin rutas); `basename` = solo la carpeta; `clear` = ruta completa (con advertencia de privacidad) | §6.2, §7 |
+| L6 | Canario ampliado: `agent_locations` entra en el barrido de SECRETOS (§9.2) y se siembra la ruta como EXCEPCIÓN SANCIONADA — el canario verifica los DOS lados: secretos jamás en la tabla, ruta jamás fuera de ella | §9.2 |
 
 ### Changelog v1.4 → v1.5 (decisiones del propietario sobre el análisis opencode)
 | # | Cambio | Sección |
@@ -206,7 +216,7 @@ Reglas del contrato:
 | **Rutas macOS/Linux** | `~/.claude/projects/<proyecto>/*.jsonl` (idéntico). **[A VERIFICAR]** en macOS permisos TCC si el directorio del usuario está protegido (no debería para `~/.claude`, pero se verifica en CI mac). |
 | **`<proyecto>` (slug) — v1.3, H4** | El slug sustituye TODO carácter no alfanumérico por `-` (y si excede 200 chars trunca + hash base-36): **IRREVERSIBLE** — un `-` del nombre es indistinguible de un separador y dos rutas distintas pueden colisionar en el mismo slug. NORMA: `project_hash` se computa desde el `cwd` de las líneas (nunca desde el slug); el cursor/`agent_id` es por ARCHIVO (session-uuid), jamás por slug. |
 | **Fuente (v1.3, H5)** | JSONL: un archivo por sesión; append-only. **Sin registro terminal:** no hay entrada de "resultado final"; el archivo simplemente deja de crecer, y al hacer resume se REABRE el mismo archivo (mismo session-uuid; el JSONL puede abarcar días) → "terminado" solo significa "hace > threshold que no crece" (mtime). Cursor = offset por archivo (session-uuid), jamás por slug (H4); el watcher vigila el directorio contenedor. |
-| **Campos extraídos (allowlist) — v1.3, H3** | session_id (nombre de archivo, = `sessionId`), modelo en `message.model` (NO top-level), `usage` en `message.usage` con CUATRO contadores enteros: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` — con dedup por `message.id` (H1). **`cost`/`duration` NO existen en el transcript** → `cost_source: none` + cómputo local por tabla de precios si se quiere. Otros top-level reales: `type`, `uuid`, `parentUuid`, `timestamp` (ISO 8601 con ms y Z), `sessionId`, `cwd` (insumo del hash, jamás persistido en claro), `gitBranch`, `version` (del CLI que escribió la línea — insumo de drift), `isSidechain`. Estado del contrato §1.5. `source: disk_scrape` (ARCHITECTURE-FLEET §2.3). |
+| **Campos extraídos (allowlist) — v1.3, H3** | session_id (nombre de archivo, = `sessionId`), modelo en `message.model` (NO top-level), `usage` en `message.usage` con CUATRO contadores enteros: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` — con dedup por `message.id` (H1). **`cost`/`duration` NO existen en el transcript** → `cost_source: none` + cómputo local por tabla de precios si se quiere. Otros top-level reales: `type`, `uuid`, `parentUuid`, `timestamp` (ISO 8601 con ms y Z), `sessionId`, `cwd` (insumo del hash, jamás persistido en claro; v1.6: TAMBIÉN alimenta `agent_locations` — ruta en claro LOCAL-ONLY, §5), `gitBranch`, `version` (del CLI que escribió la línea — insumo de drift), `isSidechain`. Estado del contrato §1.5. `source: disk_scrape` (ARCHITECTURE-FLEET §2.3). |
 | **Subagentes (v1.3, H2)** | Builds 2.1.x NO intercalan sidechains en el archivo principal: todas las líneas del principal llevan `isSidechain: false` y cada subagente vive en `<session-uuid>/subagents/agent-<agentId>.jsonl` (líneas con `isSidechain: true`; `agentId` = nombre de archivo). El enlace padre→subagente está en `toolUseResult.agentId` del tool_result de la llamada `Agent` (antes `Task`); **`sourceToolAssistantUUID` NO es el puntero de spawn**. Leer solo el principal subestima el trabajo silenciosamente → el manifiesto declara el subdirectorio `subagents/` como fuente adicional del mismo harness (el watcher por directorios ya lo cubre); subtrabajo = existencia/crecimiento del subdirectorio. |
 | **Tipos de entrada (v1.3, H5)** | El set de tipos cambia entre versiones (≈15; ~10 son bookkeeping sin métricas: `summary`, `attachment`, `ai-title`, `custom-title`, `agent-name`, `permission-mode`, `file-history-snapshot`, …) → `params.entries` los lista como conocidos-pero-descartados para no inflar `unknown_lines`. Doble semántica de `type: user`: prompt humano (`message.content` string) vs tool_result (`message.content[0].type = tool_result` + `toolUseResult` top-level) — el fieldmap lo declara aunque solo se extraigan métricas. |
 | **OTel** | Claude Code exporta `claude_code.token.usage` y `claude_code.cost.usage` vía OpenTelemetry. En hito 1 NO se consume (implica receptor de red). Queda registrado como fuente futura para la central. |
@@ -220,7 +230,7 @@ Reglas del contrato:
 | **Rutas Windows — v1.4, O1 (VERIFICADO en el host)** | opencode usa paths estilo XDG POSIX **incluso en Windows**, resueltos sobre `%USERPROFILE%`: data dir real `~/.local/share/opencode` (= `%USERPROFILE%\.local\share\opencode`), cache `~/.cache/opencode`, config `~/.config/opencode`. **D1:** `~/.local/share/opencode` se resuelve en los TRES sistemas respetando `XDG_DATA_HOME`; `%LOCALAPPDATA%\opencode` queda como ruta SECUNDARIA solo para detectar "instalado sin datos" (contiene una instalación vieja de binarios sin datos). |
 | **Rutas macOS/Linux (v1.4, O2)** | `~/.local/share/opencode/` (respeta `XDG_DATA_HOME`). Contenido real del data dir: `opencode.db` (78 MB, `journal_mode=wal`), `-wal` ACTIVO no checkpointeado (17 MB), `-shm`, `log/` (texto plano con `run=<id>`, no JSON), `snapshot/` (blobs git), `shell/` (.out por sesión), `bin/` (cache tooling). La migración JSON→SQLite está COMPLETA: `storage/` es solo detrito (marcador de migración "2", `session_diff` vacíos). |
 | **Doble mundo v1/v2 (v1.4, O3)** | Las tablas `session`, `message`, `part` quedaron CONGELADAS al instante de la migración (timestamps idénticos); las vivas son `session_v2`, `session_message`, `session_part`. **NO unir v1+v2**: los ids `ses_` de v1 existen también como filas v2 migradas → duplicados. Regla del parser (C4): **leer SOLO `session_v2`, `session_message`, `session_part`**; las congeladas `session`, `message`, `part` quedan PROHIBIDAS — test de regresión de no-duplicación (§9.2). `json_dir_scan` queda como estrategia de COMPATIBILIDAD pre-1.2 (D2): desactivada si no existen directorios JSON de sesiones (en el host no existen); se conserva especificada como capacidad de la capa declarativa (§3.1). |
-| **Shape real (v1.4, O5)** | `session_v2` (57 filas, tabla plana — vive casi todo): `id` (`ses_…`, 30 chars), `project_id` (FK 40-hex o `global`), `parent_id` (subagentes/child; 45/57 poblado), `directory` (FORWARD slashes incluso en Windows — no normalizar asumiendo `\`), `title`, `version`, `agent`, `model`, `cost` (REAL DEFAULT 0 — agregado por sesión; **D4: `cost = 0.0` es DATO VÁLIDO (0 REAL, no "sin dato") y `confidence: measured` para opencode**; no asumir >0), `tokens_input/_output/_reasoning/_cache_read/_cache_write` (ya agregados por sesión), `time_*` en epoch MILISEGUNDOS, `idle_outcome` (`succeeded`\|`failed`), `time_archived` NO poblado aquí (no confiar en él para "terminada"). `session_message` (5801): `id` (`msg_…`), `session_id` FK, `type` (enum: assistant/user/idle/synthetic/system/agent-switched/model-switched/compaction), `seq`, `time_*` epoch-ms, `data` JSON (time{...}, model{providerID,id,variant} — modelo POR MENSAJE, content LISTA — jamás, tokens{input,output,reasoning,cache{read,write}} — sin total en v2, cost INT, finish/rawFinish, outcome solo en `idle`, snapshot) — parseo QUIRÚRGICO de claves declaradas, jamás el objeto completo. `session_part` (1191): PK (message_id, ordinal), `type` (tool/reasoning/text), `call_id`, data JSON tool `{id, name, executed, state.status}` — jamás `state.input/content/error/text`. `project`: id, worktree (forward-slashes), vcs (NULL\|git), time_*. **Deny OBLIGATORIO:** `credential.value`, `account.*_token`/secrets, `session_share.secret`, todo lo de contenido (`content`, `text`, `state.input/content/error`, `todo.content`), `kv` completo, tablas v1 congeladas, `event`/`event_sequence`, blobs. |
+| **Shape real (v1.4, O5)** | `session_v2` (57 filas, tabla plana — vive casi todo): `id` (`ses_…`, 30 chars), `project_id` (FK 40-hex o `global`), `parent_id` (subagentes/child; 45/57 poblado), `directory` (FORWARD slashes incluso en Windows — no normalizar asumiendo `\`; v1.6: alimenta `agent_locations` — ruta en claro LOCAL-ONLY, §5), `title`, `version`, `agent`, `model`, `cost` (REAL DEFAULT 0 — agregado por sesión; **D4: `cost = 0.0` es DATO VÁLIDO (0 REAL, no "sin dato") y `confidence: measured` para opencode**; no asumir >0), `tokens_input/_output/_reasoning/_cache_read/_cache_write` (ya agregados por sesión), `time_*` en epoch MILISEGUNDOS, `idle_outcome` (`succeeded`\|`failed`), `time_archived` NO poblado aquí (no confiar en él para "terminada"). `session_message` (5801): `id` (`msg_…`), `session_id` FK, `type` (enum: assistant/user/idle/synthetic/system/agent-switched/model-switched/compaction), `seq`, `time_*` epoch-ms, `data` JSON (time{...}, model{providerID,id,variant} — modelo POR MENSAJE, content LISTA — jamás, tokens{input,output,reasoning,cache{read,write}} — sin total en v2, cost INT, finish/rawFinish, outcome solo en `idle`, snapshot) — parseo QUIRÚRGICO de claves declaradas, jamás el objeto completo. `session_part` (1191): PK (message_id, ordinal), `type` (tool/reasoning/text), `call_id`, data JSON tool `{id, name, executed, state.status}` — jamás `state.input/content/error/text`. `project`: id, worktree (forward-slashes), vcs (NULL\|git), time_*. **Deny OBLIGATORIO:** `credential.value`, `account.*_token`/secrets, `session_share.secret`, todo lo de contenido (`content`, `text`, `state.input/content/error`, `todo.content`), `kv` completo, tablas v1 congeladas, `event`/`event_sequence`, blobs. |
 | **Estado derivado (v1.4, O6)** | El estado de sesión NO es un campo: se deriva de (a) vida histórica: `time_busy` + `time_idle`+`idle_outcome` (fin de turno observado) + `time_created`/`time_updated`; (b) en ejecución AHORA: part `tool` con `state.status='running'`, `job.status='running'` (kind subagent), `session_message.type='idle'` con `outcome` como fin de turno; (c) sesión viva por proceso: `opencode-cli.exe`/`OpenCode.exe`/`opencode-pty.exe` + puerto solo vía cmdline del proceso o netstat leído SIN conectar (X1/S11) + mtime del `-wal` como proxy de actividad de escritura. Subagentes: `parent_id` (v2; **D6:** resueltos en el modelo como `parent_agent_id`, §5). |
 | **Estados E1 (v1.5, D5/C5 — específicos opencode, a validar con fixtures)** | **OK:** hay partes `running`, o el WAL/`time_idle` muestran actividad reciente, o la sesión terminó con `succeeded`. **WARNING:** partes `running` sin avance del WAL por más del umbral — NOTA (v1.5): el "avance del WAL" se mide por-SESIÓN usando `time_updated` de la sesión como PROXY (no el mtime global del archivo `-wal`: es por-sesión y evita acoplar el estado de una sesión al latido de otras). **CRITICAL:** `idle_outcome = failed` en un turno reciente — motivo PROPIO **`agent_turn_failed`** (fallo del AGENTE, no del proceso; base medida en la propia BD, NO depende del vínculo proceso↔sesión de R12: mejora real frente a claude-code — los estados específicos por harness se derivan de datos que el harness expone). **UNKNOWN:** esquema no reconocido o fuente ilegible. |
 | **Riesgo de versión (v1.4, O4)** | El schema de opencode evoluciona con columnas añadidas inline y tiene CUATRO sistemas de marcado de migración (tabla `migration` con 65 ids, `__drizzle_migrations` con 6, `kv.migration.v1-v2`, archivo `storage/migration`) → el DDL es instable por diseño. Mitigación: introspección en runtime y REEMPLAZO del criterio de versión por CAPACIDADES del esquema (D7; §3.1 h/k), validación por presencia, fixtures reales del host (1.2.24→2.4.3), UNKNOWN por `schema_drift`/`schema_unverified`. |
@@ -514,7 +524,7 @@ Reglas:
 
 ## 5. Esquema consolidado del buffer SQLite (v1.2)
 
-Archivo: `<datadir>/buffer.db` (WAL). Un solo escritor (daemon o CLI one-shot con lock). La CLI abre `mode=ro`; `busy_timeout: 2000 ms`. El esquema queda consolidado en **6 tablas de contrato + 1 auxiliar interna**:
+Archivo: `<datadir>/buffer.db` (WAL). Un solo escritor (daemon o CLI one-shot con lock). La CLI abre `mode=ro`; `busy_timeout: 2000 ms`. El esquema queda consolidado en **6 tablas de contrato + 1 auxiliar interna + 1 LOCAL-ONLY (`agent_locations`, v1.6)**:
 
 ```sql
 -- meta: estado del sistema (v1.1: añade host_id y hash_key_id para el sync futuro)
@@ -598,6 +608,20 @@ CREATE TABLE schema_observations (
   sample_ok INTEGER NOT NULL, sample_unknown INTEGER NOT NULL,
   PRIMARY KEY (harness, strategy, schema_hash)
 );
+
+-- LOCAL-ONLY (v1.6, L1): ubicación del agente y nombre legible. FUERA del
+-- contrato de sync (jamás en samples, attrs, sync_outbox, cursors, export
+-- por defecto ni logs; paths.path_policy solo relaja el export y el push
+-- futuro — NUNCA status local). La ruta en claro vive SOLO aquí (y en la
+-- presentación local de la tabla de status). NO viaja en el push futuro: si
+-- la central la quisiera sería una decisión posterior con path_policy.
+CREATE TABLE agent_locations (
+  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (C4; FK lógica a agents — sin REFERENCES: agents se poda antes)
+  working_directory TEXT,              -- ruta del proyecto en claro (LOCAL-ONLY); NULL = desconocida (no se reconstruye desde el slug, R5/H4)
+  host              TEXT NOT NULL,     -- host_id de meta (§5, sync futuro); no viaja
+  display_name      TEXT NOT NULL,     -- nombre legible: '<carpeta-del-proyecto> <id-corto-de-sesión>' (p. ej. 'mi-proyecto b3f5F'); el título de la sesión NO se usa (contenido derivado del prompt, v1.6 L3)
+  updated_at        INTEGER NOT NULL   -- epoch ms
+);
 ```
 
 **Diferencias v0.1 → v1.1:** `sessions`+`usage_events`+`interval_metrics`+`agent_instances`+`watch_state` se consolidan en `agents`+`samples`+`cursors` (el agregado por intervalo pasa a ser derivable de `samples`; el agregador mantiene contadores en memoria para los umbrales WARNING). `commands` se añade reservada y vacía. `meta` gana `host_id` y `hash_key_id`. `sync_outbox` se trunca a 8 KB.
@@ -605,6 +629,8 @@ CREATE TABLE schema_observations (
 **Cambios v1.2:** `samples_rollup` añadida (C5) — el crudo a 7 días se agrega antes de borrarse; `cursors.fuente` y `agent_id` sin rutas en claro (C4); lock por archivo de lock con PID — jamás bloqueo SQLite (C2).
 
 **Cambios v1.5:** `agents.parent_agent_id` añadida (D6/X2) — relación raíz→subagente (opencode: `parent_id` de `session_v2`); NULL = sesión raíz; el conteo de "agentes" en `status` es de SESIONES RAÍZ (presentación, X2); los hijos anidan bajo su padre y el modelo conserva la relación.
+
+**Cambios v1.6 (L1–L6):** `agent_locations` añadida — LOCAL-ONLY (v1.6): la ruta del proyecto en claro vive SOLO ahí y en la presentación local de `status`; el upsert (dentro de la MISMA tx del ciclo) conserva el valor previo cuando una pasada no aporta dato, y la poda de Compact (90 días) limpia las filas sin refresco. `host` viene de `meta.host_id` (el daemon lo escribe si falta). La migración ligera 1.2 → 1.3 solo añade la tabla; los lectores toleran buffers 1.2 aún sin migrar (`LoadAgentLocations` devuelve vacío, nunca error). El nombre legible usa la CARPETA del proyecto + id corto de sesión; el título de opencode queda descartado (L3).
 
 **Retención y compactación (defaults configurables en `config.toml`):**
 - `samples`: crudo 7 días. La compactación nocturna (o al superar N filas, default 200k) agrega PRIMERO a `samples_rollup` (v1.2, C5) y luego borra el crudo: el borrado NO pierde las series largas. `samples_rollup`: retención larga configurable (default 365 días).
@@ -646,6 +672,14 @@ CREATE TABLE schema_observations (
 - La clave de hash local o cualquier material derivado de ella que no sea el hash del campo declarado.
 - Cualquier string libre proveniente del transcript que no esté en la allowlist.
 
+**EXCEPCIÓN SANCIONADA (v1.6, L1/L5): `agent_locations`.** La ruta del proyecto en claro vive SOLO en la tabla LOCAL-ONLY `agent_locations` (§5) y en la presentación local de la tabla de `status` — el usuario del host está viendo su propio disco. La política de arriba NO cambia: la tabla está FUERA de la tubería de sincronización; jamás entra a samples, attrs, sync_outbox, cursors, agents ni a los logs, y el canario §9.2 verifica ambos lados (secretos jamás dentro, ruta jamás fuera). La ruta NO viaja en el push futuro: si la central la quisiera, sería una decisión posterior con `path_policy`.
+
+**`paths.path_policy` (v1.6, L5) = `hash` (default) | `basename` | `clear`** en `config.toml` — gobierna SOLO la salida compartida (`export` hoy, push futuro después):
+- `hash`: como hoy — el export no lleva rutas ni nombres de carpeta.
+- `basename`: solo el nombre de la carpeta del proyecto (y `display_name`).
+- `clear`: ruta completa (y `display_name`) — **ADVERTENCIA DE PRIVACIDAD**: el volcado pasa a llevar nombres de usuario/clientes/repos; cualquier destino del archivo los recibe en claro.
+La política JAMÁS aplica a `status` local ni a `agent_locations` (por diseño). `doctor --privacy` reporta la política vigente sin imprimir ninguna ruta.
+
 `doctor --privacy` imprime la allowlist vigente, los campos hasheados, la huella (`hash_key_id`) y una muestra de `attrs` para auditoría del usuario.
 ---
 
@@ -656,7 +690,7 @@ Binario único `agentwatch`. Salida tabla por defecto, `--json` en todos los com
 Convención de exit codes entre comandos (paso 5): `doctor` solo sale 3 por FAIL de chequeos ACTIVOS; los UNKNOWN de lectura se reportan en `status` (asimetría intencional: la misma causa — daemon muerto — da `status` exit 3 y `doctor` exit 0/WARN).
 
 ```
-agentwatch status [--harness ID] [--json]
+agentwatch status [--harness ID] [--json] [--with-paths] [--all]
     Resumen del host: para cada harness — instalado?, daemon vivo? (lockfile con PID, C2),
     "agentes" = SESIONES RAÍZ activas dentro de `status.active_window` (default 24 h, A3):
     las sesiones hijas (parent_id poblado = subagentes, D6) se muestran ANIDADAS bajo su padre y
@@ -665,6 +699,12 @@ agentwatch status [--harness ID] [--json]
     estado por el contrato §1.5 RE-evaluado en lectura (C1): edad de la última muestra y
     liveness del daemon → UNKNOWN `stale` / `daemon_not_running`; motivo y confidence por muestra,
     tokens y costo hoy (ventana configurable, default 24 h), último schema_drift si existe.
+    Ubicación y nombre legible (v1.6, L2–L4): AGENTE = '<carpeta-del-proyecto> <id-corto>'
+    (p. ej. `mi-proyecto b3f5F`; fallback al id nativo sin agent_locations) y la columna
+    críptica RAÍZ-hash se reemplaza por UBICACIÓN (ruta con `~` para el home; `(desconocida)`
+    si la fuente no la dio — JAMÁS reconstruida desde el slug, R5). La tabla LOCAL puede
+    mostrar la ruta en claro; `--json` NO lleva `working_directory` salvo con `--with-paths`
+    (compartible por defecto: solo `display_name`, que es basename + id corto).
     Sin buffer previo: ejecuta un ciclo one-shot en-proceso antes de responder (camino frío, §13).
 
 agentwatch doctor [--json] [--privacy]
@@ -682,7 +722,9 @@ agentwatch doctor [--json] [--privacy]
 agentwatch export [--format jsonl] [--since 24h] [--out PATH] [--json]
     Volcado local del buffer/sync_outbox (solo-métricas ya redactadas y hasheadas) a un
     archivo, para consumo externo o como base del push futuro a la central (post-hito).
-    Sin red: escribe al disco indicado, nada más.
+    Sin red: escribe al disco indicado, nada más. Rutas (v1.6, L5): el export no lleva
+    rutas por defecto (`paths.path_policy = hash`, como hoy); `basename` → solo la carpeta
+    del proyecto; `clear` → ruta completa (con advertencia de privacidad).
 ```
 
 Semántica residente vs one-shot:
@@ -712,6 +754,7 @@ agentwatch/
 │   │   └── exec/                # interface ExecutableAdapter (DISEÑADA, sin implementación)
 │   ├── watcher/                 # fsnotify por DIRECTORIO + hot set (§2.5) + reconciliación lenta
 │   ├── redact/                  # allowlist + hash local (hash.key) + redactor de patrones (R4-like)
+│   ├── agentloc/                # v1.6: nombre legible + ubicación (helpers puros; agent_locations LOCAL-ONLY)
 │   ├── aggregate/               # contadores en memoria → samples con estado y confidence
 │   ├── store/                   # buffer SQLite (esquema consolidado §5, WAL, outbox, retención)
 │   ├── resbudget/               # auto-medición RSS/CPU + líneas base para TestResourceBudget
@@ -764,6 +807,7 @@ Sin HTTP servers, sin gRPC, sin SDKs de vendors: la superficie de dependencias e
 - **Caso canario de errores del parser (v1.2, D1):** fixture con una línea malformada que contiene un secreto sembrado y hace fallar el parseo → aserción de que el secreto NO aparece en ningún log del proceso: los errores de parser registran offset/hash de posición, jamás la línea cruda (§6.2).
 - **Caso canario opencode (v1.4, O5):** fixture con `kv` (JSON de 14 MB) y `part.data` (textos 14k+) sembrados con secretos falsos → aserción de que la proyección quirúrgica los excluye del buffer y de los logs (jamás `SELECT *`; las claves fuera de `json_keys` no existen para el parser).
 - **Test de regresión v1/v2 (v1.5, C4):** fixture con ambos mundos (tablas congeladas `session`/`message`/`part` + v2) → contar sesiones y verificar que NO se duplican (solo v2 se lee).
+- **Canario v1.6 (L1/L6, punto 3):** `agent_locations` entra en el barrido de SECRETOS (via `ContractTables`: bytes crudos + volcado de TODAS las tablas + logs — un secreto en la tabla nueva también es fuga). La ruta sembrada se inserta en `agent_locations` como EXCEPCIÓN SANCIONADA y el canario verifica los DOS lados: (a) la ruta SÍ está en la tabla (el canario no es vacuo para la excepción) y (b) la ruta NO aparece en samples/attrs/sync_outbox/cursors/agents ni en el log; los barridos de ruta excluyen explícitamente las filas de `agent_locations` (sancionado, §6.2). Aceptación adicional por comando: `status` (tabla) SÍ puede mostrar la ruta; `status --json` la omite salvo `--with-paths`; el export por defecto (`path_policy = hash`) no lleva rutas (tests por valor hash/basename/clear).
 
 ### 9.3 Tests de contrato por OS
 

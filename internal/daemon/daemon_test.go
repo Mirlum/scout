@@ -1021,6 +1021,7 @@ func TestRekeyEstadoDedupSobrevivePasada(t *testing.T) {
 	d := &Daemon{
 		store: st, key: key, dedup: dedup,
 		baselines: map[string]aggregate.Cumulative{},
+		host:      "test-host", // v1.6: agent_locations.host (Run lo fija desde meta)
 		// budget a 0: el test aísla el rekey del estado de dedup, no el §1.5.
 	}
 	hp := &harnessPipeline{man: m, redactor: redactor, jsonl: scan, installed: true}

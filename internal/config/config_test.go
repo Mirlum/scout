@@ -55,6 +55,30 @@ func TestDefaultsDelDiseño(t *testing.T) {
 	if c.Resbudget.RSSMaxMB != 50 || c.Resbudget.CPUIdlePercent != 1 || c.Resbudget.CPUStormPercent != 2 || c.Resbudget.RSSMargin != 1.25 {
 		t.Errorf("resbudget defaults = %+v, want 50/1/2/1.25 (§9.4)", c.Resbudget)
 	}
+	if c.Paths.PathPolicy != "hash" {
+		t.Errorf("paths.path_policy default = %q, want hash (v1.6: sin rutas en el export, como hoy)", c.Paths.PathPolicy)
+	}
+}
+
+// TestPathPolicyValidación (v1.6, punto 3): hash|basename|clear; cualquier
+// otro valor → error claro (D8). La política rige SOLO export/push futuro.
+func TestPathPolicyValidación(t *testing.T) {
+	for _, ok := range []string{"hash", "basename", "clear", "HASH", ""} {
+		p := writeCfg(t, "[paths]\npath_policy = \""+ok+"\"\n")
+		if _, err := Load(p); err != nil {
+			t.Errorf("path_policy %q rechazado: %v", ok, err)
+		}
+	}
+	c, err := Load(writeCfg(t, "[paths]\npath_policy = \"CLEAR\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Paths.PathPolicy != "clear" {
+		t.Errorf("path_policy no normalizado: %q, want clear", c.Paths.PathPolicy)
+	}
+	if _, err := Load(writeCfg(t, "[paths]\npath_policy = \"full\"\n")); err == nil {
+		t.Error("path_policy inválido aceptado (D8: error claro)")
+	}
 }
 
 func TestLoadArchivoAusenteDaDefaults(t *testing.T) {

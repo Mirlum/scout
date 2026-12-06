@@ -4,7 +4,7 @@
 
 ## Estado
 
-**Hito 1 (paso 6 del §12 — cierre del hito):** pipeline completo (redact → aggregate → store WAL) + CLI funcional (`status`/`doctor`/`export`/`watch`), parsers opencode (REAL, verificado contra el host) y claude-code (documental, `schema_unverified` hasta captura real), `resbudget` (§9.4, aserción DUAL R9) y CI en las 3 plataformas con las verificaciones por plataforma del §9.3. `hermes` queda para el siguiente hito del propietario. Post-hito: `agentwatch install`/`uninstall` (Opción A: el binario ES el instalador — instalación y desinstalación por USUARIO sin elevación, §1.4). El documento de diseño (v1.5) es la fuente de verdad de todo lo que se construye.
+**Hito 1 (paso 6 del §12 — cierre del hito):** pipeline completo (redact → aggregate → store WAL) + CLI funcional (`status`/`doctor`/`export`/`watch`), parsers opencode (REAL, verificado contra el host) y claude-code (documental, `schema_unverified` hasta captura real), `resbudget` (§9.4, aserción DUAL R9) y CI en las 3 plataformas con las verificaciones por plataforma del §9.3. `hermes` queda para el siguiente hito del propietario. Post-hito: `agentwatch install`/`uninstall` (Opción A: el binario ES el instalador — instalación y desinstalación por USUARIO sin elevación, §1.4). El documento de diseño (v1.6) es la fuente de verdad de todo lo que se construye.
 
 ## Compilar
 
@@ -152,11 +152,12 @@ agentwatch watch --once
 
 `agentwatch watch` — daemon residente: toma el **lock a nivel de SO** sobre `<datadir>\daemon.lock` (PID dentro; `LockFileEx` en Windows, `flock` en POSIX; jamás bloquea el SQLite, C2), escribe las muestras en el buffer y loguea a `<datadir>\agentwatch.log` (además de stderr). El buffer con muestras frescas ES el latido observable (O7); `status` sondea el lock y la frescura, jamás lo toma. Se detiene con Ctrl+C (cierra limpio y libera el lock).
 
-`agentwatch status` — resumen del host: sesiones RAÍZ activas en la ventana (`status.active_window`, default 24 h) con los hijos anidados debajo (`└─`) y sin inflar el conteo (X2), más estado re-evaluado en lectura (C1), modelo, tokens y costo de la ventana.
+`agentwatch status` — resumen del host: sesiones RAÍZ activas en la ventana (`status.active_window`, default 24 h) con los hijos anidados debajo (`└─`) y sin inflar el conteo (X2), más estado re-evaluado en lectura (C1), modelo, tokens y costo de la ventana. **Ubicación y nombre legible (v1.6):** AGENTE muestra `<carpeta-del-proyecto> <id-corto-de-sesión>` (p. ej. `mi-proyecto b3f5F`) y la columna UBICACIÓN la ruta del directorio (con `~` para el home; `(desconocida)` si la fuente no la dio). La tabla es local: puede mostrar la ruta; el `--json` no la lleva salvo con `--with-paths` (compartible por defecto).
 
 ```powershell
 agentwatch status                     # tabla
-agentwatch status --json              # salida JSON (flag persistente en todos los comandos)
+agentwatch status --json              # salida JSON (flag persistente en todos los comandos; sin rutas por defecto)
+agentwatch status --json --with-paths # el JSON incluye working_directory (opt-in, v1.6)
 agentwatch status --harness opencode --estado UNKNOWN   # filtros por harness y estado
 agentwatch status --agent 3f2a --window 2h --all        # substring de id, ventana, todas las sesiones
 ```
@@ -179,7 +180,7 @@ agentwatch export --json --since 24h --out historico.jsonl
 agentwatch export --csv --since 2026-12-01T00:00:00Z --out historico.csv
 ```
 
-`--since`/`--until` aceptan duración (`24h`) o fecha RFC3339; `--out PATH` escribe a disco; `--harness` y `--agent` filtran. Sin buffer da un mensaje claro ("corre `agentwatch watch` primero"): export NO escanea.
+`--since`/`--until` aceptan duración (`24h`) o fecha RFC3339; `--out PATH` escribe a disco; `--harness` y `--agent` filtran. Sin buffer da un mensaje claro ("corre `agentwatch watch` primero"): export NO escanea. **Rutas (v1.6):** por defecto el export no lleva rutas; `paths.path_policy` en `agentwatch.toml` lo cambia — `hash` (default, como hoy) / `basename` (solo la carpeta) / `clear` (ruta completa; el comando imprime una advertencia de privacidad). La política nunca afecta a `status` local.
 
 ### Dónde vive todo
 

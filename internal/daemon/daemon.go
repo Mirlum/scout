@@ -18,6 +18,8 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -52,10 +54,26 @@ type Daemon struct {
 	budget    aggregate.Budget
 	baselines map[string]aggregate.Cumulative
 
+	// host es el host_id de meta (§5, sync futuro; v1.6: agent_locations.host).
+	host string
+
 	// stopMu serializa el cleanup con los escaneos del pipeline en vuelo
 	// (el flush del debounce del consumeEvents, P4): un flush que llega
 	// tarde no puede tocar un store/log ya cerrado y nil-eado por cleanup.
 	stopMu sync.Mutex
+}
+
+// setHostID escribe meta.host_id SOLO si falta (§5: "host_id en meta", sync
+// futuro; estable por instalación — no se reescribe en cada arranque).
+func setHostID(st *store.Store, host string) error {
+	v, err := st.GetMeta("host_id")
+	switch {
+	case err == nil && strings.TrimSpace(v) != "":
+		return nil // ya está: host_id estable (§5)
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	return st.SetMeta("host_id", host)
 }
 
 // Options parametriza Run (test y CLI).
@@ -144,6 +162,22 @@ func Run(ctx context.Context, opts Options) error {
 	if err := st.SetMeta("hash_key_id", key.Fingerprint()); err != nil {
 		d.cleanup()
 		return fmt.Errorf("daemon: meta.hash_key_id: %w", err)
+	}
+
+	// meta.host_id (§5, sync futuro; v1.6 lo usa agent_locations.host):
+	// hostname del OS, escrito SOLO si falta (estable p/ §11).
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		host = "unknown-host" // agent_locations.exige host NOT NULL (§5 v1.6)
+	}
+	if err := setHostID(st, host); err != nil {
+		d.cleanup()
+		return fmt.Errorf("daemon: meta.host_id: %w", err)
+	}
+	d.host, err = st.GetMeta("host_id")
+	if err != nil {
+		d.cleanup()
+		return fmt.Errorf("daemon: leyendo meta.host_id: %w", err)
 	}
 
 	// Pipelines por harness (manifiestos embebidos + manifests.d, ADR-0007):
@@ -255,47 +289,67 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 		}()
 		return tk
 	}
+	// conStop aplica el MISMO patrón de escanearPendientes (stopMu): un tick
+	// que llega tarde al shutdown no puede tocar un store/log ya cerrado y
+	// nil-eado por cleanup (regresión del panico intermitente en el ticker de
+	// reconciliación; los escaneos por evento ya estaban serializados, §1.4).
+	conStop := func(fn func()) {
+		d.stopMu.Lock()
+		defer d.stopMu.Unlock()
+		if d.store == nil || d.log == nil {
+			return // cleanup ya pasó: nada que hacer (el kernel libera el lock)
+		}
+		fn()
+	}
 	// Reconciliación lenta (D2/§2.5): el watcher ya la corre internamente si
 	// está activada; el daemon la complementa con un ciclo COMPLETO (los
 	// estados se recalculan con el "ahora": tick de degradación, §6.1).
 	if d.cfg.Watcher.ReconcileEnabled {
 		t.reconcile = run(d.cfg.Watcher.ReconcileInterval.D(), func() {
-			if err := d.ciclo(ctx, time.Now()); err != nil {
-				d.log.Logger().Error("daemon: ciclo de reconciliación con error", "err", err.Error())
-			}
+			conStop(func() {
+				if err := d.ciclo(ctx, time.Now()); err != nil {
+					d.log.Logger().Error("daemon: ciclo de reconciliación con error", "err", err.Error())
+				}
+			})
 		})
 	}
 	// Corroboración de procesos (D3/A2: default 15 s, nivel de HARNESS).
 	t.procs = run(d.cfg.Process.Interval.D(), func() {
-		hs := make([]string, 0, len(d.pipelines))
-		for _, hp := range d.pipelines {
-			hs = append(hs, hp.man.Harness)
-		}
-		res, err := watcher.ProbeProcesses(ctx, hs)
-		if err != nil {
-			d.log.Logger().Debug("daemon: muestreo de procesos con error (best-effort, A2)", "err", err.Error())
-			return
-		}
-		for h, hp := range res {
-			// A2/R12: corroboración por HARNESS garantizada; la asociación
-			// por sesión solo si el cwd es legible (doctor lo reporta, paso 5).
-			d.log.Logger().Debug("daemon: corroboración de procesos", "harness", h,
-				"procs", hp.Procs, "cwds_legibles", hp.WithCWD,
-				"asociacion_por_sesion", hp.SessionCWDAvailable())
-		}
+		conStop(func() {
+			hs := make([]string, 0, len(d.pipelines))
+			for _, hp := range d.pipelines {
+				hs = append(hs, hp.man.Harness)
+			}
+			res, err := watcher.ProbeProcesses(ctx, hs)
+			if err != nil {
+				d.log.Logger().Debug("daemon: muestreo de procesos con error (best-effort, A2)", "err", err.Error())
+				return
+			}
+			for h, hp := range res {
+				// A2/R12: corroboración por HARNESS garantizada; la asociación
+				// por sesión solo si el cwd es legible (doctor lo reporta, paso 5).
+				d.log.Logger().Debug("daemon: corroboración de procesos", "harness", h,
+					"procs", hp.Procs, "cwds_legibles", hp.WithCWD,
+					"asociacion_por_sesion", hp.SessionCWDAvailable())
+			}
+		})
 	})
 	// Compactación/retención (C5/§5): comprobación por tick; corre al vencer
 	// compact_interval o al superar max_raw_rows.
 	var lastCompact time.Time
 	t.compact = run(time.Hour, func() {
-		d.compactSiToca(ctx, &lastCompact)
+		conStop(func() {
+			d.compactSiToca(ctx, &lastCompact)
+		})
 	})
 	// WAL checkpoint del buffer PROPIO (§5: 60 s; jamás sobre BDs de
 	// harnesses, §3.1 c).
 	t.checkpoint = run(60*time.Second, func() {
-		if err := d.store.CheckpointWAL(ctx); err != nil {
-			d.log.Logger().Debug("daemon: wal_checkpoint con error", "err", err.Error())
-		}
+		conStop(func() {
+			if err := d.store.CheckpointWAL(ctx); err != nil {
+				d.log.Logger().Debug("daemon: wal_checkpoint con error", "err", err.Error())
+			}
+		})
 	})
 	return t
 }

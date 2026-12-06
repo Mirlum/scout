@@ -7,7 +7,10 @@
 // poda del crudo a 7 días). La salida respeta redact (§6.2): todo lo que
 // sale ya salió redactado en la ESCRITURA — los project_hash van COMO HASH
 // (jamás se intentan resolver) y los attrs son solo-métricas; los cursors
-// (internos, C4) NO se exportan.
+// (internos, C4) NO se exportan. Rutas (v1.6, punto 3): el export NO lleva
+// rutas por defecto (paths.path_policy = hash, como hoy); basename → solo
+// la carpeta del proyecto; clear → ruta completa (con advertencia de
+// privacidad). La política NUNCA toca status local ni agent_locations.
 package cli
 
 import (
@@ -21,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"agentwatch/internal/agentloc"
 	"agentwatch/internal/config"
 	"agentwatch/internal/paths"
 	"agentwatch/internal/store"
@@ -67,15 +71,23 @@ type exportRecord struct {
 	CostUSD       *float64        `json:"cost_usd,omitempty"`
 	MaxEstado     string          `json:"max_estado,omitempty"`
 	SamplesCount  int             `json:"rollup_samples,omitempty"`
+	// WorkingDirectory/DisplayName (v1.6, punto 3): SOLO con
+	// paths.path_policy != hash (default = sin rutas, como hoy). El valor
+	// sale TRANSFORMADO por la política (basename = solo carpeta; clear =
+	// ruta completa); JAMÁS sale la ruta sin pedirlo explícitamente.
+	WorkingDirectory string `json:"working_directory,omitempty"`
+	DisplayName      string `json:"display_name,omitempty"`
 }
 
 // csvColumns es la unión de columnas del CSV (§7/A3: una fila por registro,
-// blank donde no aplica).
+// blank donde no aplica). v1.6: working_directory/display_name solo se
+// llenan cuando paths.path_policy lo permite (hash → blank).
 var csvColumns = []string{
 	"kind", "agent_id", "harness", "ts_ms", "ts", "model", "tokens",
 	"estado", "confidence", "reason", "cost_usd",
 	"tokens_in", "tokens_out", "bucket_start_ms", "max_estado", "rollup_samples",
 	"version", "project_hash", "parent_agent_id", "first_seen_ms", "last_seen_ms",
+	"working_directory", "display_name",
 }
 
 func newExportCmd() *cobra.Command {
@@ -184,14 +196,29 @@ func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Ex
 	if err != nil {
 		return err
 	}
+	// agent_locations (v1.6, LOCAL-ONLY): la ÚNICA fuente de rutas para el
+	// export. La política paths.path_policy (SOLO export/push futuro; nunca
+	// status local) decide si viajan y en qué forma: hash (default) → sin
+	// rutas (como hoy), basename → solo la carpeta, clear → ruta completa.
+	policy := strings.ToLower(strings.TrimSpace(cfg.Paths.PathPolicy))
+	if policy == "" {
+		policy = "hash"
+	}
+	locations, err := st.LoadAgentLocations(ctx)
+	if err != nil {
+		return err
+	}
+	if policy == "clear" {
+		fmt.Fprintln(stderr, "ADVERTENCIA de privacidad (v1.6): paths.path_policy = clear — el export lleva rutas de proyecto EN CLARO (nombres de usuario/clientes/repos); cualquier destino del volcado las recibe tal cual (§6.2)")
+	}
 
 	now := time.Now()
 	var n int
 	switch opts.Format {
 	case "jsonl":
-		n, err = writeJSONL(out, now, filters, agents, samples, rollups)
+		n, err = writeJSONL(out, now, filters, agents, samples, rollups, locations, policy)
 	case "csv":
-		n, err = writeCSV(out, now, filters, agents, samples, rollups)
+		n, err = writeCSV(out, now, filters, agents, samples, rollups, locations, policy)
 	}
 	if err != nil {
 		return err
@@ -208,7 +235,25 @@ func destino(outPath string) string {
 	return "stdout"
 }
 
-func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []store.AgentRow, samples []store.ExportSampleRow, rollups []store.ExportRollupRow) (int, error) {
+// pathFields aplica paths.path_policy (v1.6, punto 3) SOLO al export:
+//
+//	hash     → sin campos de ruta (default: como hoy, §6.2);
+//	basename → working_directory = nombre de la carpeta (+ display_name);
+//	clear    → working_directory = ruta completa (+ display_name).
+//
+// La política JAMÁS toca status local ni agent_locations (LOCAL-ONLY).
+func pathFields(policy, dir, displayName string) (wd, dn string) {
+	switch policy {
+	case "basename":
+		return agentloc.Basename(dir), displayName
+	case "clear":
+		return dir, displayName
+	default: // hash (y cualquier valor futuro): como hoy — sin rutas
+		return "", ""
+	}
+}
+
+func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []store.AgentRow, samples []store.ExportSampleRow, rollups []store.ExportRollupRow, locations map[string]store.AgentLocation, policy string) (int, error) {
 	enc := json.NewEncoder(w)
 	n := 0
 	emit := func(r exportRecord) error {
@@ -228,11 +273,16 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 		return n, err
 	}
 	for _, a := range agents {
-		if err := emit(exportRecord{
+		rec := exportRecord{
 			Kind: "agent", AgentID: a.AgentID, Harness: a.Harness, Version: a.Version,
 			ProjectHash: a.ProjectHash, ParentAgentID: a.ParentAgentID,
 			FirstSeenMS: a.FirstSeen, LastSeenMS: a.LastSeen,
-		}); err != nil {
+		}
+		if loc, ok := locations[a.AgentID]; ok {
+			// v1.6: los campos de ruta SOLO si path_policy lo permite.
+			rec.WorkingDirectory, rec.DisplayName = pathFields(policy, loc.WorkingDirectory, loc.DisplayName)
+		}
+		if err := emit(rec); err != nil {
 			return n, err
 		}
 	}
@@ -272,7 +322,7 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 	return n, nil
 }
 
-func writeCSV(w io.Writer, now time.Time, f store.ExportFilters, agents []store.AgentRow, samples []store.ExportSampleRow, rollups []store.ExportRollupRow) (int, error) {
+func writeCSV(w io.Writer, now time.Time, f store.ExportFilters, agents []store.AgentRow, samples []store.ExportSampleRow, rollups []store.ExportRollupRow, locations map[string]store.AgentLocation, policy string) (int, error) {
 	cw := csv.NewWriter(w)
 	n := 0
 	if err := cw.Write(csvColumns); err != nil {
@@ -292,13 +342,19 @@ func writeCSV(w io.Writer, now time.Time, f store.ExportFilters, agents []store.
 		"ts_ms": strconv.FormatInt(now.UnixMilli(), 10),
 	})
 	for _, a := range agents {
-		row(map[string]string{
+		vals := map[string]string{
 			"kind": "agent", "agent_id": a.AgentID, "harness": a.Harness,
 			"version": a.Version, "project_hash": a.ProjectHash,
 			"parent_agent_id": a.ParentAgentID,
 			"first_seen_ms":   strconv.FormatInt(a.FirstSeen, 10),
 			"last_seen_ms":    strconv.FormatInt(a.LastSeen, 10),
-		})
+		}
+		// v1.6: working_directory/display_name SOLO si path_policy lo permite
+		// (hash → blank; nunca una ruta sin pedirlo explícitamente).
+		if loc, ok := locations[a.AgentID]; ok {
+			vals["working_directory"], vals["display_name"] = pathFields(policy, loc.WorkingDirectory, loc.DisplayName)
+		}
+		row(vals)
 	}
 	for _, s := range samples {
 		vals := map[string]string{

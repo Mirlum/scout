@@ -74,9 +74,11 @@ func ValidateSample(s model.Sample) error {
 
 // PersistCycle escribe UN ciclo del pipeline de forma atómica: agents
 // (upsert), samples (insert), cursors (upsert), rollup (upsert de deltas),
-// schema_observations (upsert de deltas) y sync_outbox (insert con payload
-// truncado a 8 KB). attrs se serializa dentro de la tx; el payload del
-// outbox sale de la MISMA muestra ya persistida (sync_seq = samples.id).
+// schema_observations (upsert de deltas), sync_outbox (insert con payload
+// truncado a 8 KB) y agent_locations (upsert LOCAL-ONLY, v1.6 — variadic:
+// los callers existentes no cambian). attrs se serializa dentro de la tx; el
+// payload del outbox sale de la MISMA muestra ya persistida (sync_seq =
+// samples.id).
 func (s *Store) PersistCycle(
 	ctx context.Context,
 	agents []AgentRow,
@@ -85,6 +87,7 @@ func (s *Store) PersistCycle(
 	rollups []RollupDelta,
 	obs []SchemaObsRow,
 	outboxPayload func(seq int64, sample model.Sample) (kind string, payload string, err error),
+	locations ...AgentLocationRow,
 ) error {
 	if s.mode != ModeWriter {
 		return ErrReadOnly
@@ -200,6 +203,11 @@ func (s *Store) PersistCycle(
 				o.Harness, o.Strategy, o.SchemaHash, o.FirstSeen, o.LastSeen, o.SampleOK, o.SampleUnknown); err != nil {
 				return fmt.Errorf("store: upsert schema_observations %s: %w", o.SchemaHash, err)
 			}
+		}
+		// agent_locations: upsert LOCAL-ONLY (v1.6, punto 3) dentro de la
+		// MISMA tx del ciclo (§5: un ciclo = un commit).
+		if err := persistLocations(tx, locations); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -376,6 +384,13 @@ func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (Compac
 			return fmt.Errorf("store: poda de agents (>%d d sin muestras): %w", r.AgentIdleDays, err)
 		}
 		stats.PrunedAgents = int(afectadas(res))
+
+		// (3b-locations) agent_locations sin refresco en el mismo cutoff
+		// (v1.6): un agente vivo refresca su fila en cada ciclo — una fila
+		// vieja es de un agente podado. LOCAL-ONLY: la poda libera SU disco.
+		if lerr := pruneLocations(tx, agentCutoff); lerr != nil {
+			return lerr
+		}
 
 		// (3c) sync_outbox: en hito 1 se llena con todo lo push-able y se
 		// recorta a los últimos outbox_days no enviados (§5; sin central,

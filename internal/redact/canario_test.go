@@ -1,12 +1,15 @@
 package redact
 
-// Prueba canario de privacidad (§9.2, v1.2 con C4 y D1). Es el GATE del
-// diseño (§12 orden 2): los fixtures llevan secretos falsos sembrados
-// deliberadamente y el canario verifica que JAMÁS aparecen en el buffer
-// (agents, samples, cursors, sync_outbox, schema_observations) ni en el log
-// del proceso. Barrido específico C4: cursors.fuente y agent_id. Caso
-// específico D1: línea malformada con secreto → el error solo lleva
-// offset/hash, jamás la línea cruda.
+// Prueba canario de privacidad (§9.2, v1.2 con C4 y D1; v1.6 con la tabla
+// agent_locations). Es el GATE del diseño (§12 orden 2): los fixtures llevan
+// secretos falsos sembrados deliberadamente y el canario verifica que JAMÁS
+// aparecen en el buffer (agents, samples, cursors, sync_outbox,
+// schema_observations, agent_locations) ni en el log del proceso. Barrido
+// específico C4: cursors.fuente y agent_id. Caso específico D1: línea
+// malformada con secreto → el error solo lleva offset/hash, jamás la línea
+// cruda. v1.6 (punto 3): agent_locations es la EXCEPCIÓN SANCIONADA — la
+// ruta del proyecto en claro vive SOLO ahí (LOCAL-ONLY); el canario la
+// siembra y verifica los dos lados: secretos jamás, ruta jamás fuera.
 
 import (
 	"context"
@@ -148,6 +151,18 @@ func TestCanarioPrivacidad(t *testing.T) {
 			fuenteSegura); err != nil {
 			return err
 		}
+		// v1.6 (punto 3): agent_locations es la ÚNICA tabla donde la ruta del
+		// proyecto en claro está SANCIONADA (LOCAL-ONLY, §5). El canario la
+		// escribe como lo hace el pipeline real para verificar los DOS lados:
+		// los SECRETOS jamás llegan a ella (barrido de abajo, vía
+		// ContractTables) y la ruta no se cuela en NINGÚN otro sitio
+		// (aserciones específicas tras el barrido).
+		if _, err := tx.Exec(`INSERT INTO agent_locations
+			(agent_id, working_directory, host, display_name, updated_at)
+			VALUES (?, ?, 'canario-host', ?, 1764806400000)`,
+			agentID, slug, slug+" "+"c1234"); err != nil {
+			return err
+		}
 		for i, fields := range muestras {
 			s := sampleFromRedacted(agentID, fields)
 			if err := s.Validate(); err != nil {
@@ -225,11 +240,41 @@ func TestCanarioPrivacidad(t *testing.T) {
 	}
 	rawAll := dbDump + "\n" + strings.Join(rawFiles, "\n") + "\n" + logs
 
+	// v1.6 (punto 3): agent_locations es la EXCEPCIÓN SANCIONADA — la ruta
+	// del proyecto en claro vive SOLO ahí. Los marcadores que son PARTE de
+	// esa ruta sembrada (el slug y sus fragmentos) son marcadores de RUTA;
+	// el resto (sk-/mgf-/p4ss/emails/contenido) son SECRETOS y se barren
+	// contra TODO (incluida agent_locations, vía dumpBuffer → ContractTables).
+	localSolo := slug + " c1234" // exactamente lo que el canario insertó arriba
+	esSecreto := func(marker string) bool { return !strings.Contains(localSolo, marker) }
+
 	keyHex := hex.EncodeToString(key.bytes) // la clave en cualquier representación
+	// (1) SECRETOS: bytes crudos + volcado COMPLETO + log — NADA puede tenerlos.
 	for _, marker := range append(spec.Markers, keyHex) {
+		if !esSecreto(marker) {
+			continue
+		}
 		if strings.Contains(rawAll, marker) {
 			t.Fatalf("FUGA: marcador sembrado %q aparece en el buffer o en el log del canario (§9.2). "+
 				"Si acabas de ampliar la allowlist (§3.1) o tocar redact/store, ahí está el hueco.", marker)
+		}
+	}
+	// (2) RUTAS: todo el volcado MENOS las filas de agent_locations (los bytes
+	// crudos del .db/-wal contienen la tabla sancionada y no se pueden filtrar
+	// — su cobertura de columnas específicas está en (3) y en 4b) + el log.
+	var sinLocations []string
+	for _, line := range strings.Split(dbDump, "\n") {
+		if !strings.HasPrefix(line, "agent_locations:") {
+			sinLocations = append(sinLocations, line)
+		}
+	}
+	rutaSweep := strings.Join(sinLocations, "\n") + "\n" + logs
+	for _, marker := range spec.Markers {
+		if !esSecreto(marker) {
+			continue
+		}
+		if strings.Contains(rutaSweep, marker) {
+			t.Fatalf("FUGA de ruta: marcador %q fuera de agent_locations (§9.2/§6.2 v1.6: la ruta en claro vive SOLO en agent_locations y en la tabla local de status)", marker)
 		}
 	}
 
@@ -263,6 +308,40 @@ func TestCanarioPrivacidad(t *testing.T) {
 	}
 	if fuente != fuenteSegura || fuente == slug {
 		t.Fatalf("cursors.fuente = %q, want la forma segura relativa-hasheada %q", fuente, fuenteSegura)
+	}
+
+	// --- 4b) v1.6 (punto 3), el otro lado de la excepción SANCIONADA: la
+	// ruta en claro SÍ vive en agent_locations (LOCAL-ONLY) y NO aparece en
+	// samples/attrs/sync_outbox/cursors/agents ni en el log. Si esto falla,
+	// la tabla dejó de ser la única morada de la ruta (§5 v1.6/§6.2).
+	var wd, dn string
+	if err := rd.DB().QueryRow(`SELECT working_directory, display_name FROM agent_locations WHERE agent_id = ?`, agentID).Scan(&wd, &dn); err != nil {
+		t.Fatalf("agent_locations: la fila sembrada no está (el canario no cubre la tabla nueva): %v", err)
+	}
+	if !strings.Contains(wd, slug) {
+		t.Fatalf("agent_locations sin la ruta en claro (el canario sería vacuo para la excepción sancionada): %q", wd)
+	}
+	if !strings.Contains(dn, "c1234") {
+		t.Fatalf("display_name de agent_locations sin la forma '<carpeta> <id corto>': %q", dn)
+	}
+	for _, q := range []string{
+		`SELECT COALESCE(group_concat(COALESCE(attrs, '')), '') FROM samples`,
+		`SELECT COALESCE(group_concat(payload), '') FROM sync_outbox`,
+		`SELECT COALESCE(group_concat(fuente), '') FROM cursors`,
+		`SELECT COALESCE(group_concat(agent_id), '') FROM agents`,
+	} {
+		var blob string
+		if err := rd.DB().QueryRow(q).Scan(&blob); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(blob, slug) || strings.Contains(blob, "acme-corp") {
+			t.Fatalf("v1.6: la ruta en claro se coló fuera de agent_locations (%s)", q)
+		}
+	}
+	// Y el log del proceso tampoco la lleva (§6.2): los logs ya se barrieron
+	// contra los SECRETOS; aquí, la ruta específicamente.
+	if strings.Contains(logs, slug) {
+		t.Fatalf("v1.6: la ruta en claro apareció en el log del proceso (solo agent_locations y la tabla local de status la llevan)")
 	}
 
 	// --- 5) Caso D1: el error del parser registra offset + hash del elemento,

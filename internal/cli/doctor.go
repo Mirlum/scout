@@ -621,6 +621,15 @@ func checkPrivacy(ctx context.Context, b *checkBuilder, ps paths.PathSet, cfg co
 	} else {
 		b.add(g, "huella hash_key_id (§6.2)", CheckINFO, "sin clave local todavía (primer arranque del daemon la genera)")
 	}
+	// agent_locations (v1.6, punto 3): la ÚNICA tabla con la ruta en claro,
+	// LOCAL-ONLY por diseño — aquí se declara la frontera SIN imprimir
+	// ninguna ruta (el reporte de privacidad no lleva rutas, §6.2).
+	policy := strings.ToLower(strings.TrimSpace(cfg.Paths.PathPolicy))
+	if policy == "" {
+		policy = "hash"
+	}
+	b.add(g, "agent_locations (v1.6, LOCAL-ONLY)", CheckINFO, fmt.Sprintf(
+		"ubicación y nombre legible del agente SOLO en el buffer local: jamás en samples/attrs/sync_outbox/export por defecto ni logs; paths.path_policy = %s (rige el export/push futuro, NUNCA status local; clear = el export lleva rutas en claro)", policy))
 	if st == nil {
 		b.add(g, "muestra de attrs", CheckINFO, "sin buffer: sin muestra para auditoría")
 		return

@@ -16,6 +16,13 @@
 //     lógica que doctor consume, req 4) + la hora de la última muestra;
 //     daemon muerto → "daemon: no corriendo (PID X muerto / lock huérfano)".
 //     Reloj inyectable (StatusOptions.Clock) para testear umbrales sin dormir.
+//   - Ubicación y nombre legible (v1.6, punto 3): AGENTE muestra el nombre
+//     legible (carpeta del proyecto + id corto de sesión, de agent_locations
+//     LOCAL-ONLY §5) y la columna RAÍZ-hash se REEMPLAZA por UBICACIÓN (ruta
+//     con ~ para el home; "(desconocida)" si la fuente no la dio — R5: jamás
+//     se reconstruye desde el slug). El --json NO lleva working_directory
+//     SALVO con --with-paths (compartible por defecto); display_name
+//     (basename + id corto) sí viaja siempre.
 //   - "Agentes" = SESIONES RAÍZ activas dentro de status.active_window
 //     (default 24 h, A3): las hijas (parent_agent_id poblado, D6) se muestran
 //     ANIDADAS bajo su padre y NO inflan el conteo (X2). --all las muestra
@@ -36,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"agentwatch/internal/agentloc"
 	"agentwatch/internal/config"
 	"agentwatch/internal/daemon"
 	"agentwatch/internal/harness/model"
@@ -48,13 +56,14 @@ import (
 // el reloj INYECTABLE (C1: los umbrales stale/daemon_not_running se testean
 // sin dormir; nil = reloj del sistema).
 type StatusOptions struct {
-	JSON    bool
-	Harness string
-	Estado  string
-	Agent   string
-	Window  time.Duration // 0 = config status.active_window
-	All     bool          // --all (X2): todas las sesiones, fuera de ventana también
-	Clock   Clock
+	JSON      bool
+	Harness   string
+	Estado    string
+	Agent     string
+	Window    time.Duration // 0 = config status.active_window
+	All       bool          // --all (X2): todas las sesiones, fuera de ventana también
+	WithPaths bool          // --with-paths (v1.6): el --json lleva working_directory
+	Clock     Clock
 }
 
 // Clock es el reloj de status (inyectable para testear los umbrales C1).
@@ -76,19 +85,29 @@ func (o StatusOptions) now() time.Time {
 // AgentStatus es la fila de UN agente en la vista de status (con hijos
 // anidados, X2/D6).
 type AgentStatus struct {
-	AgentID      string         `json:"agent_id"`
-	Harness      string         `json:"harness"`
-	Estado       string         `json:"estado"` // re-evaluado EN LECTURA (C1)
-	Reason       string         `json:"reason"` // motivo SIEMPRE presente (§1.5)
-	Confidence   string         `json:"confidence,omitempty"`
-	Model        string         `json:"model,omitempty"`
-	TokensWindow int64          `json:"tokens_window"`
-	CostWindow   float64        `json:"cost_usd_window"`
-	HasCost      bool           `json:"has_cost"`
-	ProjectHash  string         `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
-	LastSampleMS int64          `json:"last_sample_ms"`
-	LastSeenMS   int64          `json:"last_seen_ms"`
-	Children     []*AgentStatus `json:"children,omitempty"`
+	AgentID      string  `json:"agent_id"`
+	Harness      string  `json:"harness"`
+	Estado       string  `json:"estado"` // re-evaluado EN LECTURA (C1)
+	Reason       string  `json:"reason"` // motivo SIEMPRE presente (§1.5)
+	Confidence   string  `json:"confidence,omitempty"`
+	Model        string  `json:"model,omitempty"`
+	TokensWindow int64   `json:"tokens_window"`
+	CostWindow   float64 `json:"cost_usd_window"`
+	HasCost      bool    `json:"has_cost"`
+	ProjectHash  string  `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
+	// DisplayName (v1.6): nombre legible '<carpeta-del-proyecto> <id-corto>'
+	// (p. ej. "mi-proyecto b3f5F"). ES COMPARTIBLE (solo el basename del
+	// proyecto + id corto): el --json por defecto lo lleva SIEMPRE.
+	DisplayName string `json:"display_name,omitempty"`
+	// WorkDir es la ubicación INTERNA (ruta en claro, LOCAL-ONLY): la tabla
+	// local la muestra SIEMPRE; el --json SOLO con --with-paths (v1.6: un
+	// JSON redirigido y compartido no filtra rutas por accidente).
+	WorkDir string `json:"-"`
+	// WorkingDirectory sale en el --json SOLO con --with-paths (v1.6).
+	WorkingDirectory string         `json:"working_directory,omitempty"`
+	LastSampleMS     int64          `json:"last_sample_ms"`
+	LastSeenMS       int64          `json:"last_seen_ms"`
+	Children         []*AgentStatus `json:"children,omitempty"`
 }
 
 // DaemonStatus es el estado del daemon visto en lectura (C1/C2).
@@ -176,6 +195,7 @@ func newStatusCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filtra por substring del id de agente")
 	cmd.Flags().String("window", "", "override de status.active_window (A3; p. ej. 2h)")
 	cmd.Flags().BoolVar(&opts.All, "all", false, "muestra TODAS las sesiones raíz e hijas, fuera de la ventana activa también (X2)")
+	cmd.Flags().BoolVar(&opts.WithPaths, "with-paths", false, "en --json, incluye working_directory (v1.6: sin el flag, el JSON no lleva rutas — compartible por defecto)")
 	return cmd
 }
 
@@ -269,6 +289,13 @@ func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts
 	if err != nil {
 		return 1, nil, err
 	}
+	// agent_locations (v1.6, LOCAL-ONLY): nombre legible + ubicación por
+	// agente. Buffer "1.2" sin migrar → mapa vacío (LoadAgentLocations es
+	// tolerante): la presentación degrada a "(desconocida)" sin error.
+	locations, err := st.LoadAgentLocations(ctx)
+	if err != nil {
+		return 1, nil, err
+	}
 
 	view := &StatusView{
 		GeneratedAtMS: now.UnixMilli(),
@@ -315,6 +342,9 @@ func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts
 			a.TokensWindow = t.Tokens()
 			a.CostWindow = t.Cost
 			a.HasCost = t.HasCost
+		}
+		if loc, ok := locations[v.AgentID]; ok {
+			applyLocation(a, loc.WorkingDirectory, loc.DisplayName, opts.WithPaths)
 		}
 		byID[v.AgentID] = a
 		all = append(all, a)
@@ -496,6 +526,14 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 			}
 			byID[s.AgentID] = a
 		}
+		// Locations del barrido frío (v1.6): en memoria del propio barrido
+		// (el camino frío NO persiste nada, A4) — presentación local igual
+		// que en el camino caliente.
+		for _, loc := range h.Locations {
+			if a, ok := byID[loc.AgentID]; ok {
+				applyLocation(a, loc.WorkingDirectory, loc.DisplayName, opts.WithPaths)
+			}
+		}
 		// Anidamiento (D6/X2) con padre VERIFICADO del barrido; los registros
 		// sin muestra no son evaluables (§1.5) — conteo honesto, sin estado.
 		parentOf := map[string]string{}
@@ -551,6 +589,23 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 	return 3, view, nil // todo el camino frío es UNKNOWN daemon_not_running (C1)
 }
 
+// applyLocation aplica UNA ubicación (v1.6, LOCAL-ONLY) a una fila: el
+// display_name SIEMPRE (es compartible: basename + id corto); la ruta en
+// claro queda en WorkDir (la tabla local la muestra) y en
+// WorkingDirectory (JSON) SOLO con --with-paths — un JSON compartido sin
+// rutas es el default (§7 v1.6).
+func applyLocation(a *AgentStatus, dir, displayName string, withPaths bool) {
+	if dir != "" {
+		a.WorkDir = dir
+		if withPaths {
+			a.WorkingDirectory = dir
+		}
+	}
+	if displayName != "" {
+		a.DisplayName = displayName
+	}
+}
+
 // ---------------------------------------------------------------- render
 
 func renderStatus(w *os.File, view *StatusView, opts StatusOptions, sal SaludDaemon) {
@@ -599,13 +654,28 @@ func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
 	// MOTIVO/CONF (req 2): el motivo del estado y la confianza van JUNTOS al
 	// estado en la tabla. Columna compacta: el motivo se trunca con "…" y la
 	// versión COMPLETA está en --json (reason/confidence, campos completos).
-	t := newTable("AGENTE", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "RAÍZ", "ÚLTIMA MUESTRA")
+	//
+	// UBICACIÓN/AGENTE (v1.6, punto 3): la columna críptica RAÍZ-hash se
+	// REEMPLAZA por UBICACIÓN (ruta del directorio con ~ para el home — la
+	// tabla local puede mostrar la ruta: es el disco del usuario, §5 v1.6) y
+	// AGENTE lleva el nombre legible (carpeta del proyecto + id corto de
+	// sesión; fallback al id nativo truncado si no hay agent_locations aún).
+	home, _ := os.UserHomeDir()
+	t := newTable("AGENTE", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "UBICACIÓN", "ÚLTIMA MUESTRA")
 	t.setColorFn(2, colorEstado)
 	cell := func(a *AgentStatus) []string {
+		agente := a.DisplayName
+		if agente == "" {
+			agente = truncate(nativeID(a.AgentID), 28) // sin location aún: id nativo (frontera previa)
+		}
+		ubic := "(desconocida)"
+		if a.WorkDir != "" {
+			ubic = truncate(agentloc.ShortHome(a.WorkDir, home), 38)
+		}
 		return []string{
-			truncate(nativeID(a.AgentID), 28), a.Harness, a.Estado,
+			truncate(agente, 30), a.Harness, a.Estado,
 			truncate(a.Reason, 20), confAbbr(a.Confidence), truncate(a.Model, 22),
-			humanTokens(a.TokensWindow), costCell(a), hashShort(a.ProjectHash),
+			humanTokens(a.TokensWindow), costCell(a), ubic,
 			humanAgo(a.LastSampleMS, nowMS),
 		}
 	}
@@ -613,7 +683,11 @@ func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
 		t.row(cell(a)...)
 		for _, ch := range a.Children {
 			c := cell(ch)
-			c[0] = "└─ " + truncate(nativeID(ch.AgentID), 26)
+			if ch.DisplayName == "" {
+				c[0] = "└─ " + truncate(nativeID(ch.AgentID), 26)
+			} else {
+				c[0] = "└─ " + truncate(ch.DisplayName, 28)
+			}
 			t.row(c...)
 		}
 	}
@@ -635,21 +709,12 @@ func confAbbr(c string) string {
 
 // nativeID extrae el id nativo del agent_id '<harness>:<fuente-segura>:<id>'
 // (C4: la fuente-segura es hasheada; para la tabla basta el id nativo).
+// v1.6: solo FALLBACK cuando el agente aún no tiene agent_locations.
 func nativeID(agentID string) string {
 	if i := strings.LastIndexByte(agentID, ':'); i >= 0 {
 		return agentID[i+1:]
 	}
 	return agentID
-}
-
-func hashShort(h string) string {
-	if h == "" {
-		return "-"
-	}
-	if len(h) > 10 {
-		return h[:10]
-	}
-	return h
 }
 
 func costCell(a *AgentStatus) string {

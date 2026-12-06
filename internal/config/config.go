@@ -69,9 +69,34 @@ type Config struct {
 	Resbudget ResbudgetConfig `toml:"resbudget"`
 	// Privacy (§7): allowlist_extra SOLO puede restringir (paso 5).
 	Privacy PrivacyConfig `toml:"privacy"`
+	// Paths (v1.6, punto 3): política de rutas para la SALIDA compartida
+	// (export y el push futuro). NUNCA aplica a status local ni a
+	// agent_locations (LOCAL-ONLY por diseño).
+	Paths PathsConfig `toml:"paths"`
 	// Log: sink de logging (§7).
 	Log LogConfig `toml:"log"`
 }
+
+// PathsConfig (v1.6, punto 3): `path_policy` gobierna cómo viajan las rutas
+// del proyecto en la SALIDA COMPARTIDA (export hoy, push futuro después):
+//
+//	hash     (default): como hoy — el export no lleva rutas ni nombres de
+//	                 carpeta (project_hash, jamás rutas en claro, §6.2).
+//	basename: solo el nombre de la carpeta del proyecto (y display_name).
+//	clear:    ruta completa en el export (y display_name).
+//
+// ADVERTENCIA DE PRIVACIDAD con "clear": el volcado pasa a llevar nombres de
+// usuario, clientes y repos en claro — cualquier archivo/destino al que se
+// copie ese export los recibe tal cual. La política NUNCA afecta a la tabla
+// local de `status` (el usuario del host ya ve su propio disco) ni a
+// agent_locations (tabla LOCAL-ONLY, fuera de la tubería de sincronización:
+// si la central la quisiera sería una decisión posterior con path_policy).
+type PathsConfig struct {
+	PathPolicy string `toml:"path_policy"`
+}
+
+// PathPolicies en orden canónico (v1.6).
+var PathPolicies = []string{"hash", "basename", "clear"}
 
 // Thresholds del contrato de estados.
 type Thresholds struct {
@@ -237,7 +262,8 @@ func Defaults() Config {
 			RSSMargin:       1.25,
 			CPUMarginPoints: 0.5,
 		},
-		Log: LogConfig{Level: "info"},
+		Log:   LogConfig{Level: "info"},
+		Paths: PathsConfig{PathPolicy: "hash"}, // v1.6: sin rutas en el export (como hoy)
 	}
 }
 
@@ -285,6 +311,11 @@ func Load(path string) (Config, error) {
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("config: %s: %w", path, err)
+	}
+	// Normalización de paths.path_policy (v1.6): vacío = hash (default).
+	cfg.Paths.PathPolicy = strings.ToLower(strings.TrimSpace(cfg.Paths.PathPolicy))
+	if cfg.Paths.PathPolicy == "" {
+		cfg.Paths.PathPolicy = "hash"
 	}
 	return cfg, nil
 }
@@ -351,6 +382,13 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(extra) == "" {
 			return fmt.Errorf("privacy.allowlist_extra: campo vacío")
 		}
+	}
+	// paths.path_policy (v1.6): hash (default) | basename | clear — SOLO
+	// export/push futuro; nunca status local ni agent_locations.
+	switch strings.ToLower(strings.TrimSpace(c.Paths.PathPolicy)) {
+	case "", "hash", "basename", "clear":
+	default:
+		return fmt.Errorf("paths.path_policy %q inválido: hash|basename|clear (v1.6: la política rige el export/push, JAMÁS status local)", c.Paths.PathPolicy)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Log.Level)) {
 	case "", "debug", "info", "warn", "warning", "error":

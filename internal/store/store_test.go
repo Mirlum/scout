@@ -37,7 +37,7 @@ func TestOpenVerificaSchemaVersion(t *testing.T) {
 // el diseño, el golden salta. Regenerar: AGENTWATCH_GOLDEN_UPDATE=1.
 func TestSchemaGolden(t *testing.T) {
 	s := openWriter(t)
-	rows, err := s.DB().Query(`SELECT name, sql FROM sqlite_master WHERE name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','schema_observations','idx_agents_harness','idx_samples_agent_ts','idx_samples_estado') ORDER BY name`)
+	rows, err := s.DB().Query(`SELECT name, sql FROM sqlite_master WHERE name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','schema_observations','agent_locations','idx_agents_harness','idx_samples_agent_ts','idx_samples_estado') ORDER BY name`)
 	if err != nil {
 		t.Fatal(err)
 	}

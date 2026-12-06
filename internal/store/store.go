@@ -14,20 +14,26 @@ import (
 	"path/filepath"
 )
 
-// SchemaVersion es la versión del esquema consolidado del buffer (§5, v1.2):
-// 6 tablas de contrato + 1 auxiliar interna. Se verifica al abrir con error
-// claro si desajusta.
-const SchemaVersion = "1.2"
+// SchemaVersion es la versión del esquema consolidado del buffer (§5):
+// tablas de contrato + auxiliar interna + agent_locations (v1.6, LOCAL-ONLY).
+// Se verifica al abrir con error claro si desajusta. La migración ligera
+// 1.2 → 1.3 (solo añade agent_locations) se aplica en la apertura del
+// escritor; los lectores toleran buffers 1.2 aún sin migrar.
+const SchemaVersion = "1.3"
 
 // busyTimeoutMs: default del diseño (§5, §7): la CLI abre mode=ro con
 // busy_timeout 2000 ms; el escritor también lo respeta.
 const busyTimeoutMs = 2000
 
-// ContractTables son las tablas de contrato + auxiliar del esquema
-// consolidado (§5). Exportado para diagnóstico (doctor/canario).
+// ContractTables son las tablas de contrato + auxiliar + agent_locations
+// (§5). Exportado para diagnóstico (doctor/canario). agent_locations va en
+// el barrido de diagnósticos SOLO para los SECRETOS (canario §9.2): es
+// LOCAL-ONLY por diseño (v1.6) y la ÚNICA tabla donde la ruta del proyecto
+// en claro está SANCIONADA — los barridos de rutas (C4) la excluyen
+// explícitamente; NUNCA viaja (samples, attrs, sync_outbox, export default).
 var ContractTables = []string{
 	"meta", "agents", "samples", "samples_rollup", "cursors",
-	"commands", "sync_outbox", "schema_observations",
+	"commands", "sync_outbox", "schema_observations", "agent_locations",
 }
 
 // ddl del buffer, EXACTO al §5 del diseño (v1.2): meta, agents, samples (con
@@ -119,6 +125,23 @@ CREATE TABLE IF NOT EXISTS schema_observations (
   first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
   sample_ok INTEGER NOT NULL, sample_unknown INTEGER NOT NULL,
   PRIMARY KEY (harness, strategy, schema_hash)
+);
+
+-- LOCAL-ONLY (v1.6, punto 3): ubicación del agente y nombre legible. FUERA
+-- del contrato de sync (jamás en samples, attrs, sync_outbox, export por
+-- defecto ni logs; la política paths.path_policy solo relaja el export y el
+-- push futuro — NUNCA status local). La ruta en claro vive SOLO aquí (y en
+-- la presentación local de la tabla de status): opencode la aporta de
+-- session_v2.directory (forward-slashes, O1), claude-code del campo cwd del
+-- JSONL (H3). JAMÁS se reconstruye decodificando un slug (R5/H4). El canario
+-- §9.2 barre esta tabla contra los SECRETOS y la excluye (sancionado) de los
+-- barridos de rutas en claro.
+CREATE TABLE IF NOT EXISTS agent_locations (
+  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (C4; FK lógica a agents — sin REFERENCES: agents se poda antes)
+  working_directory TEXT,              -- ruta del proyecto en claro (LOCAL-ONLY); NULL = desconocida (no se reconstruye desde el slug, R5)
+  host              TEXT NOT NULL,     -- host_id de meta (§5, sync futuro); no viaja
+  display_name      TEXT NOT NULL,     -- nombre legible: '<carpeta-del-proyecto> <id-corto-de-sesión>' (p. ej. 'mi-proyecto b3f5F'); el título de la sesión NO se usa (contenido derivado del prompt, v1.6)
+  updated_at        INTEGER NOT NULL   -- epoch ms
 );
 `
 
@@ -242,17 +265,32 @@ func (s *Store) init() error {
 		}
 		return fmt.Errorf("store: buffer %s con tablas pero sin schema_version legible (%v) — buffer de una versión no reconocida (§5)", s.path, err)
 	}
-	if v != SchemaVersion {
+	switch v {
+	case SchemaVersion:
+		// Versión vigente.
+	case "1.2":
+		// MIGRACIÓN LIGERA 1.2 → 1.3 (v1.6, punto 3): solo añade la tabla
+		// agent_locations (CREATE TABLE IF NOT EXISTS, abajo). Ningún dato
+		// de las tablas existentes se toca ni reescribe.
+	default:
 		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
 	}
+	if v != SchemaVersion {
+		// Migración aplicada: se registra la versión nueva (§5).
+		if _, err := s.db.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`, SchemaVersion); err != nil {
+			return fmt.Errorf("store: actualizando schema_version tras migración: %w", err)
+		}
+	}
 	return nil
 }
 
 // verifyVersion verifica schema_version en un lector (error claro si
-// desajusta o falta).
+// desajusta o falta). Tolerante con buffers "1.2" AÚN sin migrar (v1.6:
+// la migración ligera corre en el escritor): las lecturas de agent_locations
+// toleran la tabla ausente (LoadAgentLocations).
 func (s *Store) verifyVersion() error {
 	var v string
 	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v)
@@ -261,7 +299,7 @@ func (s *Store) verifyVersion() error {
 		return fmt.Errorf("store: buffer %s sin schema_version en meta (§5)", s.path)
 	case err != nil:
 		return fmt.Errorf("store: leyendo schema_version de %s: %w", s.path, err)
-	case v != SchemaVersion:
+	case v != SchemaVersion && v != "1.2":
 		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
 	return nil

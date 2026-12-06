@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"agentwatch/internal/agentloc"
 	"agentwatch/internal/aggregate"
 	"agentwatch/internal/config"
 	"agentwatch/internal/harness/manifest"
@@ -184,6 +185,11 @@ func (d *Daemon) cicloSQLiteTarget(ctx context.Context, hp *harnessPipeline, roo
 	if err != nil {
 		return 0, fmt.Errorf("daemon: cursor sqlite: %w", err)
 	}
+	// agent_locations (v1.6, LOCAL-ONLY): la ubicación en claro de
+	// session_v2.directory (O1, forward-slashes) SOLO va a SU tabla (§5):
+	// jamás a samples/attrs/outbox — la frontera de redact no cambia. La
+	// conversión a directorio-local NO toca el parser (frontera del paso 3).
+	locs := locationsFromSQLite(hp.man.Harness, res, d.host, now.UnixMilli())
 	if err := d.store.PersistCycle(ctx, agentRows(res.Agents), res.Samples,
 		[]store.CursorRow{{
 			Fuente:    fuente,
@@ -194,6 +200,7 @@ func (d *Daemon) cicloSQLiteTarget(ctx context.Context, hp *harnessPipeline, roo
 		deltas,
 		schemaObs(hp.man, res.SchemaHash, res.SchemaIssue, res.Samples),
 		d.outboxPayloadFn(),
+		locs...,
 	); err != nil {
 		return 0, fmt.Errorf("daemon: persistiendo ciclo sqlite: %w", err)
 	}
@@ -281,6 +288,18 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 	// es SEGURO: re-leer el offset viejo reproduce los mismos acumulados,
 	// H1 "último valor gana"). El CWD recordado viaja solo en memoria.
 	d.dedup.Ingest(res, func(fuente string) string { return cwds[fuente] })
+	// agent_locations (v1.6, LOCAL-ONLY): el cwd de las líneas (H3) SOLO va
+	// a SU tabla — jamás a samples/attrs/outbox (la frontera de redact no
+	// cambia). Tras Ingest, el cwd recordado/inyectado está en el estado de
+	// dedup (memoria del daemon, §6.2): las fuentes SIN líneas nuevas este
+	// ciclo conservan su cwd previo. La segunda escritura es idempotente
+	// (upsert) y un crash entre ambas es seguro: el próximo ciclo la repite.
+	locs := locationsFromJSONL(res, relToFuente, d.dedup, d.host, now.UnixMilli())
+	if len(locs) > 0 {
+		if err := d.store.PersistCycle(ctx, nil, nil, nil, nil, nil, nil, locs...); err != nil {
+			return 0, fmt.Errorf("daemon: persistiendo agent_locations: %w", err)
+		}
+	}
 	return len(res.Samples), nil
 }
 
@@ -412,6 +431,62 @@ func agentRows(records []parse.AgentRecord) []store.AgentRow {
 			ParentAgentID: a.ParentAgentID,
 			FirstSeen:     a.FirstSeen,
 			LastSeen:      a.LastSeen,
+		})
+	}
+	return out
+}
+
+// locationsFromSQLite construye las filas de agent_locations (v1.6,
+// LOCAL-ONLY §5) desde un scan sqlite: session_v2.directory (forward-slashes
+// incluso en Windows, O1 — no se normaliza) es la ruta en claro que SOLO va
+// a esa tabla. res.Sessions y res.Agents están index-alineados (el parser
+// los emite en la misma iteración). Sesiones sin directory → sin fila nueva
+// (el upsert conserva la previa; "(desconocida)" es de presentación).
+func locationsFromSQLite(harness string, res *parse.SQLiteScanResult, host string, nowMS int64) []store.AgentLocationRow {
+	out := make([]store.AgentLocationRow, 0, len(res.Sessions))
+	for i := range res.Sessions {
+		sess, ag := res.Sessions[i], res.Agents[i]
+		if strings.TrimSpace(sess.Directory) == "" {
+			continue // sin dato: nada nuevo que persistir (R5: jamás reconstruir)
+		}
+		out = append(out, store.AgentLocationRow{
+			AgentID:          ag.AgentID,
+			WorkingDirectory: sess.Directory, // forward-slashes (O1) tal cual
+			Host:             host,
+			DisplayName:      agentloc.Display(sess.Directory, ag.AgentID),
+			UpdatedAt:        nowMS,
+		})
+	}
+	return out
+}
+
+// locationsFromJSONL construye las filas de agent_locations (v1.6,
+// LOCAL-ONLY §5) desde un scan JSONL: el cwd de las líneas (H3, insumo del
+// hash) es la ruta en claro que SOLO va a esa tabla. El cwd por fuente viene
+// del estado de dedup ya INGRESADO (el parser trae solo las fuentes tocadas
+// este ciclo; Ingest inyecta el cwd recordado — memoria del daemon, §6.2).
+// Fuente sin cwd → sin fila nueva (el upsert conserva la previa; R5: jamás
+// reconstruir la ruta desde el slug).
+func locationsFromJSONL(res *parse.JSONLScanResult, relToFuente map[string]string, dedup *aggregate.DedupStateStore, host string, nowMS int64) []store.AgentLocationRow {
+	out := make([]store.AgentLocationRow, 0, len(res.Files))
+	for _, f := range res.Files {
+		fuente := relToFuente[f.Fuente]
+		if fuente == "" {
+			fuente = f.Fuente // sin cursor asociado (primera pasada fría)
+		}
+		cwd := ""
+		if st, c := dedup.State(fuente); st != nil {
+			cwd = c
+		}
+		if strings.TrimSpace(cwd) == "" {
+			continue // sin dato: nada nuevo que persistir (R5)
+		}
+		out = append(out, store.AgentLocationRow{
+			AgentID:          f.AgentID,
+			WorkingDirectory: cwd, // tal cual la dio la línea (H3)
+			Host:             host,
+			DisplayName:      agentloc.Display(cwd, f.AgentID),
+			UpdatedAt:        nowMS,
 		})
 	}
 	return out

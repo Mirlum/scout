@@ -14,8 +14,10 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
+	"agentwatch/internal/agentloc"
 	"agentwatch/internal/config"
 	"agentwatch/internal/harness/model"
 	"agentwatch/internal/harness/parse"
@@ -43,6 +45,12 @@ type ColdHarness struct {
 	Samples []model.Sample      // YA redactadas y validadas (frontera de los parsers)
 	Agents  []parse.AgentRecord // con parent_agent_id resuelto (D6/X2)
 
+	// Locations (v1.6, punto 3): ubicación del agente en claro SOLO en
+	// memoria del barrido (el camino frío NO persiste nada, A4) — la
+	// presentación local de status la muestra; el --json solo la lleva con
+	// --with-paths. Origen: session_v2.directory (O1) / cwd del JSONL (H3).
+	Locations []ColdLocation
+
 	SchemaHash       string
 	SchemaKnown      bool
 	SchemaIssue      model.StatusReason // "" | schema_drift | schema_unverified (A1)
@@ -50,6 +58,15 @@ type ColdHarness struct {
 	UnreadableDetail string // diagnóstico en memoria, sin contenido (D1)
 
 	Errors []string // errores de escaneo (no abortan el barrido: UNKNOWN honesto, ADR-0008)
+}
+
+// ColdLocation es la ubicación en memoria de UN agente del camino frío
+// (v1.6: session_v2.directory, O1 / cwd del JSONL, H3 — jamás una ruta
+// reconstruida desde el slug, R5).
+type ColdLocation struct {
+	AgentID          string
+	WorkingDirectory string
+	DisplayName      string
 }
 
 // ColdResult es el resultado completo del barrido frío.
@@ -193,6 +210,19 @@ func targetsOfRoot(hp *harnessPipeline, root string) []string {
 func absorbSQLite(ch *ColdHarness, sr *parse.SQLiteScanResult) {
 	ch.Samples = append(ch.Samples, sr.Samples...)
 	ch.Agents = append(ch.Agents, sr.Agents...)
+	// Locations (v1.6): res.Sessions/res.Agents index-alineados; la ruta en
+	// claro vive SOLO en memoria de este barrido (el camino frío no escribe).
+	for i := range sr.Sessions {
+		dir := sr.Sessions[i].Directory
+		if strings.TrimSpace(dir) == "" {
+			continue // "(desconocida)" es de presentación (R5)
+		}
+		ch.Locations = append(ch.Locations, ColdLocation{
+			AgentID:          sr.Agents[i].AgentID,
+			WorkingDirectory: dir,
+			DisplayName:      agentloc.Display(dir, sr.Agents[i].AgentID),
+		})
+	}
 	if sr.SchemaHash != "" {
 		ch.SchemaHash = sr.SchemaHash
 		ch.SchemaKnown = sr.SchemaKnown
@@ -212,6 +242,19 @@ func absorbSQLite(ch *ColdHarness, sr *parse.SQLiteScanResult) {
 func absorbJSONL(ch *ColdHarness, jr *parse.JSONLScanResult) {
 	ch.Samples = append(ch.Samples, jr.Samples...)
 	ch.Agents = append(ch.Agents, jr.Agents...)
+	// Locations (v1.6): cwd de las líneas (H3) SOLO en memoria de este
+	// barrido; fuente sin cwd → sin ubicación (R5: jamás desde el slug).
+	for _, f := range jr.Files {
+		st := jr.States[f.Fuente]
+		if st == nil || strings.TrimSpace(st.CWD) == "" {
+			continue
+		}
+		ch.Locations = append(ch.Locations, ColdLocation{
+			AgentID:          f.AgentID,
+			WorkingDirectory: st.CWD,
+			DisplayName:      agentloc.Display(st.CWD, f.AgentID),
+		})
+	}
 	if jr.SchemaHash != "" {
 		ch.SchemaHash = jr.SchemaHash
 		ch.SchemaKnown = jr.SchemaKnown
