@@ -12,7 +12,7 @@
 | L1 | Tabla nueva **`agent_locations`** (agent_id, working_directory, host, display_name, updated_at): LOCAL-ONLY — jamás en samples, attrs, sync_outbox, cursors, export por defecto ni logs; NO viaja en el push futuro (si la central la quisiera: decisión posterior con path_policy). Migración ligera 1.2 → 1.3 (solo añade la tabla) | §5 |
 | L2 | Origen de la ruta: opencode = `session_v2.directory` (forward-slashes, O1); claude-code = campo `cwd` del JSONL (H3, ya extraído como insumo del hash — sin cambios en parsers). JAMÁS se reconstruye desde un slug (R5/H4). Sin dato → `(desconocida)` | §2.1, §2.2, §5 |
 | L3 | **Título de sesión DESCARTADO como insumo del nombre legible**: verificación empírica en la BD real del host (84/84 `session_v2.title` poblados, NINGUNO coincide con el primer prompt) + código fuente de opencode (`SessionTitle.Service` / `generateTitle(content)`) → el título lo genera un LLM a partir del CONTENIDO = contenido derivado del prompt, NO metadato puro del usuario. El nombre legible es `<carpeta-del-proyecto> <id-corto-de-sesión>` (p. ej. `mi-proyecto b3f5F`) | §5, §7 |
-| L4 | `status`: la columna críptica RAÍZ-hash se REEMPLAZA por **UBICACIÓN** (ruta con `~` para el home) y AGENTE muestra el nombre legible (fallback: id nativo sin `agent_locations`); tabla local puede mostrar la ruta en claro (es el disco del usuario). `--json` NO lleva `working_directory` salvo con **`--with-paths`** (compartible por defecto; `display_name` — basename + id corto — viaja siempre) | §7 |
+| L4 | `status`: la columna críptica RAÍZ-hash se REEMPLAZA por **UBICACIÓN** (ruta con `~` para el home) y AGENTE muestra el nombre legible (fallback: id nativo sin `agent_locations`); tabla local puede mostrar la ruta en claro (es el disco del usuario). `--json` NO lleva `working_directory` salvo con **`--with-paths`** (compartible por defecto; `display_name` — basename + id corto — viaja siempre). **Decisión del propietario ratificada 2026-12-06:** `display_name` (carpeta + id corto) SÍ viaja en el `--json` por defecto — útil para scripts; el basename puede codificar contexto sensible (p. ej. 'cliente-acme') — documentado como sensible; el opt-in único `--with-paths` solo rige `working_directory`; en `export`, `path_policy=hash` (default) omite AMBOS | §7 |
 | L5 | **`paths.path_policy` = `hash` / `basename` / `clear`** en config (default `hash`): SOLO rige `export` y el push futuro, NUNCA `status` local ni `agent_locations`. `hash` = como hoy (sin rutas); `basename` = solo la carpeta; `clear` = ruta completa (con advertencia de privacidad) | §6.2, §7 |
 | L6 | Canario ampliado: `agent_locations` entra en el barrido de SECRETOS (§9.2) y se siembra la ruta como EXCEPCIÓN SANCIONADA — el canario verifica los DOS lados: secretos jamás en la tabla, ruta jamás fuera de ella | §9.2 |
 
@@ -705,6 +705,10 @@ agentwatch status [--harness ID] [--json] [--with-paths] [--all]
     si la fuente no la dio — JAMÁS reconstruida desde el slug, R5). La tabla LOCAL puede
     mostrar la ruta en claro; `--json` NO lleva `working_directory` salvo con `--with-paths`
     (compartible por defecto: solo `display_name`, que es basename + id corto).
+    Decisión del propietario ratificada 2026-12-06: `display_name` (carpeta + id corto) SÍ viaja
+    en el `--json` por defecto — útil para scripts; el basename puede codificar contexto
+    sensible (p. ej. 'cliente-acme') — documentado como sensible; el opt-in único `--with-paths`
+    solo rige `working_directory` (jamás `display_name`, que no tiene flag propio).
     Sin buffer previo: ejecuta un ciclo one-shot en-proceso antes de responder (camino frío, §13).
 
 agentwatch doctor [--json] [--privacy]
@@ -723,8 +727,9 @@ agentwatch export [--format jsonl] [--since 24h] [--out PATH] [--json]
     Volcado local del buffer/sync_outbox (solo-métricas ya redactadas y hasheadas) a un
     archivo, para consumo externo o como base del push futuro a la central (post-hito).
     Sin red: escribe al disco indicado, nada más. Rutas (v1.6, L5): el export no lleva
-    rutas por defecto (`paths.path_policy = hash`, como hoy); `basename` → solo la carpeta
-    del proyecto; `clear` → ruta completa (con advertencia de privacidad).
+    rutas por defecto (`paths.path_policy = hash`, como hoy — decisión 2026-12-06: omite
+    AMBOS, `working_directory` y `display_name`); `basename` → solo la carpeta del proyecto
+    (y `display_name`); `clear` → ruta completa (con advertencia de privacidad).
 ```
 
 Semántica residente vs one-shot:
