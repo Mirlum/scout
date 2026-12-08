@@ -1,0 +1,59 @@
+{
+  "doc": "Golden claude-code DOCUMENTAL (§9.1/§9.2): muestras esperadas del pipeline parser→redact→aggregate. Fixtures derivados de análisis documental (host sin claude-code, ORD v1.3): el hash registrado valida el MECANISMO; en producción solo se registran hashes de captura real (schema_unverified hasta entonces). REGENERADO con AGENTWATCH_GOLDEN_UPDATE=1.",
+  "fixture_version": "0.0.0-doc",
+  "generated": "AGENTWATCH_GOLDEN_UPDATE=1",
+  "now_ms": 1796090400000,
+  "active_after_ms": 90000,
+  "schema_hash": "15ddd4bdadb08dcf8c5d6877bce3ece01882caab7db199172fc0f6d5bb76b87a",
+  "tolerated": [
+    "README.md"
+  ],
+  "sources": [
+    {
+      "agent_id": "claude-code:a7b8c9d0-e1f2-4a7b-8c9d-0e1f2a3b4c5d",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "claude-sonnet-4-5",
+      "tokens": 62,
+      "check": {
+        "tokens_input": 50,
+        "tokens_output": 12,
+        "tokens_cache_read": 180,
+        "tokens_cache_creation": 90,
+        "turns": 1,
+        "tool_calls": 1,
+        "parent_agent_id": "",
+        "is_sidechain": false
+      },
+      "flags": {
+        "truncated": false,
+        "unknown_lines": 0,
+        "parse_errors": 0
+      }
+    },
+    {
+      "agent_id": "claude-code:a7b8c9d0-e1f2-4a7b-8c9d-0e1f2a3b4c5d/5e4d3c2b",
+      "estado": "OK",
+      "reason": "historica",
+      "confidence": "measured",
+      "model": "claude-sonnet-4-5",
+      "tokens": 100,
+      "check": {
+        "tokens_input": 80,
+        "tokens_output": 20,
+        "tokens_cache_read": 300,
+        "tokens_cache_creation": 150,
+        "turns": 1,
+        "tool_calls": 0,
+        "parent_agent_id": "claude-code:a7b8c9d0-e1f2-4a7b-8c9d-0e1f2a3b4c5d",
+        "is_sidechain": true
+      },
+      "flags": {
+        "truncated": false,
+        "unknown_lines": 0,
+        "parse_errors": 0
+      }
+    }
+  ]
+}

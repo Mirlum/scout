@@ -375,7 +375,7 @@ func fusionRollup(tx *sql.Tx, ordenNuevo []string, porNuevo map[string][]filaAge
 					b.cost += cost.Float64
 					b.hasCost = true
 				}
-				if severity(estado) > severity(b.estado) {
+				if b.estado == "" || severity(estado) > severity(b.estado) {
 					b.estado = estado
 				}
 			}

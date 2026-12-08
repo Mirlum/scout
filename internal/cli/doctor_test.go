@@ -397,6 +397,52 @@ func TestDoctorBufferVersionFuturaFAIL(t *testing.T) {
 	}
 }
 
+// TestDoctorIdentidadI6 (Encargo 7): el doctor REPORTA el contrato de
+// identidad del buffer (identity_version/identity_migrated — hoy solo los
+// escriben la migración y los tests). Buffer nuevo → OK (sin migración);
+// identity_version no-1 → WARN.
+func TestDoctorIdentidadI6(t *testing.T) {
+	ps := tmpPathSet(t)
+	if err := ps.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	// Buffer FRESCO: identity_version='1' existe sin migración (I6).
+	st, err := store.Open(ps.Buffer, store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	checks, _, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := findCheck(checks, "buffer", "identidad (I6)")
+	if !ok || c.State != CheckOK {
+		t.Fatalf("buffer nuevo identidad = %+v, want OK (I6: identity_version existe también en buffers frescos)", c)
+	}
+	if !strings.Contains(c.Detail, "sin migración") {
+		t.Fatalf("detalle del buffer nuevo = %q, want 'sin migración'", c.Detail)
+	}
+
+	// identity_version no-1 → WARN.
+	st2, err := store.Open(ps.Buffer, store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.SetMeta("identity_version", "2"); err != nil {
+		t.Fatal(err)
+	}
+	st2.Close()
+	checks2, _, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, ok := findCheck(checks2, "buffer", "identidad (I6)")
+	if !ok || c2.State != CheckWARN {
+		t.Fatalf("identity_version = '2' → %+v, want WARN (I6)", c2)
+	}
+}
+
 // TestDoctorManifiestoInvalidoFAIL: un override manifests.d inválido → FAIL
 // del override (§3.1: deshabilita solo ese harness) y exit 3.
 func TestDoctorManifiestoInvalidoFAIL(t *testing.T) {

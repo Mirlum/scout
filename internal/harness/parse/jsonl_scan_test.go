@@ -139,7 +139,7 @@ func scanJSONLFixture(t *testing.T, casename string, opts JSONLScanOptions) (*JS
 // hashes de captura real → `doctor` reporta schema_unverified hasta entonces
 // (TestJSONLHonestoUnverified, §9.3 nota honesta).
 func TestGoldenClaudeCode(t *testing.T) {
-	for _, casename := range []string{"base", "h1-dedup", "h2-subagents", "r13-robustez", "resume"} {
+	for _, casename := range []string{"base", "h1-dedup", "h2-subagents", "h2-sessionid-ajeno", "r13-robustez", "resume"} {
 		t.Run(casename, func(t *testing.T) {
 			_, res, exp := scanJSONLFixture(t, casename, JSONLScanOptions{})
 			if len(exp.Sources) == 0 {
@@ -236,7 +236,7 @@ func TestGoldenRegenerableJSONL(t *testing.T) {
 	if os.Getenv("AGENTWATCH_GOLDEN_UPDATE") != "1" {
 		t.Skip("regeneración manual: AGENTWATCH_GOLDEN_UPDATE=1")
 	}
-	for _, casename := range []string{"base", "h1-dedup", "h2-subagents", "r13-robustez", "resume"} {
+	for _, casename := range []string{"base", "h1-dedup", "h2-subagents", "h2-sessionid-ajeno", "r13-robustez", "resume"} {
 		dir := filepath.Join(fxDocDir, casename)
 		// Primer pase: descubre el hash del shape observado (documental).
 		_, first := jsonlScanDir(t, dir, JSONLScanOptions{}, goldenNowMS)
@@ -725,6 +725,51 @@ func TestH2Subagentes(t *testing.T) {
 	}
 	if len(resBase.Files) != 1 {
 		t.Errorf("base: files = %d, want 1 (la ausencia de subagents/ no genera fuentes)", len(resBase.Files))
+	}
+}
+
+// TestH2SessionIdAjeno (Encargo 7): subagente cuyas líneas llevan un
+// sessionId DISTINTO al uuid del dir (copias/reanudaciones del transcript).
+// La identidad NO usa la línea: sale del LAYOUT H2 (uuid del dir padre) —
+// el hallazgo documentado en nativeJSONL, aquí ejercitado y asertado.
+// El sessionId mentiroso sigue vivo como DATO redactado en attrs (allowlist
+// §6.2) — lo que se aserta es que jamás entra en el AGENT_ID.
+func TestH2SessionIdAjeno(t *testing.T) {
+	// Constantes del generador (testdata/.../gen/gen.go: h2Mentiroso/
+	// h2Ajeno/agentC) — duplicadas aquí porque gen es package main.
+	const (
+		dirUUID      = "a7b8c9d0-e1f2-4a7b-8c9d-0e1f2a3b4c5d" // uuid del DIR (identidad)
+		sessionAjeno = "0a1b2c3d-4e5f-4a6b-8c9d-7e6f5a4b3c2d" // sessionId de las LÍNEAS del subagente
+		agentC       = "5e4d3c2b"
+	)
+	_, res, _ := scanJSONLFixture(t, "h2-sessionid-ajeno", JSONLScanOptions{})
+	wantRoot := "claude-code:" + dirUUID
+	wantSub := "claude-code:" + dirUUID + "/" + agentC
+	parents := map[string]string{}
+	for _, fr := range res.Files {
+		parents[fr.AgentID] = fr.ParentAgentID
+	}
+	if _, ok := parents[wantRoot]; !ok {
+		t.Fatalf("raíz %q ausente (fuente del dir): %v", wantRoot, parents)
+	}
+	parent, ok := parents[wantSub]
+	if !ok {
+		t.Fatalf("subagente %q ausente: %v (la identidad sale del LAYOUT H2, no de la línea)", wantSub, parents)
+	}
+	if parent != wantRoot {
+		t.Fatalf("parent del subagente = %q, want %q (vínculo H2 conservado)", parent, wantRoot)
+	}
+	// El sessionId MENTIROSO de las líneas jamás entra en la identidad.
+	for id := range parents {
+		if strings.Contains(id, sessionAjeno) {
+			t.Fatalf("agent_id %q usa el sessionId de la LÍNEA — el contrato (nativeJSONL) sale del uuid del dir", id)
+		}
+	}
+	// Y jamás en la ruta-fuente (fuente-segura = C4, otra cosa distinta).
+	for _, fr := range res.Files {
+		if strings.Contains(fr.Fuente, sessionAjeno+".jsonl") {
+			t.Errorf("fuente %q apunta al uuid mentiroso: el fixture está mal armado (el dir es %s)", fr.Fuente, dirUUID)
+		}
 	}
 }
 

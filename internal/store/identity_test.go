@@ -177,6 +177,18 @@ func TestMigracionIdentidadFusionaSinPerderMuestras(t *testing.T) {
 	if estado != "WARNING" {
 		t.Fatalf("max_estado fusionado = %q, want WARNING (severidad máxima)", estado)
 	}
+	// El bucket 2000 SOLO tiene filas legacy de severidad 0 ('OK'): el estado
+	// vacío inicial del agregado cede al primer disponible — sin el fix,
+	// max_estado quedaría '' (severity('OK') > severity('') es 0 > 0, falso)
+	// y el delta 'OK' posterior jamás lo repara (0 > 0 falso en el CASE del
+	// upsert vivo).
+	if err := db.QueryRow(`SELECT max_estado, samples FROM samples_rollup
+		WHERE agent_id = ? AND bucket_start = 2000`, nuevo).Scan(&estado, &nsamp); err != nil {
+		t.Fatal(err)
+	}
+	if estado != "OK" || nsamp != 1 {
+		t.Fatalf("rollup del bucket 2000 = %q x%d, want OK x1 (severidad 0: el vacío cede al primero disponible)", estado, nsamp)
+	}
 	if n := assertConteo(t, db, `SELECT count(*) FROM samples_rollup WHERE agent_id = ?`, nuevo); n != 2 {
 		t.Fatalf("buckets del agente = %d, want 2", n)
 	}
@@ -236,6 +248,27 @@ func TestMigracionIdentidadFusionaSinPerderMuestras(t *testing.T) {
 	// cursors intactos (la fuente-segura sigue siendo SU clave, C4).
 	if n := assertConteo(t, db, `SELECT count(*) FROM cursors`); n != 0 {
 		t.Fatalf("cursors tocados por la migración: %d filas, want 0 sembradas (no se tocan)", n)
+	}
+}
+
+// TestIdentidadBufferNuevoI6: un buffer NUEVO (sin migración) ya declara el
+// contrato de identidad — meta.identity_version existe también fuera de la
+// migración (I6).
+func TestIdentidadBufferNuevoI6(t *testing.T) {
+	path := t.TempDir() + "/buffer.db"
+	st, err := Open(path, ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, k := range []string{"schema_version", "identity_version"} {
+		var v string
+		if err := st.DB().QueryRow(`SELECT value FROM meta WHERE key = ?`, k).Scan(&v); err != nil {
+			t.Fatalf("buffer nuevo sin meta.%s: %v (I6: la clave existe también fuera de la migración)", k, err)
+		}
+		if k == "identity_version" && v != "1" {
+			t.Fatalf("meta.identity_version = %q, want 1", v)
+		}
 	}
 }
 

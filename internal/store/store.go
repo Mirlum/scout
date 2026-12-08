@@ -255,6 +255,12 @@ func (s *Store) init() error {
 		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)`, SchemaVersion); err != nil {
 			return fmt.Errorf("store: insertando schema_version: %w", err)
 		}
+		// El contrato de identidad (Encargo 7/I6) también en buffers FRESCOS:
+		// la clave existe fuera de la migración (sin migración que la escriba).
+		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('identity_version', '1')
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
+			return fmt.Errorf("store: insertando identity_version: %w", err)
+		}
 		return nil
 	}
 	// Buffer existente: la versión se verifica PRIMERO (error claro si

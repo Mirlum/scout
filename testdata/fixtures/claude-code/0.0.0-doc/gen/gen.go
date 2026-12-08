@@ -26,6 +26,9 @@ package main
 //                 línea truncada (append concurrente, R13d).
 //   resume        el MISMO session-uuid con timestamps a días de distancia
 //                 (H5: resume REABRE el archivo; sin registro terminal).
+//   h2-sessionid-ajeno  subagente cuyas líneas llevan un sessionId DISTINTO
+//                 al uuid del dir (copias/reanudaciones del transcript): la
+//                 identidad sale del LAYOUT H2, jamás de la línea.
 //
 // Ejecutar:  go run testdata/fixtures/claude-code/0.0.0-doc/gen/gen.go
 
@@ -49,6 +52,10 @@ const (
 
 	agentA = "7f3a9b01" // agentId de subagente (nombre de archivo, H2)
 	agentB = "2c8e4d55"
+	agentC = "5e4d3c2b" // agentId del subagente del caso h2-sessionid-ajeno
+
+	h2Mentiroso = "a7b8c9d0-e1f2-4a7b-8c9d-0e1f2a3b4c5d" // uuid del DIR de la raíz (identidad NATIVA, H2)
+	h2Ajeno     = "0a1b2c3d-4e5f-4a6b-8c9d-7e6f5a4b3c2d" // sessionId MENTIROSO de las líneas del subagente (copia/resume)
 
 	version = "2.1.9" // del CLI que escribe las líneas (insumo de drift, H3)
 	cwdDemo = "/home/dev/CLIENTES/proyecto-demo"
@@ -86,6 +93,9 @@ func run() error {
 		return err
 	}
 	if err := writeH2(); err != nil {
+		return err
+	}
+	if err := writeH2SessionIdAjeno(); err != nil {
 		return err
 	}
 	if err := writeR13(); err != nil {
@@ -366,6 +376,54 @@ func writeH2() error {
 	msg["usage"] = usageObj(55, 20, 120, 60)
 	b = append(b, line(o))
 	return writeJSONL(filepath.Join(dir, h2RootB+".jsonl"), b, false, false, nil)
+}
+
+// --- caso H2-sessionId: sessionId de las líneas del subagente ≠ uuid del
+// dir (copias/reanudaciones del transcript): la identidad sale del LAYOUT
+// H2 (uuid del dir padre), JAMÁS de la línea ---
+
+func writeH2SessionIdAjeno() error {
+	dir := filepath.Join(outRoot, "h2-sessionid-ajeno")
+
+	// Raíz: TODAS sus líneas llevan sessionId = uuid del archivo (lo normal);
+	// spawn del subagente con el vínculo VERIFICADO (toolUseResult.agentId).
+	var r [][]byte
+	r = append(r, line(ctxObj(map[string]any{
+		"type": "user", "sessionId": h2Mentiroso,
+		"message": map[string]any{"role": "user", "content": "Lanza el subagente"},
+	})))
+	o := assistantObj(map[string]any{"uuid": "u-ly1", "sessionId": h2Mentiroso})
+	msg := o["message"].(map[string]any)
+	msg["id"] = "msg_ly1"
+	msg["content"] = []any{toolUseBlock("toolu_spawn_c", "Agent")}
+	msg["usage"] = usageObj(50, 12, 180, 90)
+	r = append(r, line(o))
+	r = append(r, line(ctxObj(map[string]any{
+		"type": "user", "sessionId": h2Mentiroso,
+		"message": map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "toolu_spawn_c", "content": "subagente terminado"},
+		}},
+		"toolUseResult": map[string]any{"agentId": agentC},
+	})))
+	if err := writeJSONL(filepath.Join(dir, h2Mentiroso+".jsonl"), r, false, false, nil); err != nil {
+		return err
+	}
+
+	// Subagente bajo el dir <h2Mentiroso>/subagents/: SUS líneas llevan un
+	// sessionId DISTINTO al uuid del dir (copia/reanudación del transcript).
+	// La identidad NO lo usa: el id-nativo es '<uuid-del-dir>/<agentId>'.
+	var s [][]byte
+	s = append(s, line(ctxObj(map[string]any{
+		"type": "user", "sessionId": h2Ajeno, "agentId": agentC, "isSidechain": true, "sourceToolAssistantUUID": nil,
+		"message": map[string]any{"role": "user", "content": "Trabajo del subagente"},
+	})))
+	o = assistantObj(map[string]any{"uuid": "u-ly2", "agentId": agentC, "isSidechain": true, "sessionId": h2Ajeno})
+	msg = o["message"].(map[string]any)
+	msg["id"] = "msg_ly2"
+	msg["content"] = []any{textBlock("Trabajo hecho")}
+	msg["usage"] = usageObj(80, 20, 300, 150)
+	s = append(s, line(o))
+	return writeJSONL(filepath.Join(dir, h2Mentiroso, "subagents", "agent-"+agentC+".jsonl"), s, false, false, nil)
 }
 
 // --- caso R13: robustez del parser JSONL (BOM/CRLF/gigante/malformada/

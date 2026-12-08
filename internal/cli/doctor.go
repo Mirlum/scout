@@ -143,7 +143,7 @@ func runDoctor(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Do
 	checkSources(b, cfg)
 	checkProcesses(ctx, b, st)
 	checkNOFILE(b)
-	checkBuffer(b, ps, cfg, st, now)
+	checkBuffer(b, ps, cfg, st, now, meta)
 	if opts.Privacy {
 		checkPrivacy(ctx, b, ps, cfg, st)
 	}
@@ -546,7 +546,7 @@ func checkNOFILE(b *checkBuilder) {
 
 // ---------------------------------------------------------------- buffer
 
-func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store.Store, now time.Time) {
+func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store.Store, now time.Time, meta map[string]string) {
 	g := "buffer"
 	if st == nil {
 		b.add(g, "salud", CheckINFO, "sin buffer (corre `agentwatch watch` primero): sin salud que reportar")
@@ -564,6 +564,21 @@ func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 		detail += ", sin sidecars WAL (buffer no abierto en escritura ahora mismo)"
 	}
 	b.add(g, "salud", CheckOK, detail)
+	// Identidad (Encargo 7/I6): hoy solo la migración y los tests escriben
+	// identity_version/identity_migrated — nadie los LEÍA. El doctor reporta
+	// el contrato declarado; un valor no-1 o una migración pendiente → WARN.
+	switch iv := meta["identity_version"]; iv {
+	case "":
+		b.add(g, "identidad (I6)", CheckWARN, "meta.identity_version ausente: buffer creado antes del contrato de identidad v1 (Encargo 7) — la próxima apertura del daemon en modo escritura lo escribe")
+	case "1":
+		if n := meta["identity_migrated"]; n != "" {
+			b.add(g, "identidad (I6)", CheckOK, "contrato de identidad v1 (migración 1.2/1.3→1.4 aplicada: "+n+" fila(s) fusionada(s))")
+		} else {
+			b.add(g, "identidad (I6)", CheckOK, "contrato de identidad v1 (sin migración: el buffer nació ya en el contrato)")
+		}
+	default:
+		b.add(g, "identidad (I6)", CheckWARN, "meta.identity_version = "+iv+" no reconocido (vigente '1', I6): actualiza agentwatch — los agent_id pueden seguir otra composición")
+	}
 	if cap := int64(cfg.Retention.DiskCapMB) * 1024 * 1024; cap > 0 && size > cap {
 		b.add(g, "tope de disco (§5)", CheckWARN, fmt.Sprintf("el buffer (%d bytes) supera el tope configurado (%d MB): la compactación es agresiva y doctor lo reporta (§5)", size, cfg.Retention.DiskCapMB))
 	} else {
