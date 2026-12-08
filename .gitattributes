@@ -15,3 +15,7 @@
 # Fixtures JSONL de claude-code: bytes EXACTOS (el caso R13b prueba BOM+CRLF
 # y R13d una última línea SIN terminador — la normalización los rompería).
 testdata/fixtures/claude-code/**/*.jsonl -text
+
+# Golden frames del --live (Encargo 8): bytes EXACTOS — contienen el CRLF
+# explícito del frame (\r\n) y la comparación es byte a byte.
+internal/cli/testdata/*.golden -text

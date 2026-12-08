@@ -1,0 +1,16 @@
+[Hagentwatch status --live — cada 2s — ventana 24h — daemon: v[K
+3 agentes (raíz) (+1 hijos anidados) — por estado: OK 2 · WA[K
+tokens ventana: 15.9k — costo ventana: $0.0123[K
+[K
+AGENTE    HARNESS   ESTADO   MOTIVO              CONF[K
+--------  --------  -------  ------------------  ----[K
+mi-proy…  opencode  OK       actividad_reciente  med[K
+terapp …  opencode  WARNING  sin procesos vivos  est[K
+└─ plan…  opencode  OK       actividad_reciente  med[K
+proyect…  opencode  UNKNOWN  stale               med[K
+[K
+eventos:[K
+  hace 4s: terapp 15gxl pasó a WARNING[K
+[K
+(datos de hace 0s · Ctrl+C para salir)[K
+[0J

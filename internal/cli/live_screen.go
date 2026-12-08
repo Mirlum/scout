@@ -10,8 +10,13 @@ package cli
 //     restauración (\x1b[?25h + \x1b[?1049l + modo de consola en Windows)
 //     corre SIEMPRE, incluida la salida por Ctrl+C/SIGTERM.
 //   - Por ciclo NUNCA se limpia la pantalla entera (prohibido): solo
-//     \x1b[H (cursor al inicio) + \x1b[0J (borrar DESDE el cursor hacia
-//     abajo, los restos del frame anterior).
+//     \x1b[H (cursor al inicio) +, DESPUÉS de cada línea del frame,
+//     \x1b[K (borrar hasta el fin de la línea — Encargo 8, req 1) + al
+//     terminar el frame \x1b[0J (borrar DESDE el cursor hacia abajo, los
+//     restos del frame anterior). El frame JAMÁS excede la altura de la
+//     terminal (renderFrame lo presupuesta contra el viewport medido:
+//     un frame más alto haría SCROLL y el residuo saldría del alcance del
+//     clear-below — diagnóstico del Encargo 7/8).
 //   - En Windows el soporte VT lo activa el MISMO mecanismo del punto 2
 //     (enableWindowsVT, color_windows.go — SetConsoleMode/VT sobre stdout);
 //     el modo de consola observado al ENTRAR se guarda y se RESTAURA al
@@ -35,7 +40,21 @@ const (
 	seqCursorShow = "\x1b[?25h"   // cursor visible de nuevo (restauración)
 	seqCursorHome = "\x1b[H"      // cursor al inicio (refresco por ciclo)
 	seqClearBelow = "\x1b[0J"     // borrar DESDE el cursor (jamás \x1b[2J)
+	// seqClearLine (Encargo 8, req 1): \x1b[K — borrar HASTA EL FIN DE LA
+	// LÍNEA tras escribir cada línea del frame. Sin ella, una línea nueva
+	// más corta que la que tenía esa posición en el frame anterior deja la
+	// cola de la vieja en pantalla (los "restos de texto entre frames" que
+	// diagnosticó el Encargo 7 — p. ej. 'hace 19.8h· Ctrl+C para salir)').
+	seqClearLine = "\x1b[K"
 )
+
+// frameNL es el fin de línea del frame (Encargo 8, req 1): CRLF EXPLÍCITO.
+// Un \n suelto NO garantiza volver a la columna 0 — xterm/Windows Terminal/
+// iTerm2 lo interpretan como LF puro (columna preservada) cuando la app
+// pinta con secuencias VT, y el frame saldría en diagonal (el "pie pegado a
+// otras líneas"). El CRLF explícito es correcto en AMBAS familias de
+// terminal; con la disciplina ONLCR de conhost/termios el \n extra es no-op.
+const frameNL = "\r\n"
 
 // liveScreen es el estado de la terminal durante el --live.
 type liveScreen struct {

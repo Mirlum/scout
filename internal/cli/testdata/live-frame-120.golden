@@ -1,0 +1,16 @@
+[Hagentwatch status --live — cada 2s — ventana 24h — daemon: vivo (PID 999999) · última muestra hace 40s[K
+3 agentes (raíz) (+1 hijos anidados) — por estado: OK 2 · WARNING 1 · UNKNOWN 1[K
+tokens ventana: 15.9k — costo ventana: $0.0123[K
+[K
+AGENTE                    HARNESS   ESTADO   MOTIVO              CONF  MODELO  TOKENS  COSTO    UBICACIÓN  ÚLTIMA MUEST…[K
+------------------------  --------  -------  ------------------  ----  ------  ------  -------  ---------  -------------[K
+mi-proyecto b3f5F         opencode  OK       actividad_reciente  med   qwen3…  11.6k   $0.0123  ~/proyec…  40s[K
+terapp 15gxl              opencode  WARNING  sin procesos vivos  est   qwen3…  940     $0.0000  ~/proyec…  1m[K
+└─ planificador 7d2c1     opencode  OK       actividad_reciente  med   qwen3…  3.40k   -        ~/proyec…  1m[K
+proyecto-historico 9f2a1  opencode  UNKNOWN  stale               med   qwen3…  0       -        ~/proyec…  20.0h[K
+[K
+eventos:[K
+  hace 4s: terapp 15gxl pasó a WARNING[K
+[K
+(datos de hace 0s · Ctrl+C para salir)[K
+[0J

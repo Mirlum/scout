@@ -675,11 +675,19 @@ func renderStatusJSON(w *os.File, view *StatusView) {
 }
 
 func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
+	// Ancho de la terminal (Encargo 8, req 2): si hay consola medible, la
+	// tabla se RECORTA a ese ancho (UBICACIÓN/SESIÓN ceden; estado/motivo/
+	// CONF nunca); en pipe no se mide → sin tope (el script recibe la fila
+	// completa — el recorte es presentación de terminal).
+	ancho := 0
+	if aw, _, ok := terminalSize(w); ok {
+		ancho = aw
+	}
 	// Cabecera (req 3): la MISMA salud del daemon que doctor evalúa
 	// (SaludDaemon — salud.go: una sola lógica, no dos).
 	fmt.Fprintf(w, "agentwatch status — ventana %s — %s\n", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera())
 	resumenStatus(w, view)
-	buildStatusTable(view, sal, nil).render(w)
+	buildStatusTable(view, sal, nil, ancho).render(w)
 }
 
 // resumenStatus escribe el bloque de resumen tras la línea de título
@@ -716,7 +724,13 @@ func resumenStatus(w io.Writer, view *StatusView) {
 // del punto 4) las filas cuyo agent_id cambió desde el refresco anterior —
 // SOLO con color (colorEnabled, mecánica única del punto 2); la columna
 // ESTADO conserva su color por estado dentro de la fila resaltada.
-func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool) *table {
+//
+// `ancho` (Encargo 8, req 2): > 0 recorta cada fila a ese ancho con la regla
+// de cedencia clara — UBICACIÓN y AGENTE (y MODELO/TOKENS si hiciera falta)
+// son las FLEXIBLES; ESTADO/MOTIVO/CONF NUNCA se recortan (el contrato de
+// estados §1.5 sale siempre completo). 0 = sin tope (pipe: sin consola
+// conocida, la fila va completa).
+func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool, ancho int) *table {
 	nowMS := view.GeneratedAtMS
 	// MOTIVO/CONF (req 2): el motivo del estado y la confianza van JUNTOS al
 	// estado en la tabla. Columna compacta: el motivo se trunca con "…" y la
@@ -730,6 +744,26 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 	home, _ := os.UserHomeDir()
 	t := newTable("AGENTE", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "UBICACIÓN", "ÚLTIMA MUESTRA")
 	t.setColorFn(2, colorEstado)
+	if ancho > 0 {
+		// Regla de cedencia (Encargo 8, req 2). (1) FLEXIBLES, en orden:
+		// UBICACIÓN primero (ruta auxiliar), luego MODELO y TOKENS
+		// (contexto), ÚLTIMA MUESTRA (edad compacta) y AGENTE al final (la
+		// identidad de la fila es lo último en ceder). ESTADO/MOTIVO/CONF
+		// no están en la lista: nunca ceden. (2) Descartables de derecha a
+		// izquierda (índices DESCENDENTES: cada baja solo afecta a columnas
+		// a su derecha), jamás las protegidas: ÚLTIMA, UBICACIÓN, COSTO,
+		// TOKENS, MODELO, HARNESS.
+		t.setMaxWidth(ancho,
+			[]flexCol{
+				{8, 9}, // UBICACIÓN (mínimo = su cabecera)
+				{5, 6}, // MODELO
+				{6, 6}, // TOKENS
+				{9, 6}, // ÚLTIMA MUESTRA (la edad compacta "40s"/"19.9h")
+				{0, 8}, // AGENTE: la identidad, lo último en ceder
+			},
+			[]int{9, 8, 7, 6, 5, 1},
+		)
+	}
 	// Orden de las filas (raíces + hijos anidados, X2/D6) para el resaltado
 	// por fila del --live (rowPaint consulta ids por índice al renderizar).
 	ids := make([]string, 0, len(view.Agents))
@@ -754,7 +788,7 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 			truncate(agente, 30), a.Harness, a.Estado,
 			truncate(a.Reason, 20), confAbbr(a.Confidence), truncate(a.Model, 22),
 			tokensCell(a), costCell(a), ubic,
-			humanAgo(a.LastSampleMS, nowMS),
+			humanEdadCorta(a.LastSampleMS, nowMS),
 		}
 	}
 	row := func(a *AgentStatus, celdaAgente string) {

@@ -88,7 +88,8 @@ func TestEncargo7CabeceraIgualFilasRaizArbolReal(t *testing.T) {
 		t.Fatalf("cabecera = %d raíces, want 12 (árbol real del host)", view.Summary.Agents)
 	}
 
-	// Filas raíz de la TABLA: celdas AGENTE sin sangría "└─".
+	// Filas raíz de la TABLA: celdas SESIÓN sin sangría "└─" (la columna
+	// AGENTE se renombró SESIÓN en el Encargo 8, req 4).
 	filasRaiz := 0
 	for _, line := range strings.Split(out, "\n") {
 		cell := columnaAgente(line)
@@ -149,7 +150,7 @@ func dirDe(raiz string, raices []struct{ id, dir string }) string {
 	return ""
 }
 
-// columnaAgente extrae la celda AGENTE de una línea renderizada de la tabla:
+// columnaAgente extrae la celda SESIÓN de una línea renderizada de la tabla:
 // la primera columna va antes de los dos espacios del separador (writeRow
 // alinea a izquierda con relleno y separa columnas con "  ").
 func columnaAgente(line string) string {
