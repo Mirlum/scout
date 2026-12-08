@@ -15,6 +15,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"agentwatch/internal/config"
@@ -30,10 +31,25 @@ type SaludDaemon struct {
 	NowMS        int64            // epoch ms del instante de la evaluación (reloj inyectable en status)
 	StaleAfter   time.Duration    // config thresholds.stale_after (C1)
 	ProbeErr     error            // el sondeo del lock NO fue concluyente (permisos/IO en el lockfile); nil = sondeo OK
+
+	// Encargo 6 (req 5): cuánto lleva caído el daemon — la fuente honesta
+	// disponible es la ÚLTIMA ESCRITURA del buffer (mtime más reciente de
+	// buffer.db / buffer.db-wal; downSinceMS): el daemon es el ÚNICO
+	// escritor (D5), así que la marca es un LÍMITE SUPERIOR de la caída —
+	// si el buffer estaba en reposo, el daemon murió DESPUÉS de esa
+	// escritura. La redacción lo declara ("est."). 0 = sin buffer.
+	DownSinceMS int64
+	// Supervision (Encargo 6, req 4/5): nil = no sondeada (la cabecera no
+	// dice nada). Se sondea UNA vez por invocación/comando — el --live la
+	// reutiliza entre ciclos (un subprocess schtasks por ciclo rompería el
+	// presupuesto de CPU del §9.4).
+	Supervision *SupervisionInfo
 }
 
 // sondearSaludDaemon construye el diagnóstico compartido: ProbeLock (C2, sin
-// tomar el lock) + los umbrales de frescura (C1).
+// tomar el lock) + los umbrales de frescura (C1) + la última escritura del
+// buffer (Encargo 6 req 5, estimación de la caída). sup puede ser nil (no
+// sondeada).
 //
 // Si ProbeLock falla (permisos/IO en el lockfile) el struct se devuelve
 // PARCIAL junto al error: el error del probe afecta al diagnóstico del LOCK
@@ -43,7 +59,7 @@ type SaludDaemon struct {
 // descartaría el newest ya computado y la frescura caería en "última
 // muestra nunca" (Stale()=false → OK en doctor), ocultando el WARN real de
 // stale (regresión del camino de error de 5cf681c).
-func sondearSaludDaemon(ps paths.PathSet, cfg config.Config, now time.Time, newestSampleMS int64) (SaludDaemon, error) {
+func sondearSaludDaemon(ps paths.PathSet, cfg config.Config, now time.Time, newestSampleMS int64, sup *SupervisionInfo) (SaludDaemon, error) {
 	probe, err := daemon.ProbeLock(ps.DaemonLock)
 	sal := SaludDaemon{
 		Probe:        probe,
@@ -52,8 +68,29 @@ func sondearSaludDaemon(ps paths.PathSet, cfg config.Config, now time.Time, newe
 		NowMS:        now.UnixMilli(),
 		StaleAfter:   cfg.Thresholds.StaleAfter.D(),
 		ProbeErr:     err,
+		DownSinceMS:  downSinceMS(ps),
+		Supervision:  sup,
 	}
 	return sal, err
+}
+
+// downSinceMS es la fuente honesta de "lleva caída desde hace X" (Encargo 6,
+// req 5): la ÚLTIMA ESCRITURA del buffer = mtime más reciente entre
+// buffer.db y buffer.db-wal (el WAL lleva las escrituras frescas, O7). El
+// daemon es el ÚNICO escritor (D5): la marca es un límite SUPERIOR de la
+// caída (si el buffer estaba en reposo, la muerte es posterior a la
+// escritura). 0 = sin buffer. Es una lectura de mtime: barata para el
+// presupuesto (status, cada ciclo del --live, doctor).
+func downSinceMS(ps paths.PathSet) int64 {
+	latest := int64(0)
+	for _, p := range []string{ps.Buffer, ps.Buffer + "-wal"} {
+		if st, err := os.Stat(p); err == nil {
+			if ms := st.ModTime().UnixMilli(); ms > latest {
+				latest = ms
+			}
+		}
+	}
+	return latest
 }
 
 // Stale informa si la última muestra venció stale_after (C1): el MISMO
@@ -90,24 +127,40 @@ func (s SaludDaemon) lockResumen() string {
 // (req 3): daemon vivo/no + la hora de la última muestra. Encargo 9: si la
 // última muestra ya venció stale_after (buffer congelado — la señal Stale()
 // ya existe, misma lógica que doctor) el aviso es ACCIONABLE: dice qué hacer.
-// Compartido por `status` one-shot y el frame de cada ciclo del --live.
+// Encargo 6 (req 5): con el daemon caído añade CUÁNTO lleva caído (est. por
+// la última escritura del buffer, fuente documentada en downSinceMS) y el
+// estado de la SUPERVISIÓN (instalada con reinicio automático / no
+// instalada → corre `agentwatch install`). Compartido por `status` one-shot
+// y el frame de cada ciclo del --live.
 func (s SaludDaemon) TextoCabecera() string {
 	txt := "daemon: " + s.lockResumen()
+	if !s.Running && s.DownSinceMS > 0 {
+		txt += " — lleva caída desde " + humanAgo(s.DownSinceMS, s.NowMS) +
+			" (est.: última escritura del buffer; si estaba en reposo, la caída es posterior)"
+	}
 	if s.LastSampleMS > 0 {
 		txt += " · última muestra " + humanAgo(s.LastSampleMS, s.NowMS)
 	}
 	if s.Stale() {
 		txt += " — buffer sin refrescar (más vieja que stale_after): corre `agentwatch watch` para refrescar"
 	}
+	if s.Supervision != nil {
+		txt += " · supervisión: " + s.Supervision.Header()
+	}
 	return txt
 }
 
 // livenessDetalle es el check "lock/liveness (C2)" de doctor (mismo sondeo
-// que status consume para su cabecera y su campo daemon del JSON).
+// que status consume para su cabecera y su campo daemon del JSON). Encargo 6
+// (req 5): con el daemon caído, cuánto lleva caído (misma fuente honesta que
+// la cabecera de status).
 func (s SaludDaemon) livenessDetalle() string {
 	txt := s.Probe.ReasonText()
 	if !s.Running {
 		txt += " — los estados en lectura serán UNKNOWN daemon_not_running (C1)"
+		if s.DownSinceMS > 0 {
+			txt += fmt.Sprintf(" — lleva caída desde %s (est.: última escritura del buffer, Encargo 6)", humanAgo(s.DownSinceMS, s.NowMS))
+		}
 	}
 	return txt
 }

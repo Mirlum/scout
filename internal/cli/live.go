@@ -203,10 +203,14 @@ type liveVista struct {
 	prev      *StatusView
 	prevSalud string
 	ultSal    SaludDaemon // el sondeo del último ciclo (fresco, req 6)
-	ultimos   time.Time   // instante de la última vista buena (edad de los datos)
-	ultErr    string      // aviso vigente (lectura fallida; en pantalla)
-	ultAviso  string      // último aviso EMITIDO a stderr (anti-spam, modo delta)
-	eventos   []eventoVivo
+	// supervisión (Encargo 6, req 4/5): sondeada UNA vez al entrar (el
+	// estado no cambia en vivo) y reutilizada en cada ciclo — un subprocess
+	// schtasks/systemctl por ciclo rompería el presupuesto de CPU (§9.4).
+	supervision *SupervisionInfo
+	ultimos     time.Time // instante de la última vista buena (edad de los datos)
+	ultErr      string    // aviso vigente (lectura fallida; en pantalla)
+	ultAviso    string    // último aviso EMITIDO a stderr (anti-spam, modo delta)
+	eventos     []eventoVivo
 }
 
 // tamTerminal devuelve el (ancho, alto) con el que se presupuesta el frame:
@@ -240,7 +244,7 @@ func tamTerminalDe(f *os.File) func() (int, int) {
 // lv.prev y el aviso encima — decisión documentada en DESIGN.md).
 func (lv *liveVista) ciclo(ctx context.Context) error {
 	now := lv.now()
-	sal, perr := sondearSaludDaemon(lv.ps, lv.cfg, now, 0)
+	sal, perr := sondearSaludDaemon(lv.ps, lv.cfg, now, 0, lv.supervision)
 	daemonSt := daemonStatusDe(sal, perr)
 	// El sal FRESCO de este ciclo alimenta la cabecera del frame AUNQUE la
 	// lectura falle (req 6): sin esta asignación previa, el primer ciclo
@@ -518,6 +522,9 @@ func runStatusLive(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 		now:      opts.now,
 		tam:      tamTerminalDe(out), // tamaño medido en CADA ciclo (Encargo 8, req 2)
 	}
+	// Encargo 6 (req 4/5): la supervisión se sondea UNA vez (la cabecera del
+	// frame la reporta en cada ciclo con el dato ya calculado).
+	lv.supervision = sondearSupervision()
 	// Modo de salida (req 3/4): pantalla alterna SOLO con terminal y sin
 	// --json (un JSONL de deltas no tiene sentido en una pantalla que se
 	// reescribe); pipe, --json o consola legacy → una línea por cambio.

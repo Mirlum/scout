@@ -127,13 +127,21 @@ type AgentStatus struct {
 	Children   []*AgentStatus `json:"children,omitempty"`
 }
 
-// DaemonStatus es el estado del daemon visto en lectura (C1/C2).
+// DaemonStatus es el estado del daemon visto en lectura (C1/C2). Encargo 6:
+// añade el estado de la SUPERVISIÓN (install/uninstall la gestionan — este
+// campo solo consulta) y la estimación de la caída (down_since_ms: la última
+// escritura del buffer; 0 = sin dato). Claves ADITIVAS: nada publicado
+// cambia (§7).
 type DaemonStatus struct {
 	Running   bool   `json:"running"`
 	LockPath  string `json:"lock_path"`
 	HolderPID int    `json:"holder_pid,omitempty"`
 	PIDAlive  bool   `json:"pid_alive"`
 	Reason    string `json:"reason"`
+	// Encargo 6 (req 4): "instalada (reinicio automático)" / "no instalada
+	// (corre `agentwatch install`)" / "" = no sondeada.
+	Supervision string `json:"supervision,omitempty"`
+	DownSinceMS int64  `json:"down_since_ms,omitempty"`
 }
 
 // StatusSummary es el resumen superior (la "pregunta de producto": ¿cuántos
@@ -231,7 +239,10 @@ func newStatusCmd() *cobra.Command {
 
 // runStatus ejecuta el reporte (devuelve el exit code del §7 y la vista).
 func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, stderr io.Writer) (int, *StatusView, error) {
-	sal, err := sondearSaludDaemon(ps, cfg, opts.now(), 0)
+	// Encargo 6 (req 4/5): la supervisión se sondea UNA vez por invocación
+	// (la cabecera la reporta; un subprocess por ciclo rompería el §9.4).
+	sup := sondearSupervision()
+	sal, err := sondearSaludDaemon(ps, cfg, opts.now(), 0, sup)
 	daemonSt := daemonStatusDe(sal, err)
 	window := ventanaStatus(opts, cfg)
 	now := opts.now()
@@ -246,11 +257,13 @@ func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts St
 // JSON (§7) — compartido por status one-shot y cada ciclo del --live.
 func daemonStatusDe(sal SaludDaemon, probeErr error) DaemonStatus {
 	st := DaemonStatus{
-		Running:   sal.Running,
-		LockPath:  sal.Probe.Path,
-		HolderPID: sal.Probe.HolderPID,
-		PIDAlive:  sal.Probe.PIDAlive,
-		Reason:    sal.Probe.ReasonText(),
+		Running:     sal.Running,
+		LockPath:    sal.Probe.Path,
+		HolderPID:   sal.Probe.HolderPID,
+		PIDAlive:    sal.Probe.PIDAlive,
+		Reason:      sal.Probe.ReasonText(),
+		Supervision: sal.Supervision.Header(), // "" = no sondeada (nil)
+		DownSinceMS: sal.DownSinceMS,
 	}
 	if probeErr != nil {
 		// Sondeo del lock no disponible (permisos/IO en el lockfile): el

@@ -254,7 +254,11 @@ func checkDaemon(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 			}
 		}
 	}
-	sal, err := sondearSaludDaemon(ps, cfg, now, newest)
+	// Encargo 6 (req 5): la supervisión se sondea UNA vez y entra en el
+	// diagnóstico compartido (check propio abajo; aquí alimenta la cabecera
+	// del daemon).
+	sup := sondearSupervision()
+	sal, err := sondearSaludDaemon(ps, cfg, now, newest, sup)
 	switch {
 	case err != nil:
 		b.add(g, "lock/liveness (C2)", CheckWARN, "sondeo no disponible: "+err.Error())
@@ -277,6 +281,39 @@ func checkDaemon(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 		// humanAgo ya compone "hace X" — no repetirlo aquí (salida real:
 		// "última muestra hace 4m", no "hace hace 4m").
 		b.add(g, "frescura (C1)", CheckOK, sal.frescuraDetalle())
+	}
+	// Encargo 6 (req 5): check nuevo de SUPERVISIÓN — ¿hay supervisión
+	// instalada (con reinicio automático)? El estado del check depende de
+	// si hubo daemon (lock/buffer) para exigirla.
+	checkSupervision(b, ps, sal)
+}
+
+// checkSupervision (Encargo 6, req 5): el check de doctor de la supervisión
+// (install la configura en la tarea/unidad/plist del usuario; jamás se
+// duplica). Con daemon corriendo y sin supervisión es INFO (estado legítimo
+// — se decide con install); con daemon caído y sin supervisión es WARN
+// accionable: nadie lo relanzará.
+func checkSupervision(b *checkBuilder, ps paths.PathSet, sal SaludDaemon) {
+	g := "supervisión (Encargo 6)"
+	s := sal.Supervision
+	if s == nil {
+		b.add(g, "estado", CheckINFO, "supervisión no sondeada")
+		return
+	}
+	// ¿Hubo daemon aquí? (lock o buffer existente — InstallFlujoIntegrado
+	// no exige install previo para correr `watch` a mano).
+	huboDaemon := fileExists(ps.DaemonLock) || fileExists(ps.Buffer)
+	switch {
+	case s.Err != "":
+		b.add(g, "estado", CheckWARN, "sondeo no disponible: "+s.Err)
+	case s.Installed && s.Restart:
+		b.add(g, "estado", CheckOK, s.Detail)
+	case s.Installed:
+		b.add(g, "estado", CheckWARN, s.Detail)
+	case huboDaemon:
+		b.add(g, "estado", CheckWARN, s.Detail+" — el daemon NO se relanza solo si muere (Encargo 6: lo configura `agentwatch install`)")
+	default:
+		b.add(g, "estado", CheckINFO, s.Detail)
 	}
 }
 

@@ -37,7 +37,7 @@ func NewRootCmd() *cobra.Command {
 	root.PersistentFlags().Bool("json", false, "salida JSON en los comandos que la soportan (§7)")
 	root.PersistentFlags().String("config", "", "ruta de config.toml (D8: default ~/.config/agentwatch/agentwatch.toml)")
 	root.PersistentFlags().String("color", "auto", "colores ANSI: auto|always|never (auto: solo en TTY, sin NO_COLOR ni TERM=dumb; always fuerza para capturar en CI/testing)")
-	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd(), newInstallCmd(), newUninstallCmd())
+	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd(), newInstallCmd(), newUninstallCmd(), newServiceCmd())
 	return root
 }
 

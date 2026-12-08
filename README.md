@@ -46,11 +46,11 @@ Lo que hace (idempotente; **por USUARIO, §1.4 del diseño: NUNCA un servicio de
 
 1. Copia el binario en ejecución a la carpeta del usuario: `%LOCALAPPDATA%\agentwatch-bin\agentwatch.exe` (Windows) / `~/.local/bin/agentwatch` (Linux/macOS). Reemplaza si el origen es más nuevo; error claro si el binario está en uso (¿daemon corriendo desde ahí?).
 2. Añade esa carpeta al **PATH del usuario** (HKCU\Environment en Windows vía registro, sin `[Environment]::SetEnvironmentVariable` ni elevación; línea anotada `# agentwatch (install)` en el rc del shell en POSIX). No duplica si ya está.
-3. Crea el **arranque automático del USUARIO**:
-   - Windows: tarea programada `schtasks /Create /TN agentwatch /TR "<ruta>agentwatch.exe watch" /SC ONLOGON /RL LIMITED` — **sin `/RU SYSTEM`, nunca elevación**; el comando va como argv-lista, nunca interpolación de shell. En hosts donde `schtasks /SC ONLOGON` se deniega a un usuario estándar (medido: "Access is denied"), cae a `Register-ScheduledTask` con trigger `-AtLogOn` de TU usuario: la MISMA tarea programada de usuario, principal limitado, sin `/RU SYSTEM`.
-   - Linux: unidad `systemd --user` en `~/.config/systemd/user/agentwatch.service` + `systemctl --user daemon-reload` + `enable --now`. Sin systemd --user disponible → warning honesto con los pasos manuales (la unidad queda escrita).
-   - macOS: LaunchAgent en `~/Library/LaunchAgents/com.agentwatch.plist` (RunAtLoad/KeepAlive) + `launchctl load`.
-4. Imprime un resumen accionable y sugiere `agentwatch doctor`.
+3. Crea el **arranque automático del USUARIO con SUPERVISIÓN** (Encargo 6: el daemon no muere en silencio — si muere de forma abrupta, se relanza solo):
+   - Windows: tarea programada `schtasks /Create /TN agentwatch /TR "<ruta>agentwatch.exe watch" /SC ONLOGON /RL LIMITED` — **sin `/RU SYSTEM`, nunca elevación**; el comando va como argv-lista, nunca interpolación de shell. Tras crearla, la definición de la tarea (XML de `schtasks`) se re-registra con la SUPERVISIÓN: repaso del trigger cada 1 min (el que relanza al daemon muerto — medido que un exit code ≠ 0 NO dispara `RestartOnFailure`), `RestartOnFailure 3×1m` (fallos de arranque), sin tope de 72 h (`ExecutionTimeLimit PT0S`), `IgnoreNew`, arranque con batería. En hosts donde `schtasks /SC ONLOGON` se deniega a un usuario estándar (medido: "Access is denied"), cae a `Register-ScheduledTask` con trigger `-AtLogOn` de TU usuario y las mismas settings; sin elevación.
+   - Linux: unidad `systemd --user` en `~/.config/systemd/user/agentwatch.service` con `Restart=on-failure` + `RestartSec=5s` + `systemctl --user daemon-reload` + `enable --now`. Sin systemd --user disponible → warning honesto con los pasos manuales (la unidad queda escrita).
+   - macOS: LaunchAgent en `~/Library/LaunchAgents/com.agentwatch.plist` (RunAtLoad + KeepAlive con **reinicio al fallar**: `SuccessfulExit=false` — launchd relanza el daemon si terminó con exit ≠ 0; una salida limpia NO se repite) + `launchctl load`.
+4. Imprime un resumen accionable y sugiere `agentwatch doctor`. **Consulta la supervisión con `agentwatch service status`** (úNICO comando nuevo del Encargo 6): ¿hay supervisión instalada con reinicio automático? ¿está vivo el daemon? ¿hace cuánto cayó (est. por la última escritura del buffer)?
 
 Flags: `--no-task` (solo binario+PATH), `--run-now` (lanza el primer `watch` en background tras instalar). Regla transversal: **jamás elevación** — agentwatch se instala solo por usuario; si algo pidiera admin (p. ej. el PATH de sistema), es error con la alternativa manual.
 
@@ -83,6 +83,8 @@ schtasks /Create /TN agentwatch /TR "$env:LOCALAPPDATA\agentwatch-bin\agentwatch
 
 No uses `/RU SYSTEM` ni variantes que eleven privilegios. Alternativa GUI: Programador de tareas → "Crear tarea básica" → ejecutar **solo cuando el usuario esté conectado** → acción: `<ruta>\agentwatch.exe watch`.
 
+**Supervisión (Encargo 6):** `agentwatch install` re-registra la tarea con el repaso de repetición (cada 1 min, indefinido) + `RestartOnFailure 3×1m` + sin tope de 72 h — si el daemon muere, el próximo repaso lo relanza (medido: `RestartOnFailure` NO reacciona a exit codes ≠ 0 del programa; el repaso sí). A mano: `agentwatch service status` muestra si la tarea quedó con el repaso; consulta la definición con `schtasks /Query /TN agentwatch /XML`.
+
 ### Linux
 
 ```sh
@@ -99,6 +101,7 @@ Description=Observador local de agentes de IA (agentwatch)
 [Service]
 ExecStart=%h/.local/bin/agentwatch watch
 Restart=on-failure
+RestartSec=5s
 
 [Install]
 WantedBy=default.target
@@ -129,7 +132,10 @@ Residente vía **LaunchAgent** (patrón estándar sugerido; `~/Library/LaunchAge
     <string>watch</string>
   </array>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
 </dict>
 </plist>
 ```
@@ -142,7 +148,9 @@ launchctl load ~/Library/LaunchAgents/com.agentwatch.plist
 
 ### Comandos (§7)
 
-`agentwatch install` / `agentwatch uninstall` — ciclo de vida por USUARIO (ver [Instalar](#instalar) y [Desinstalar](#desinstalar)): binario + PATH de usuario + arranque automático sin elevación, con datos conservados por defecto en el uninstall.
+`agentwatch install` / `agentwatch uninstall` — ciclo de vida por USUARIO (ver [Instalar](#instalar) y [Desinstalar](#desinstalar)): binario + PATH de usuario + arranque automático **con supervisión** (reinicio automático si el daemon muere — Encargo 6) sin elevación, con datos conservados por defecto en el uninstall.
+
+`agentwatch service status` — consulta la SUPERVISIÓN del daemon (la instala `install`, la quita `uninstall` — este comando no duplica nada): si hay supervisión instalada y con reinicio automático (Windows: la tarea con repaso de repetición + RestartOnFailure; Linux: la unidad con `Restart=on-failure`; macOS: el plist con KeepAlive), si el daemon está vivo (sondeo del lock C2, el mismo que status/doctor) y, si cayó, desde cuándo (estimado por la ÚLTIMA ESCRITURA del buffer: el daemon es el único escritor — límite superior honesto de la caída). Tabla + `--json`.
 
 `agentwatch watch --once` — un único ciclo de descubrimiento + extracción y sale (ideal para probar sin dejar nada residente):
 
@@ -152,7 +160,7 @@ agentwatch watch --once
 
 `agentwatch watch` — daemon residente: toma el **lock a nivel de SO** sobre `<datadir>\daemon.lock` (PID dentro; `LockFileEx` en Windows, `flock` en POSIX; jamás bloquea el SQLite, C2), escribe las muestras en el buffer y loguea a `<datadir>\agentwatch.log` (además de stderr). El buffer con muestras frescas ES el latido observable (O7); `status` sondea el lock y la frescura, jamás lo toma. Se detiene con Ctrl+C (cierra limpio y libera el lock).
 
-`agentwatch status` — resumen del host: sesiones RAÍZ activas en la ventana (`status.active_window`, default 24 h) con los hijos anidados debajo (`└─`) y sin inflar el conteo (X2), más estado re-evaluado en lectura (C1), modelo, tokens y costo de la ventana. **Ubicación y nombre legible (v1.6):** AGENTE muestra `<carpeta-del-proyecto> <id-corto-de-sesión>` (p. ej. `mi-proyecto b3f5F`) y la columna UBICACIÓN la ruta del directorio (con `~` para el home; `(desconocida)` si la fuente no la dio). La tabla es local: puede mostrar la ruta; el `--json` no la lleva salvo con `--with-paths` (compartible por defecto). **Nota (decisión del propietario 2026-12-06):** `display_name` (carpeta + id corto) SÍ viaja en el `--json` por defecto — útil para scripts; el basename puede codificar contexto sensible ('cliente-acme') y está documentado como sensible.
+`agentwatch status` — resumen del host: sesiones RAÍZ activas en la ventana (`status.active_window`, default 24 h) con los hijos anidados debajo (`└─`) y sin inflar el conteo (X2), más estado re-evaluado en lectura (C1), modelo, tokens y costo de la ventana. **Ubicación y nombre legible (v1.6):** AGENTE muestra `<carpeta-del-proyecto> <id-corto-de-sesión>` (p. ej. `mi-proyecto b3f5F`) y la columna UBICACIÓN la ruta del directorio (con `~` para el home; `(desconocida)` si la fuente no la dio). La tabla es local: puede mostrar la ruta; el `--json` no la lleva salvo con `--with-paths` (compartible por defecto). **Nota (decisión del propietario 2026-12-06):** `display_name` (carpeta + id corto) SÍ viaja en el `--json` por defecto — útil para scripts; el basename puede codificar contexto sensible ('cliente-acme') y está documentado como sensible. **Encargo 6:** la cabecera dice cuánto lleva CAÍDO el daemon cuando no corre (estimado por la última escritura del buffer) y el estado de la supervisión (`supervisión: instalada (reinicio automático)` / `no instalada (corre agentwatch install)`).
 
 ```powershell
 agentwatch status                     # tabla

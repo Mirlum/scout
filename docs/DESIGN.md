@@ -1,10 +1,20 @@
 # agentwatch — Diseño técnico · Hito 1: "Escala 1, solo local"
 
-- **Estado:** v1.8 (rev.) — 8 de diciembre de 2026 (v1.7 → v1.8: Encargo 8 del propietario — repintado correcto y etiquetas honestas: el `--live` borra por línea y acota el frame al viewport medido por ciclo, recorte por ancho de terminal con regla de cedencia, columna AGENTE → SESIÓN, `med`/`est` → `medido`/`estimado`, y el último estado conocido atenuado cuando el daemon cae; revisión del mismo día: el aviso de lectura fallida entra en el presupuesto del frame y el pie se recorta al ancho — dos desbordes residuales menos, R8-R9; v1.6 → v1.7: Encargo 7 del propietario — identidad estable, una sesión una fila: `agent_id` deriva SOLO de `harness` + id nativo de sesión; migración 1.3 → 1.4; normalización de rutas de Windows antes de hashear claves; v1.5 → v1.6: punto 3 — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`)
+- **Estado:** v1.9 (rev.) — 8 de diciembre de 2026 (v1.8 → v1.9: Encargo 6 del propietario — el daemon no muere en silencio: lock con `create_time` del poseedor y validación de identidad (PID reutilizado ≠ daemon), reclamo del lock huérfano documentado, pánico al log con exit 70, supervisión con reinicio automático en install/uninstall (Windows: repaso de repetición + RestartOnFailure; Linux: Restart=on-failure+RestartSec; macOS: KeepAlive SuccessfulExit=false) + `service status`, cabecera de status/doctor con la caída estimada y el estado de la supervisión; v1.7 → v1.8: Encargo 8 del propietario — repintado correcto y etiquetas honestas: el `--live` borra por línea y acota el frame al viewport medido por ciclo, recorte por ancho de terminal con regla de cedencia, columna AGENTE → SESIÓN, `med`/`est` → `medido`/`estimado`, y el último estado conocido atenuado cuando el daemon cae; revisión del mismo día: el aviso de lectura fallida entra en el presupuesto del frame y el pie se recorta al ancho — dos desbordes residuales menos, R8-R9; v1.6 → v1.7: Encargo 7 del propietario — identidad estable, una sesión una fila: `agent_id` deriva SOLO de `harness` + id nativo de sesión; migración 1.3 → 1.4; normalización de rutas de Windows antes de hashear claves; v1.5 → v1.6: punto 3 — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`)
 - **Alcance del hito:** daemon + CLI en Go, binario único estático, que descubre y reporta el estado de agentes locales de IA corriendo en **claude-code**, **opencode** y **hermes**. Solo lectura. Sin central. Windows / macOS / Linux.
 - **Fuera de alcance (explícito):** push a central (OTLP/ClickHouse, multi-inquilino), canal de comandos (pausar/cambiar modelo/desplegar), adapters ejecutables (WASM/subproceso) implementados, UI web embebida, ingesta OTLP.
 - **Referencias obligatorias:** `managent/RESEARCH-HARNESSES.md` (landscape de harnesses; rutas de sesiones y formatos), `managent/ARCHITECTURE-FLEET.md` §1.3 (contrato de responsabilidad), §2.3 (mapeo de eventos y telemetría, límites S6a, `disk_scrape`), §3.2 (protocolo register/heartbeat/runs), §9 (riesgos y decisiones S1/S7/S11).
 - **Nota sobre rutas:** todas las rutas y formatos de sesión citados provienen de RESEARCH-HARNESSES.md y de la documentación pública de cada harness. Lo no verificado contra una instalación real está marcado **[A VERIFICAR]**; el mecanismo de verificación es la suite de fixtures (§9). Los hallazgos v1.3 de claude-code (H1–H6) provienen de análisis documental/fuentes verificadas: el host de desarrollo NO tiene claude-code instalado (§12, ORD). Los hallazgos v1.4 de opencode (O1–O7) provienen de análisis empírico REAL del host (sesiones reales en `~/.local/share/opencode`). v1.5 fija las decisiones del propietario sobre ese análisis (D1–D7, C1–C5, X1–X2, G1–G2).
+
+### Changelog v1.8 → v1.9 (Encargo 6: el daemon no muere en silencio)
+| # | Cambio | Sección |
+|---|---|---|
+| S1 | **Lock con PID + fecha + `create_time`** (req 2): `writeHolder` escribe `PID <pid> <fecha> ct=<create_time_ms>` (gopsutil `Process.CreateTime`, ya en el árbol D3; si no está disponible, formato anterior PID+fecha). La validación del poseedor compara AMBOS: un PID reutilizado por otro programa (hora de creación ≠ a la del lock) NO pasa por daemon activo — verificado con test de proceso dummy y de PID vivo con hora distinta. `holderIsAgentwatch` (uninstall, jamás matar un PID arbitrario) usa la MISMA validación (`daemon.HolderMatches`) | §1.4 |
+| S2 | **Reclamo del lock huérfano documentado** (req 1): el lock del kernel se libera al morir el proceso (C2, crash-safe) — un `watch` nuevo RECLAMA un lock huérfano (PID muerto en el archivo) sin intervención, porque `acquireLock` solo falla si un proceso VIVO lo posee; el archivo es registro. Test `TestLockHuerfanoSeReclama`. Un lock con poseedor VIVO que no es agentwatch NUNCA se reclama (ErrDaemonEnUso claro) | §1.4 |
+| S3 | **Pánico al log + exit 70** (req 3): el recover de main escribe el pánico AL LOG del sink (`<datadir>/agentwatch.log`) y a stderr, y termina con **exit 70 (BSD sysexits EX_SOFTWARE)** — antes: solo stderr y exit 2 (medido empíricamente antes de tocar código). POLÍTICA §6.2: mensaje del pánico + stack REDUCIDO (primeras 12 tramas, `paquete.función` + `file:line`), valores de argumentos del stack DESCARTADOS (hex del runtime: jamás contenido) y home del usuario → `~`; el canario §9.2 barre el mismo archivo. Gancho de test `AGENTWATCH_FORCE_PANIC` (sin comando nuevo) | §6.2 |
+| S4 | **Supervisión con reinicio automático — SIN comandos duplicados** (req 4): los `install`/`uninstall` EXISTENTES ganan la supervisión; NADA nuevo para instalar/quitar. Windows: la definición XML de la tarea se PARCHEA (función pura golden-testeada) y re-registra con `schtasks /Create /XML`: **repaso del trigger cada 1 min (indefinido) + RestartOnFailure 3×1m + ExecutionTimeLimit PT0S (sin tope de 72 h que mataría al daemon) + IgnoreNew + batería**. HALLAZGO MEDIDO en el host: `RestartOnFailure` NO dispara con exit code ≠ 0 del programa (comportamiento del Programador, verificado con experimento controlado) — el repaso por repetición ES el mecanismo que relanza (verificado: proceso asesinado con `taskkill /F` → nuevo PID del mismo exe a los ~40 s). Fallback sin re-registro: `Set-ScheduledTask` (RestartOnFailure básico, WARN honesto de que falta el repaso). Linux: unidad con `Restart=on-failure` + `RestartSec=5s` [A VERIFICAR por CI: la ejecución real de systemctl]. macOS: KeepAlive ajustado a la semántica de reinicio al fallar (`SuccessfulExit=false`; el `<true/>` plano del scaffold repetía también las salidas limpias) [A VERIFICAR por CI: launchctl]. **`agentwatch service status`**: el ÚNICO comando nuevo — consulta supervisión + vida del daemon + caída estimada (tabla + `--json`); doctor añade el check "supervisión (Encargo 6)" | §7, §1.4 |
+| S5 | **"Lleva caída desde hace X" + supervisión en la cabecera** (req 5): `status`/`doctor`/`--live` indican, con el daemon caído, desde cuánto lleva caído — fuente honesta: la ÚLTIMA ESCRITURA del buffer (mtime más reciente de buffer.db / buffer.db-wal; el daemon es el ÚNICO escritor, D5: la marca es un LÍMITE SUPERIOR de la caída — si el buffer estaba en reposo, la muerte es posterior; la redacción lo declara "est.") — y `supervisión: instalada (reinicio automático)` / `no instalada (corre agentwatch install)`. La supervisión se sondea UNA vez por invocación (el --live la reutiliza: un subprocess por ciclo rompería el §9.4); `meta.daemon_pid` queda como fila de respaldo sin lock (C2) | §7, §1.5 |
+| S6 | **JSON aditivo**: `daemon.supervision` y `daemon.down_since_ms` en el `status --json` (nuevas claves, nada publicado cambia); `service status --json` lleva `supervision`/`daemon`/`down_since_ms` | §7 |
 
 ### Changelog v1.7 → v1.8 (Encargo 8: repintado correcto y etiquetas honestas)
 | # | Cambio | Sección |
@@ -192,11 +202,11 @@ Flujo de datos alto nivel:
 
 ### 1.4 Modos de operación
 
-- **Residente (`agentwatch watch`):** daemon **por usuario**, sin interfaz gráfica (headless), pensado para correr **como servicio del usuario, no del sistema**: unidad `systemd --user` en Linux y **LaunchAgent** en macOS son los objetivos principales de integración; en Windows, **tarea programada por usuario** o ejecución manual — nunca un servicio del sistema que pida elevación. Posee un **lock a nivel de SO** sobre el archivo `<datadir>/daemon.lock` con PID y fecha dentro (`flock` en POSIX, `LockFileEx` en Windows); **jamás bloquea el SQLite** (C2). Detecta harnesses, sigue agentes, agrega, compacta.
+- **Residente (`agentwatch watch`):** daemon **por usuario**, sin interfaz gráfica (headless), pensado para correr **como servicio del usuario, no del sistema**: unidad `systemd --user` en Linux y **LaunchAgent** en macOS son los objetivos principales de integración; en Windows, **tarea programada por usuario** o ejecución manual — nunca un servicio del sistema que pida elevación. Posee un **lock a nivel de SO** sobre el archivo `<datadir>/daemon.lock` con PID, fecha y hora de creación del proceso (`ct=<ms>`) dentro (`flock` en POSIX, `LockFileEx` en Windows); **jamás bloquea el SQLite** (C2). Detecta harnesses, sigue agentes, agrega, compacta. **Supervisión (v1.9, Encargo 6):** el arranque automático que `install` configura lleva REINICIO AUTOMÁTICO al fallar — Windows: repaso de repetición del trigger (1 min, indefinido; el que relanza al daemon muerto — `RestartOnFailure` no dispara con exit codes: medido) + RestartOnFailure 3×1m (fallos de arranque) + sin tope de 72 h; Linux: `Restart=on-failure` + `RestartSec` [A VERIFICAR por CI]; macOS: `KeepAlive={SuccessfulExit=false}` [A VERIFICAR por CI]. `agentwatch service status` lo consulta (no lo instala).
 - **Objetivos principales: Linux y macOS** para el daemon y la CI: ahí se prioriza la optimización de las rutas del FS (inotify/kqueue) y la integración de servicio (`systemd --user` / LaunchAgent). **Windows queda como entorno de desarrollo interactivo verificado.** La matriz de CI testea SIEMPRE las tres plataformas (§9.3): "objetivos principales" define dónde va el esfuerzo de optimización e integración, no qué plataformas se prueban.
 - **One-shot:** (a) `status`/`doctor`/`export` leen el buffer existente sin daemon; si nunca hubo daemon, `status` ejecuta un barrido único en-proceso (mismo pipeline, `--once`) para no devolver vacío engañoso. (b) `watch --once` ejecuta exactamente un ciclo de descubrimiento+extracción y sale (útil para CI y para el test de presupuesto).
 - **Coexistencia:** un solo daemon **por usuario**. Un segundo `watch` del mismo usuario falla con mensaje claro y sugiere `status`.
-- **Lock del daemon (v1.2, C2):** lock a nivel de SO (`flock` POSIX / `LockFileEx` Windows) sobre `<datadir>/daemon.lock` con PID + fecha dentro; **PROHIBIDO bloquear el SQLite**: en WAL un lock exclusivo impediría las lecturas concurrentes de la CLI (viola D5), y el kernel libera el lock al morir el proceso (crash-safe, sin huérfanos). El PID dentro del archivo permite a `status` distinguir `daemon_not_running` (PID muerto o lock huérfano) de `stale` (lock vivo pero muestra vieja); una fila de respaldo en `meta` (`daemon_pid` + latido) es consultable sin lock.
+- **Lock del daemon (v1.2, C2; v1.9 Encargo 6):** lock a nivel de SO (`flock` POSIX / `LockFileEx` Windows) sobre `<datadir>/daemon.lock` con PID + fecha + `create_time` del poseedor dentro; **PROHIBIDO bloquear el SQLite**: en WAL un lock exclusivo impediría las lecturas concurrentes de la CLI (viola D5), y el kernel libera el lock al morir el proceso (crash-safe, sin huérfanos — un `watch` nuevo RECLAMA un lock huérfano sin intervención: `acquireLock` solo falla con poseedor vivo). El PID + create_time permiten a `status` distinguir `daemon_not_running` (PID muerto, lock huérfano o PID reutilizado por otro programa — la hora de creación del proceso es el árbitro) de `stale` (lock vivo pero muestra vieja); un PID vivo que NO es agentwatch (identidad por nombre/exe + create_time) JAMÁS se trata como daemon activo ni se reclama (error claro), y `uninstall` jamás lo señaliza. Una fila de respaldo en `meta` (`daemon_pid` + latido) es consultable sin lock.
 
 ### 1.5 Contrato de estados del agente (v1.2)
 
@@ -709,6 +719,8 @@ CREATE TABLE agent_locations (
 - La clave de hash local o cualquier material derivado de ella que no sea el hash del campo declarado.
 - Cualquier string libre proveniente del transcript que no esté en la allowlist.
 
+**Pánico del daemon (v1.9, Encargo 6, S3):** un pánico no recuperado se registra en el log del sink y a stderr, y el proceso termina con exit 70 (no en silencio, no exit 2). POLÍTICA: se registra el MENSAJE del pánico + el stack REDUCIDO — solo las primeras 12 tramas, cada una reducida a `paquete.función` + `file:line`; los VALORES de argumentos del stack se descartan (el runtime los imprime como hex/direcciones: pueden referenciar contenido en memoria) y el home del usuario se redacta a `~`. El stack de Go no lleva contenido de transcript, y el canario de privacidad (§9.2) barre el mismo archivo de log como segunda barrera. El log al sink es mejor esfuerzo (si el datadir no se resuelve, queda en stderr — jamás silencio total).
+
 **EXCEPCIÓN SANCIONADA (v1.6, L1/L5): `agent_locations`.** La ruta del proyecto en claro vive SOLO en la tabla LOCAL-ONLY `agent_locations` (§5) y en la presentación local de la tabla de `status` — el usuario del host está viendo su propio disco. La política de arriba NO cambia: la tabla está FUERA de la tubería de sincronización; jamás entra a samples, attrs, sync_outbox, cursors, agents ni a los logs, y el canario §9.2 verifica ambos lados (secretos jamás dentro, ruta jamás fuera). La ruta NO viaja en el push futuro: si la central la quisiera, sería una decisión posterior con `path_policy`.
 
 **`paths.path_policy` (v1.6, L5) = `hash` (default) | `basename` | `clear`** en `config.toml` — gobierna SOLO la salida compartida (`export` hoy, push futuro después):
@@ -742,6 +754,14 @@ agentwatch status [--harness ID] [--json] [--with-paths] [--all]
     si la fuente no la dio — JAMÁS reconstruida desde el slug, R5). La tabla LOCAL puede
     mostrar la ruta en claro; `--json` NO lleva `working_directory` salvo con `--with-paths`
     (compartible por defecto: solo `display_name`, que es basename + id corto).
+    Encargo 6 (v1.9, req 5): la cabecera añade, con el daemon caído, "lleva caída desde
+    hace X (est.: última escritura del buffer)" — fuente: mtime más reciente de
+    buffer.db/buffer.db-wal (límite SUPERIOR de la caída, D5) — y el estado de la
+    supervisión: `supervisión: instalada (reinicio automático)` / `instalada SIN reinicio
+    automático` / `no instalada (corre `agentwatch install`)`. El sondeo de supervisión va
+    UNA vez por invocación (el --live lo reutiliza entre ciclos: un subprocess por ciclo
+    rompería el presupuesto §9.4). El `--json` añade las claves ADITIVAS
+    `daemon.supervision` y `daemon.down_since_ms` (nada publicado cambia).
     Decisión del propietario ratificada 2026-12-06: `display_name` (carpeta + id corto) SÍ viaja
     en el `--json` por defecto — útil para scripts; el basename puede codificar contexto
     sensible (p. ej. 'cliente-acme') — documentado como sensible; el opt-in único `--with-paths`
@@ -811,13 +831,25 @@ agentwatch doctor [--json] [--privacy]
     Chequeos activos: rutas por OS resueltas o no, permisos de lectura efectivos (incl.
     los tres archivos .db/-wal/-shm de las BD de harness, D2),
     harnesses detectados y shape observado vs hashes de fixtures (A1),
-    manifiestos cargados + verify pendientes, lock/liveness del daemon (C2) y frescura de
-    muestras (C1), salud del buffer (WAL, tamaño, retención), presupuesto de recursos
+    manifiestos cargados + verify pendientes, lock/liveness del daemon (C2 — con la caída
+    estimada, Encargo 6) y frescura de muestras (C1), SUPERVISIÓN (check nuevo, v1.9:
+    instalada con reinicio automático o no — con daemon previo y sin supervisión es WARN
+    accionable), salud del buffer (WAL, tamaño, retención), presupuesto de recursos
     (RSS/CPU del propio proceso), privacidad (--privacy: allowlist, campos hasheados,
     huella hash_key_id), schema_drifts recientes, correspondencia de la clave de hash (R8),
     límites del watcher (RLIMIT_NOFILE, hot set, §2.5) y disponibilidad de la asociación
     proceso↔sesión por cwd (A2: si no está disponible, qué se pierde).
     Exit 3 si hay pendientes de verificación críticos o UNKNOWN sin resolver.
+
+agentwatch service status [--json]     (v1.9, Encargo 6 — el ÚNICO comando nuevo)
+    Consulta la SUPERVISIÓN del daemon (la instala `install`, la quita `uninstall` — NADA
+    se duplica): ¿hay supervisión instalada con reinicio automático? Windows: la tarea
+    programada del USUARIO con repaso de repetición (+ RestartOnFailure); Linux: la unidad
+    systemd --user con Restart=on-failure; macOS: el plist con KeepAlive. ¿Está vivo el
+    daemon? Sondeo del lock (C2, el MISMO que status/doctor). Si cayó, desde cuánto
+    (estimado por la ÚLTIMA ESCRITURA del buffer — límite superior honesto, D5). Tabla con
+    estados doctor + --json {supervision, daemon, down_since_ms}. Exit 0 informativo (el
+    estado de la supervisión es diagnóstico, no un fallo del comando).
 
 agentwatch export [--format jsonl] [--since 24h] [--out PATH] [--json]
     Volcado local del buffer/sync_outbox (solo-métricas ya redactadas y hasheadas) a un
