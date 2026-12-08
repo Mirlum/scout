@@ -57,13 +57,15 @@ func vistaGolden(base time.Time) (*StatusView, []eventoVivo) {
 			LastSampleMS: baseMS - 60_000, LastSeenMS: baseMS - 60_000,
 		}},
 	}
-	// Sesión vieja: UNKNOWN stale EN LECTURA (C1) — la re-evaluación degrada
-	// la muestra persistida; la fila muestra UNKNOWN con su motivo (§1.5).
+	// Sesión vieja: UNKNOWN stale EN LECTURA (C1) — el último estado
+	// conocido ("OK") viaja en PrevEstado SOLO para la presentación
+	// atenuada de la tabla (Encargo 8, req 6; el --json no cambia).
 	stale := &AgentStatus{
 		AgentID: "opencode:opencode.db:ses_histrica00ffeLb9f2a1", Harness: "opencode",
 		Estado: "UNKNOWN", Reason: "stale", Confidence: "measured",
 		Model: "qwen3-coder-30b", TokensWindow: 0,
 		DisplayName: "proyecto-historico 9f2a1", WorkDir: "C:/Users/Casa/proyectos/proyecto-historico",
+		PrevEstado:   "OK",
 		LastSampleMS: baseMS - 20*int64(time.Hour.Milliseconds()), LastSeenMS: baseMS - 20*int64(time.Hour.Milliseconds()),
 	}
 	view := &StatusView{

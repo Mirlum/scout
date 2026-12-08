@@ -93,7 +93,7 @@ func TestEncargo7CabeceraIgualFilasRaizArbolReal(t *testing.T) {
 	filasRaiz := 0
 	for _, line := range strings.Split(out, "\n") {
 		cell := columnaAgente(line)
-		if cell == "" || strings.HasPrefix(cell, "AGENTE") || strings.HasPrefix(cell, "-----") {
+		if cell == "" || strings.HasPrefix(cell, "SESIÓN") || strings.HasPrefix(cell, "-----") {
 			continue
 		}
 		if !strings.HasPrefix(cell, "└─") {
@@ -112,7 +112,7 @@ func TestEncargo7CabeceraIgualFilasRaizArbolReal(t *testing.T) {
 	vistos := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
 		cell := columnaAgente(line)
-		if cell == "" || strings.HasPrefix(cell, "AGENTE") || strings.HasPrefix(cell, "-----") {
+		if cell == "" || strings.HasPrefix(cell, "SESIÓN") || strings.HasPrefix(cell, "-----") {
 			continue
 		}
 		nombre := strings.TrimSpace(strings.TrimPrefix(cell, "└─"))

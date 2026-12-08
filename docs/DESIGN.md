@@ -1,10 +1,21 @@
 # agentwatch — Diseño técnico · Hito 1: "Escala 1, solo local"
 
-- **Estado:** v1.7 — 7 de diciembre de 2026 (v1.6 → v1.7: Encargo 7 del propietario — identidad estable, una sesión una fila: `agent_id` deriva SOLO de `harness` + id nativo de sesión; migración 1.3 → 1.4; normalización de rutas de Windows antes de hashear claves; v1.5 → v1.6: punto 3 — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`)
+- **Estado:** v1.8 — 8 de diciembre de 2026 (v1.7 → v1.8: Encargo 8 del propietario — repintado correcto y etiquetas honestas: el `--live` borra por línea y acota el frame al viewport medido por ciclo, recorte por ancho de terminal con regla de cedencia, columna AGENTE → SESIÓN, `med`/`est` → `medido`/`estimado`, y el último estado conocido atenuado cuando el daemon cae; v1.6 → v1.7: Encargo 7 del propietario — identidad estable, una sesión una fila: `agent_id` deriva SOLO de `harness` + id nativo de sesión; migración 1.3 → 1.4; normalización de rutas de Windows antes de hashear claves; v1.5 → v1.6: punto 3 — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`)
 - **Alcance del hito:** daemon + CLI en Go, binario único estático, que descubre y reporta el estado de agentes locales de IA corriendo en **claude-code**, **opencode** y **hermes**. Solo lectura. Sin central. Windows / macOS / Linux.
 - **Fuera de alcance (explícito):** push a central (OTLP/ClickHouse, multi-inquilino), canal de comandos (pausar/cambiar modelo/desplegar), adapters ejecutables (WASM/subproceso) implementados, UI web embebida, ingesta OTLP.
 - **Referencias obligatorias:** `managent/RESEARCH-HARNESSES.md` (landscape de harnesses; rutas de sesiones y formatos), `managent/ARCHITECTURE-FLEET.md` §1.3 (contrato de responsabilidad), §2.3 (mapeo de eventos y telemetría, límites S6a, `disk_scrape`), §3.2 (protocolo register/heartbeat/runs), §9 (riesgos y decisiones S1/S7/S11).
 - **Nota sobre rutas:** todas las rutas y formatos de sesión citados provienen de RESEARCH-HARNESSES.md y de la documentación pública de cada harness. Lo no verificado contra una instalación real está marcado **[A VERIFICAR]**; el mecanismo de verificación es la suite de fixtures (§9). Los hallazgos v1.3 de claude-code (H1–H6) provienen de análisis documental/fuentes verificadas: el host de desarrollo NO tiene claude-code instalado (§12, ORD). Los hallazgos v1.4 de opencode (O1–O7) provienen de análisis empírico REAL del host (sesiones reales en `~/.local/share/opencode`). v1.5 fija las decisiones del propietario sobre ese análisis (D1–D7, C1–C5, X1–X2, G1–G2).
+
+### Changelog v1.7 → v1.8 (Encargo 8: repintado correcto y etiquetas honestas)
+| # | Cambio | Sección |
+|---|---|---|
+| R1 | **Diagnóstico confirmado con búfer de pantalla virtual** (test `live_residuo_test.go`): la mecánica anterior (cursor-home + clear-below sin `\x1b[K`, sin tope de altura) dejaba RESIDUO en ambas familias de terminal — colas horizontales de líneas más largas del frame anterior (el `'hace 19.8h· Ctrl+C para salir)'` del propietario) y, con 12 raíces × hijas, SCROLL (el frame hace 100+ líneas contra un viewport de 30) que deja filas del frame anterior ('hace 3m') fuera del alcance del clear-below. NO eran otra fuente de datos: contra UNA ejecución de `status --json` las edades son frescas y hay UNA fila por sesión — las filas viejas en pantalla eran el frame anterior | §7 |
+| R2 | **Repintado correcto del `--live`** (prescripción tal cual): cada línea del frame va seguida de `\x1b[K`; al terminar el frame, `\x1b[0J` borra lo que sobre debajo (jamás `\x1b[2J`); el frame JAMÁS excede la altura de la terminal (presupuesto contra el viewport medido EN CADA CICLO — sin consola medible: 120×24); con más filas de agentes que las que caben, primeras N y contador honesto `… +N filas más` (la paginación no existe sin teclado y el scroll está prohibido por el residuo que produce); fin de línea del frame = CRLF explícito (un `\n` suelto NO vuelve a la columna 0 en xterm/Windows Terminal bajo VT) | §7 |
+| R3 | **Recorte por ancho de terminal** con regla de cedencia: FLEXIBLES en orden UBICACIÓN → MODELO → TOKENS → ÚLTIMA MUESTRA → SESIÓN; ESTADO/MOTIVO/CONF NUNCA se recortan; si aún no cabe se descartan columnas ENTERAS de derecha a izquierda (ÚLTIMA, UBICACIÓN, COSTO, TOKENS, MODELO, HARNESS — jamás las protegidas) y como última defensa la línea se recorta al ancho (terminales < ~65 columnas). La medición IGNORA los ANSI (`visibleLen`); `status` one-shot con TTY recorta con la MISMA regla, en pipe sale la fila completa. ÚLTIMA MUESTRA compacta (`40s`/`19.9h` — el prefijo `hace ` repetía el título de la columna) | §7 |
+| R4 | **Columna AGENTE → SESIÓN** (req 4): lo que lista la tabla son SESIONES de harnesses (una sesión, una fila — identidad v1), no definiciones de agentes. El `--json` NO cambia (usa `display_name`; sin renombrar claves publicadas, sin subir `schema_version`) | §7 |
+| R5 | **CONF muestra la palabra completa** `medido`/`estimado` (req 5: `med` se leía como "medio"; el `--json` ya traía la palabra completa y no cambia) | §7 |
+| R6 | **Daemon caído → último estado conocido ATENUADO** (req 6): la condición global va UNA VEZ en la cabecera; en las filas el estado sigue UNKNOWN con su motivo y la tabla AÑADE el estado persistido con su edad (`UNKNOWN (OK hace 20 h)`, en gris) — información adicional de presentación (`json:"-"`), NUNCA sustituto del estado; el contrato §1.5 NO cambia | §7, §1.5 |
+| R7 | **NO_COLOR y salida redirigida** intactos: sin terminal no hay frames (modo delta) y sin color jamás salen ANSI (los tests de color cubren también la celda compuesta del R6); el recorte con terminal no medible usa el default 120×24 del encargo | §7 |
 
 ### Changelog v1.6 → v1.7 (Encargo 7: identidad estable — una sesión, una fila)
 | # | Cambio | Sección |
@@ -723,7 +734,7 @@ agentwatch status [--harness ID] [--json] [--with-paths] [--all]
     estado por el contrato §1.5 RE-evaluado en lectura (C1): edad de la última muestra y
     liveness del daemon → UNKNOWN `stale` / `daemon_not_running`; motivo y confidence por muestra,
     tokens y costo hoy (ventana configurable, default 24 h), último schema_drift si existe.
-    Ubicación y nombre legible (v1.6, L2–L4): AGENTE = '<carpeta-del-proyecto> <id-corto>'
+    Ubicación y nombre legible (v1.6, L2–L4): SESIÓN = '<carpeta-del-proyecto> <id-corto>'
     (p. ej. `mi-proyecto b3f5F`; fallback al id nativo sin agent_locations) y la columna
     críptica RAÍZ-hash se reemplaza por UBICACIÓN (ruta con `~` para el home; `(desconocida)`
     si la fuente no la dio — JAMÁS reconstruida desde el slug, R5). La tabla LOCAL puede
@@ -733,6 +744,17 @@ agentwatch status [--harness ID] [--json] [--with-paths] [--all]
     en el `--json` por defecto — útil para scripts; el basename puede codificar contexto
     sensible (p. ej. 'cliente-acme') — documentado como sensible; el opt-in único `--with-paths`
     solo rige `working_directory` (jamás `display_name`, que no tiene flag propio).
+    Presentación honesta de la tabla (v1.8, R4–R6): la columna de identidad se llama SESIÓN
+    (lo que lista la tabla son SESIONES de harnesses — una sesión, una fila — no definiciones
+    de agentes); CONF muestra la palabra completa `medido`/`estimado` (no `med`/`est`); y
+    cuando la re-evaluación en lectura degrada una fila a UNKNOWN (daemon_not_running / stale),
+    la tabla AÑADE — ATENUADO, en gris — el ÚLTIMO ESTADO CONOCIDO con su edad
+    (`UNKNOWN (OK hace 20 h)`): información adicional (estado persistido + timestamp, ya
+    presentes en la vista), NUNCA sustituto del estado — el estado sigue UNKNOWN con su
+    motivo y el contrato §1.5 no cambia (la condición global del daemon caído va UNA VEZ
+    en la cabecera). Con terminal medible la tabla se recorta a ese ancho (R3: ceden
+    UBICACIÓN/MODELO/TOKENS/ÚLTIMA MUESTRA y al final SESIÓN; ESTADO/MOTIVO/CONF jamás);
+    en pipe la fila va completa (sin consola conocida, sin tope).
     Sin buffer previo: ejecuta un ciclo one-shot en-proceso antes de responder (camino frío, §13).
 
 agentwatch status --live [--interval 2s] [+ flags de status]
@@ -746,6 +768,20 @@ agentwatch status --live [--interval 2s] [+ flags de status]
     Con terminal: PANTALLA ALTERNA (alternate screen buffer; elección documentada: el
     contenido del usuario queda intacto durante y después) con refresco por ciclo
     cursor-home + clear-below (\x1b[H + \x1b[0J) — JAMÁS limpieza de pantalla entera.
+    Repintado correcto (v1.8, R1–R3): cada línea del frame va seguida de \x1b[K (borrar
+    hasta el fin de la línea — una línea nueva más corta deja la cola de la anterior en
+    pantalla) y el frame JAMÁS excede la altura de la terminal: se presupuesta contra el
+    viewport medido EN CADA CICLO (GetConsoleScreenBufferInfo de x/sys/windows en Windows;
+    TIOCGWINSZ con syscall en POSIX, sin cgo; sin consola medible: 120×24) — un frame más
+    alto haría SCROLL y el residuo saldría del alcance del clear-below del ciclo siguiente.
+    Con más filas de agentes que las que caben: primeras N y contador honesto
+    `… +N filas más — la vista en vivo no desplaza: agranda la terminal, sube --window o
+    filtra` (sin paginación posible: el --live no tiene teclado y el scroll está prohibido
+    por el residuo). El fin de línea del frame es CRLF explícito (un \n suelto NO vuelve a
+    la columna 0 en xterm/Windows Terminal/iTerm2 bajo VT — el frame saldría en diagonal y
+    el pie quedaría pegado a otras líneas). Cada fila de la tabla se RECORTA al ancho
+    medido (regla de cedencia R3; la medición ignora los ANSI); el pie va SIEMPRE en su
+    propia línea, precedido de una en blanco.
     Al salir (Ctrl+C/SIGTERM incluido) la terminal se RESTAURA en las 3 plataformas:
     cursor visible, buffer primario y en Windows el modo de consola guardado al entrar
     (el MISMO mecanismo VT del punto 2: SetConsoleMode/ENABLE_VIRTUAL_TERMINAL_PROCESSING).

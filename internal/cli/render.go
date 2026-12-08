@@ -46,6 +46,21 @@ func colorEstado(estado string) string {
 	}
 }
 
+// colorEstadoCelda pinta la celda de ESTADO (Encargo 8, req 6): el estado del
+// contrato §1.5 con su color; si la celda lleva el ÚLTIMO ESTADO CONOCIDO
+// atenuado — "UNKNOWN (OK hace 20 h)" — esa parte extra va en gris:
+// información adicional que NUNCA sustituye al estado. Sin color devuelve el
+// texto tal cual (los ANSI jamás salen con NO_COLOR o pipe).
+func colorEstadoCelda(s string) string {
+	if i := strings.Index(s, " ("); i >= 0 && strings.HasSuffix(s, ")") {
+		if !colorEnabled() {
+			return s // NO_COLOR/pipe: texto plano, JAMÁS escapes (req 7)
+		}
+		return colorEstado(s[:i]) + ansiGray + s[i:] + ansiReset
+	}
+	return colorEstado(s)
+}
+
 // stripANSI elimina las secuencias de escape ANSI (CSI/ESC-x) de s.
 func stripANSI(s string) string {
 	var b strings.Builder

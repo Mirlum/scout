@@ -114,10 +114,17 @@ type AgentStatus struct {
 	// JSON redirigido y compartido no filtra rutas por accidente).
 	WorkDir string `json:"-"`
 	// WorkingDirectory sale en el --json SOLO con --with-paths (v1.6).
-	WorkingDirectory string         `json:"working_directory,omitempty"`
-	LastSampleMS     int64          `json:"last_sample_ms"`
-	LastSeenMS       int64          `json:"last_seen_ms"`
-	Children         []*AgentStatus `json:"children,omitempty"`
+	WorkingDirectory string `json:"working_directory,omitempty"`
+	LastSampleMS     int64  `json:"last_sample_ms"`
+	LastSeenMS       int64  `json:"last_seen_ms"`
+	// PrevEstado (Encargo 8, req 6): el ÚLTIMO ESTADO CONOCIDO del contrato
+	// (el persistido en la última muestra) cuando la re-evaluación en
+	// lectura degradó la fila a UNKNOWN (daemon_not_running / stale). SOLO
+	// presentación: `json:"-"` — el contrato del --json NO cambia (§1.5: es
+	// información adicional, nunca sustituto del estado). La tabla lo
+	// muestra ATENUADO con su antigüedad: "UNKNOWN (OK hace 20 h)".
+	PrevEstado string         `json:"-"`
+	Children   []*AgentStatus `json:"children,omitempty"`
 }
 
 // DaemonStatus es el estado del daemon visto en lectura (C1/C2).
@@ -385,6 +392,15 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 		}
 		par := evalEstadoInRead(v.SampleEstado, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonVivo)
 		a.Estado, a.Reason = string(par.Estado()), par.Motivo()
+		// Encargo 8 (req 6): si la re-evaluación en lectura DEGRADÓ la muestra
+		// a UNKNOWN (daemon_not_running/stale) pero la muestra persistida
+		// traía un estado válido del contrato, la tabla añade ese ÚLTIMO
+		// ESTADO CONOCIDO atenuado con su edad. El par solo sale tal cual
+		// cuando la lectura es confiable (fresco + daemon vivo): todo
+		// UNKNOWN con un persistido no-UNKNOWN ES una degradación de lectura.
+		if par.Estado() == model.EstadoUnknown && v.HasSample && model.Estado(v.SampleEstado) != model.EstadoUnknown {
+			a.PrevEstado = v.SampleEstado
+		}
 		if v.HasSample {
 			a.Confidence = v.SampleConfidence
 			a.Model = v.SampleModel
@@ -726,7 +742,7 @@ func resumenStatus(w io.Writer, view *StatusView) {
 // ESTADO conserva su color por estado dentro de la fila resaltada.
 //
 // `ancho` (Encargo 8, req 2): > 0 recorta cada fila a ese ancho con la regla
-// de cedencia clara — UBICACIÓN y AGENTE (y MODELO/TOKENS si hiciera falta)
+// de cedencia clara — UBICACIÓN y SESIÓN (y MODELO/TOKENS si hiciera falta)
 // son las FLEXIBLES; ESTADO/MOTIVO/CONF NUNCA se recortan (el contrato de
 // estados §1.5 sale siempre completo). 0 = sin tope (pipe: sin consola
 // conocida, la fila va completa).
@@ -736,18 +752,22 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 	// estado en la tabla. Columna compacta: el motivo se trunca con "…" y la
 	// versión COMPLETA está en --json (reason/confidence, campos completos).
 	//
-	// UBICACIÓN/AGENTE (v1.6, punto 3): la columna críptica RAÍZ-hash se
-	// REEMPLAZA por UBICACIÓN (ruta del directorio con ~ para el home — la
-	// tabla local puede mostrar la ruta: es el disco del usuario, §5 v1.6) y
-	// AGENTE lleva el nombre legible (carpeta del proyecto + id corto de
-	// sesión; fallback al id nativo truncado si no hay agent_locations aún).
+	// UBICACIÓN/SESIÓN (v1.6, punto 3; renombrada en el Encargo 8, req 4): la
+	// columna críptica RAÍZ-hash se REEMPLAZA por UBICACIÓN (ruta del
+	// directorio con ~ para el home — la tabla local puede mostrar la ruta:
+	// es el disco del usuario, §5 v1.6) y SESIÓN lleva el nombre legible
+	// (carpeta del proyecto + id corto de sesión; fallback al id nativo
+	// truncado si no hay agent_locations aún). "SESIÓN" y no "AGENTE"
+	// (Encargo 8, req 4): lo que lista la tabla son SESIONES de harnesses —
+	// cada una una fila (identidad v1, Encargo 7) — no definiciones de
+	// agentes. El --json no cambia (usa display_name).
 	home, _ := os.UserHomeDir()
-	t := newTable("AGENTE", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "UBICACIÓN", "ÚLTIMA MUESTRA")
-	t.setColorFn(2, colorEstado)
+	t := newTable("SESIÓN", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "UBICACIÓN", "ÚLTIMA MUESTRA")
+	t.setColorFn(2, colorEstadoCelda)
 	if ancho > 0 {
 		// Regla de cedencia (Encargo 8, req 2). (1) FLEXIBLES, en orden:
 		// UBICACIÓN primero (ruta auxiliar), luego MODELO y TOKENS
-		// (contexto), ÚLTIMA MUESTRA (edad compacta) y AGENTE al final (la
+		// (contexto), ÚLTIMA MUESTRA (edad compacta) y SESIÓN al final (la
 		// identidad de la fila es lo último en ceder). ESTADO/MOTIVO/CONF
 		// no están en la lista: nunca ceden. (2) Descartables de derecha a
 		// izquierda (índices DESCENDENTES: cada baja solo afecta a columnas
@@ -759,7 +779,7 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 				{5, 6}, // MODELO
 				{6, 6}, // TOKENS
 				{9, 6}, // ÚLTIMA MUESTRA (la edad compacta "40s"/"19.9h")
-				{0, 8}, // AGENTE: la identidad, lo último en ceder
+				{0, 8}, // SESIÓN: la identidad, lo último en ceder
 			},
 			[]int{9, 8, 7, 6, 5, 1},
 		)
@@ -776,17 +796,23 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 		})
 	}
 	cell := func(a *AgentStatus) []string {
-		agente := a.DisplayName
-		if agente == "" {
-			agente = truncate(nativeID(a.AgentID), 28) // sin location aún: id nativo (frontera previa)
+		sesion := a.DisplayName
+		if sesion == "" {
+			sesion = truncate(nativeID(a.AgentID), 28) // sin location aún: id nativo (frontera previa)
 		}
 		ubic := "(desconocida)"
 		if a.WorkDir != "" {
 			ubic = truncate(agentloc.ShortHome(a.WorkDir, home), 38)
 		}
+		// Último estado conocido (Encargo 8, req 6): "UNKNOWN (OK hace 20 h)"
+		// — la parte entre paréntesis se pinta ATENUADA (colorEstadoCelda).
+		estado := a.Estado
+		if a.PrevEstado != "" {
+			estado = fmt.Sprintf("%s (%s %s)", a.Estado, a.PrevEstado, humanAgo(a.LastSampleMS, nowMS))
+		}
 		return []string{
-			truncate(agente, 30), a.Harness, a.Estado,
-			truncate(a.Reason, 20), confAbbr(a.Confidence), truncate(a.Model, 22),
+			truncate(sesion, 30), a.Harness, estado,
+			truncate(a.Reason, 20), confTexto(a.Confidence), truncate(a.Model, 22),
 			tokensCell(a), costCell(a), ubic,
 			humanEdadCorta(a.LastSampleMS, nowMS),
 		}
@@ -812,14 +838,16 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 	return t
 }
 
-// confAbbr compacta la confianza para la tabla (la COMPLETA está en --json):
-// measured → "med", estimated → "est", vacía → "-".
-func confAbbr(c string) string {
+// confTexto presenta la confianza en la tabla (Encargo 8, req 5): la palabra
+// COMPLETA — 'medido'/'estimado', no 'med'/'est' (la abreviatura se leía
+// como "medio"; la tabla tiene espacio y el --json ya traía la palabra
+// completa, que no cambia). Vacía → "-".
+func confTexto(c string) string {
 	switch c {
 	case string(model.ConfidenceMeasured):
-		return "med"
+		return "medido"
 	case string(model.ConfidenceEstimated):
-		return "est"
+		return "estimado"
 	default:
 		return "-"
 	}

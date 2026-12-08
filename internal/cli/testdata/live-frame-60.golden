@@ -2,12 +2,12 @@
 3 agentes (raíz) (+1 hijos anidados) — por estado: OK 2 · WA[K
 tokens ventana: 15.9k — costo ventana: $0.0123[K
 [K
-AGENTE    HARNESS   ESTADO   MOTIVO              CONF[K
---------  --------  -------  ------------------  ----[K
-mi-proy…  opencode  OK       actividad_reciente  med[K
-terapp …  opencode  WARNING  sin procesos vivos  est[K
-└─ plan…  opencode  OK       actividad_reciente  med[K
-proyect…  opencode  UNKNOWN  stale               med[K
+SESIÓN    ESTADO                   MOTIVO              CONF[K
+--------  -----------------------  ------------------  -----[K
+mi-proy…  OK                       actividad_reciente  medid[K
+terapp …  WARNING                  sin procesos vivos  estim[K
+└─ plan…  OK                       actividad_reciente  medid[K
+proyect…  UNKNOWN (OK hace 20.0h)  stale               medid[K
 [K
 eventos:[K
   hace 4s: terapp 15gxl pasó a WARNING[K
