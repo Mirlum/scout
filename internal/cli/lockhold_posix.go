@@ -7,9 +7,11 @@ package cli
 // status/doctor (C1/C2).
 
 import (
+	"fmt"
 	"os"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func holdLockFile(t *testing.T, path string) (release func()) {
@@ -18,7 +20,9 @@ func holdLockFile(t *testing.T, path string) (release func()) {
 	if err != nil {
 		t.Fatalf("abriendo lock para el holder: %v", err)
 	}
-	if _, err := f.WriteString("PID 999999 2026-01-01T00:00:00Z\n"); err != nil {
+	// Encargo 6: el holder escribe su PID PROPIO (lo que hace el writeHolder
+	// real — la validación de identidad compara PID + create_time).
+	if _, err := f.WriteString(fmt.Sprintf("PID %d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))); err != nil {
 		t.Fatalf("escribiendo PID del holder: %v", err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {

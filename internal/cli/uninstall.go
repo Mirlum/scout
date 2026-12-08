@@ -21,7 +21,6 @@ import (
 	"agentwatch/internal/config"
 	"agentwatch/internal/daemon"
 	"agentwatch/internal/paths"
-	gopsprocess "github.com/shirou/gopsutil/v4/process"
 	"github.com/spf13/cobra"
 )
 
@@ -161,7 +160,7 @@ func stopDaemonStep(b *checkBuilder, ps paths.PathSet, dest string) {
 		return
 	}
 	pid := probe.HolderPID
-	if pid <= 0 || !holderIsAgentwatch(pid, dest) {
+	if pid <= 0 || !holderIsAgentwatch(pid, probe.HolderCreateMS, dest) {
 		b.add(g, "daemon (C2)", CheckFAIL, fmt.Sprintf(
 			"el PID %d posee el lock pero NO se pudo validar como proceso de agentwatch: NO se señaliza (jamás un PID arbitrario) — deténlo manualmente y reintenta", pid))
 		return
@@ -200,26 +199,23 @@ func pollLockReleased(path string, timeout time.Duration) bool {
 }
 
 // holderIsAgentwatch valida que el poseedor del lock ES un proceso de
-// agentwatch (nombre de proceso o exe del poseedor) — sin esto NO se señala
-// nunca (jamás matar un PID arbitrario).
-func holderIsAgentwatch(pid int, dest string) bool {
-	proc, err := gopsprocess.NewProcess(int32(pid))
-	if err != nil {
-		return false
-	}
-	if name, err := proc.Name(); err == nil {
-		n := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), ".exe"))
-		if n == "agentwatch" {
+// agentwatch — Encargo 6 (req 2): nombre/exe del poseedor + create_time del
+// lock (un PID reutilizado por otro programa NO pasa la comparación de hora
+// de creación) — sin verificación positiva NO se señala nunca (jamás matar
+// un PID arbitrario). dest es el exe instalado ("" = solo nombre + exe actual).
+func holderIsAgentwatch(pid int, createMS int64, dest string) bool {
+	if dest != "" {
+		if ok, _ := daemon.HolderMatches(pid, createMS, dest); ok {
 			return true
 		}
 	}
-	if exe, err := proc.Exe(); err == nil && strings.TrimSpace(exe) != "" {
-		if dest != "" && samePathFold(exe, dest) {
+	if self, err := selfExePath(); err == nil {
+		if ok, _ := daemon.HolderMatches(pid, createMS, self); ok {
 			return true
 		}
-		if self, err := selfExePath(); err == nil && samePathFold(exe, self) {
-			return true
-		}
+	}
+	if ok, _ := daemon.HolderMatches(pid, createMS, ""); ok {
+		return true
 	}
 	return false
 }

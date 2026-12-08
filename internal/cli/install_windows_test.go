@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,49 +42,8 @@ func fakeUserPathStore(t *testing.T) *fakeUserPath {
 
 // ---------------------------------------------------------------- build del binario real
 
-// buildAgentwatchBin compila el binario REAL (CGO_ENABLED=0, §8.3) — patrón
-// de internal/resbudget (el cache de build de CI lo hace instantáneo).
-func buildAgentwatchBin(t *testing.T) string {
-	t.Helper()
-	out := filepath.Join(t.TempDir(), "agentwatch")
-	if runtime.GOOS == "windows" {
-		out += ".exe"
-	}
-	cmd := exec.Command(goTool(), "build", "-trimpath", "-ldflags", "-s -w", "-o", out, "./cmd/agentwatch")
-	cmd.Dir = filepath.Join("..", "..")
-	cmd.Env = envFilteredFor(map[string]string{"CGO_ENABLED": "0"})
-	if outb, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("compilando el binario real: %v\n%s", err, outb)
-	}
-	return out
-}
-
-func goTool() string {
-	if raw := strings.TrimSpace(os.Getenv("AGENTWATCH_GO")); raw != "" {
-		return raw
-	}
-	return "go"
-}
-
-// envFilteredFor: overrides GANAN y la clave previa se elimina (claves
-// duplicadas son indefinidas en Windows).
-func envFilteredFor(overrides map[string]string) []string {
-	out := make([]string, 0, len(os.Environ())+len(overrides))
-	for _, kv := range os.Environ() {
-		key := kv
-		if i := strings.IndexByte(kv, '='); i >= 0 {
-			key = kv[:i]
-		}
-		if _, dup := overrides[key]; dup {
-			continue
-		}
-		out = append(out, kv)
-	}
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
-	}
-	return out
-}
+// buildAgentwatchBin/goTool/envFilteredFor viven en binbuild_test.go
+// (compartidos con los tests del Encargo 6 en las tres plataformas).
 
 // ---------------------------------------------------------------- idempotencia
 
@@ -403,7 +361,7 @@ func killHolderIfAgentwatch(t *testing.T, lockPath string) {
 		return
 	}
 	pid := probe.HolderPID
-	if !holderIsAgentwatch(pid, "") {
+	if !holderIsAgentwatch(pid, probe.HolderCreateMS, "") {
 		t.Logf("lock de %d NO es agentwatch: no se toca", pid)
 		return
 	}

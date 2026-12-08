@@ -506,7 +506,9 @@ func TestLiveFrameResaltaCambiosYEventos(t *testing.T) {
 	if !strings.Contains(frame1, "agentwatch status --live") {
 		t.Fatalf("sin título del --live: %q", frame1)
 	}
-	if !strings.Contains(frame1, "daemon: vivo (PID 999999)") {
+	// El holder del fixture escribe su PID PROPIO (Encargo 6: la validación
+	// de identidad del poseedor exige un PID vivo coherente con el lock).
+	if !strings.Contains(frame1, "daemon: vivo (PID ") {
 		t.Fatalf("la cabecera no lleva la salud del daemon (TextoCabecera): %q", frame1)
 	}
 	if strings.Contains(frame1, "eventos:") {
