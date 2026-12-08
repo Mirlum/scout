@@ -196,6 +196,13 @@ func Run(ctx context.Context, opts Options) error {
 		log.Warn("daemon: ningún harness con datos para este OS (doctor lo reporta, paso 5)")
 	}
 
+	// Encargo 7/I5: la normalización de la entrada del hash (winpath) puede
+	// cambiar la clave de cursors de una fuente conocida — la fila heredada
+	// se limpia (el cursor se re-deriva en el primer ciclo sin pérdida).
+	if err := limpiarCursorsHeredados(st, d.pipelines, key); err != nil {
+		log.Warn("daemon: limpieza de cursors heredados falló (los rowids se re-derivan igual)", "err", err.Error())
+	}
+
 	// Estado de dedup persistido (H1; §6.2: sin CWD en claro) con cap por
 	// fuente y cap GLOBAL a escala Store (v1.5 §9.4).
 	dedup := aggregate.NewDedupStateStore(filepath.Join(ps.Datadir, "parser_state.json"),

@@ -25,6 +25,7 @@ import (
 	"agentwatch/internal/redact"
 	"agentwatch/internal/store"
 	"agentwatch/internal/watcher"
+	"agentwatch/internal/winpath"
 )
 
 // KnownSchemaHashes son los hashes de fixtures REALES validados (A1, §9.5):
@@ -80,9 +81,57 @@ func parseSQLiteCursor(v string) map[string]int64 {
 
 // fuenteSegura construye la clave de cursors.fuente (C4, §5): identificador
 // relativo con el slug/dir hasheado con la clave local — NUNCA una ruta en
-// claro (el canario barre cursors.fuente, §9.2).
+// claro (el canario barre cursors.fuente, §9.2). La entrada se NORMALIZA
+// antes de hashear (Encargo 7, I5 — winpath): separadores `/`, mayúsculas y
+// formas cortas 8.3 de Windows se canonicalizan — dos variantes de la misma
+// ruta producen la MISMA clave y el upsert de cursors jamás crea filas
+// distintas por la forma de la ruta.
 func fuenteSegura(key *redact.Key, rootRel string) string {
-	return key.HMACProject(rootRel)
+	return key.HMACProject(winpath.Normalize(rootRel))
+}
+
+// limpiarCursorsHeredados (Encargo 7, I5): la normalización de la entrada del
+// hash puede CAMBIAR la clave de una fuente ya conocida (la fila con la clave
+// HEREDADA queda huérfana). Se eliminan SOLO las filas heredadas de los
+// targets ACTUALES cuyo input cambió con la normalización — el cursor se
+// re-deriva en el primer ciclo SIN pérdida de datos (sqlite re-lee el shape
+// completo y reporta los rowids; jsonl re-parsea desde 0 una vez). Las claves
+// cuyo input no cambió se conservan intactas.
+func limpiarCursorsHeredados(st *store.Store, pipelines []*harnessPipeline, key *redact.Key) error {
+	if st == nil || st.Mode() != store.ModeWriter {
+		return fmt.Errorf("store: limpieza de cursors heredados exige escritor")
+	}
+	ctx := context.Background()
+	for _, hp := range pipelines {
+		if !hp.installed {
+			continue
+		}
+		switch hp.man.Strategy {
+		case parse.StrategySQLiteTableScan:
+			for _, root := range hp.roots {
+				heredada := key.HMACProject("root:" + filepath.ToSlash(root))
+				if heredada == fuenteSegura(key, "root:"+root) {
+					continue // el input no cambió: la fila sigue vigente
+				}
+				if _, err := st.DB().ExecContext(ctx, `DELETE FROM cursors WHERE fuente = ?`, heredada); err != nil {
+					return err
+				}
+			}
+		case parse.StrategyJSONLLineSchema:
+			for _, root := range hp.roots {
+				for _, slugDir := range watcher.Targets(watcher.Root{Dir: root, Strategy: hp.man.Strategy}) {
+					heredada := key.HMACProject(filepath.ToSlash(filepath.Base(slugDir)))
+					if heredada == fuenteSegura(key, filepath.ToSlash(filepath.Base(slugDir))) {
+						continue
+					}
+					if _, err := st.DB().ExecContext(ctx, `DELETE FROM cursors WHERE fuente LIKE ?`, heredada+`/%`); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // jsonlRels lista las fuentes posibles de un dir de slug como rutas RELATIVAS
