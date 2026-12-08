@@ -205,10 +205,10 @@ El **datadir** se resuelve por OS (§1.1) y se crea en la primera escritura:
 
 En el datadir (`internal/paths`):
 
-- `buffer.db` (+ `-wal`/`-shm`) — buffer SQLite en WAL: la única interfaz entre daemon y CLI (D5).
+- `buffer.db` (+ `-wal`/`-shm`) — buffer SQLite en WAL: la única interfaz entre daemon y CLI (D5). Desde la v1.10 lleva TAMBIÉN el estado de dedup entre ciclos (H1) **por filas** (tablas `dedup_sources`/`dedup_state`, internas — Encargo re-acotado 5).
 - `hash.key` — ⚠️ **clave privada** de hash local (HMAC-SHA256 → `project_hash`), permisos solo-usuario (0600/DACL). La genera el primer arranque del daemon. **Jamás copiar, commitear ni compartir**: quien la tenga puede correlacionar los hashes de proyecto entre máquinas/copias.
 - `agentwatch.log` — log del daemon (nivel de `log.level` en config).
-- `parser_state.json` — estado de dedup entre ciclos (H1).
+- `parser_state.json` — SOLO LEGADO (versiones anteriores a v1.10): el daemon lo migra a las filas del buffer en el primer arranque y lo retira; una instalación nueva nunca lo crea.
 - `daemon.lock` — lock del daemon con PID (C2); el kernel lo libera al morir el proceso.
 
 En el config dir: `agentwatch.toml` (opcional; ver abajo) y `manifests.d/` (overrides de manifiestos en YAML, ADR-0007).
@@ -228,7 +228,8 @@ Opcional: si no hay archivo, se usan los defaults del diseño. Ruta default `~/.
 # hot_window = "15m"           # hot set del watcher (C3)
 
 [resbudget]
-# rss_max_mb = 50.0            # topes duros del presupuesto de recursos (R9)
+# rss_max_mb = 50.0            # cap RESIDENTE del presupuesto (R9; no se relaja)
+# rss_once_max_mb = 46.0       # cap PROPIO del one-shot en frío (medido + ~7 %)
 
 [log]
 # level = "info"               # debug|info|warn|error
@@ -265,7 +266,7 @@ agentwatch uninstall --purge-data          # interactivo (pide 'y')
 agentwatch uninstall --purge-data --yes    # scripts (sin prompt)
 ```
 
-Si solo quieres reiniciar las métricas conservando la correlación, borra `buffer.db*` + `parser_state.json` pero **CONSERVA `hash.key`** (ver abajo).
+Si solo quieres reiniciar las métricas conservando la correlación, borra `buffer.db*` (el estado de dedup vive dentro del buffer desde v1.10) — y, si tu instalación es anterior, también `parser_state.json` — pero **CONSERVA `hash.key`** (ver abajo).
 
 ### Desinstalación manual (alternativa documentada)
 
@@ -281,9 +282,9 @@ En orden (desinstalar es borrar: no hay registro de Windows, paquetes ni entrada
    - Datadir completo: `%LOCALAPPDATA%\agentwatch` / `~/.local/share/agentwatch` / `~/Library/Application Support/agentwatch`.
    - Config dir: `~/.config/agentwatch` (incluye `manifests.d/`).
 
-**Advertencia de privacidad al borrar `hash.key`**: si se borra, los `project_hash` ya persistidos DEJAN de correlacionar con los hashes que genere una clave futura (irreversible por diseño, R8). Si solo quieres reiniciar las métricas conservando la correlación, borra `buffer.db` + `buffer.db-wal` + `buffer.db-shm` y `parser_state.json` pero **CONSERVA `hash.key`**.
+**Advertencia de privacidad al borrar `hash.key`**: si se borra, los `project_hash` ya persistidos DEJAN de correlacionar con los hashes que genere una clave futura (irreversible por diseño, R8). Si solo quieres reiniciar las métricas conservando la correlación, borra `buffer.db` + `buffer.db-wal` + `buffer.db-shm` (el estado de dedup vive dentro del buffer desde v1.10; en instalaciones anteriores también `parser_state.json`) pero **CONSERVA `hash.key`**.
 
-**Re-escaneo limpio** (sin desinstalar): borrar solo el buffer regenera las métricas en el próximo `watch --once`. Útil si el buffer se creó con una versión con bugs — por ejemplo, el defecto del rekey del estado de dedup corregido en v1.5 (los acumulados de sesión se perdían entre ciclos): en ese caso borra `buffer.db*` y `parser_state.json`, conserva `hash.key`, y corre `agentwatch watch --once` de nuevo.
+**Re-escaneo limpio** (sin desinstalar): borrar solo el buffer regenera las métricas en el próximo `watch --once`. Útil si el buffer se creó con una versión con bugs — por ejemplo, el defecto del rekey del estado de dedup corregido en v1.5 (los acumulados de sesión se perdían entre ciclos): en ese caso borra `buffer.db*` (y `parser_state.json` en instalaciones anteriores a v1.10), conserva `hash.key`, y corre `agentwatch watch --once` de nuevo.
 
 ## Documentación
 
@@ -302,10 +303,12 @@ Dos caminos (A4): **caliente** (criterio de éxito, < 1 s leyendo el buffer con 
 | §13 camino caliente | **43 ms** (1000 raíces + 2000 hijos anidados, 9000 muestras; mejor de 3) | < 1 s ✓ |
 | §13 camino frío | **11.8 s** (1000 sesiones × 100 líneas JSONL, sin buffer) | objetivo < 30 s ✓ |
 | resbudget bases del runner | minimal 12 MB · media-escala 18-24 MB · árbol vacío (ref. §9.4) 12 MB | — |
-| resbudget A: one-shot (100 sesiones × 200 líneas) | RSS pico 25-34 MB en ~1 s | cap 50 MB ✓ |
+| resbudget A: one-shot (100 sesiones × 200 líneas) | RSS pico 22 MB (8/12/2026) en ~1 s | cap one-shot 46 MB ✓ |
+| resbudget A a escala COMPLETA §9.4 (1000 sesiones, 594 MB; 8/12/2026) | RSS pico **42.7 MB** → cap propio 46 MB (`rss_once_max_mb`) | ✓ |
+| resbudget escalado 1/10 → 1/5 (8/12/2026) | 22.1 → 25.6 MB (delta +3.5 MB al duplicar el árbol) | margen 8 MB ✓ |
 | resbudget C: reposo 15 s | CPU 0.10-0.21 % de un núcleo; RSS estable (delta ≈ 0) | cap 1 % ✓ |
-| resbudget B: tormenta 15 s (debounce P4 activo) | CPU 0.10-0.61 %; RSS ≤ 20 MB | cap 2 % ✓ |
-| resbudget D: corrida con ciclos | RSS mínima por ciclo estable (delta < 5 MB; heap live plano por gctrace) | ✓ |
+| resbudget B: tormenta 15 s (debounce P4 activo) | CPU 0.10-0.61 %; RSS 32.1 MB a escala completa (8/12/2026) | cap 2 % ✓ |
+| resbudget D: corrida con ciclos | RSS mínima por ciclo 19.7 → 21.7 MB a escala completa (delta 2.02 MB; 8/12/2026) | delta < 5 MB ✓ |
 
 CI re-mide TODO esto por plataforma (windows/macos/ubuntu, pasos con `-v`); los números de CI quedan en el log del job `test` y la línea base del runner se registra en cada corrida (R9).
 
@@ -316,6 +319,8 @@ A la escala COMPLETA del generador de §9.4 (50 proyectos × 20 sesiones × 2000
 1. **`DedupStateStore.Save` en streaming** — el `marshalIndent` anterior serializaba TODO el árbol en memoria (~517 MB asignados por Save a escala). Ahora escribe las fuentes una a una sobre un writer buffered: **211 ms y 36 MB asignados por Save** a la misma escala (benchmark `BenchmarkDedupSaveEscala94`), formato versionado v2 sin perder compatibilidad de lectura.
 2. **Buckets de mapa Go que no encogen** — la consolidación FIFO (delete) NO devuelve la memoria de los buckets: 1000 fuentes con buckets de 1000 entradas retenían ~100 MB para 257 entradas vivas cada una (factor dominante del residente). Tras cada consolidación el mapa se RECONSTRUYE (`rebuildUsage`).
 3. **Cap GLOBAL a escala Store** — el cap por fuente (512) deja el total creciendo linealmente con el nº de fuentes: `aggregate.dedup_state_total_cap` (default 32768) consolida bajo presión las fuentes MENOS recientemente activas hasta su ventana caliente; los totales siguen EXACTOS (viven en `__consolidated__` y, para las deltas, en la última muestra persistida, §6.1/C5).
+
+Desde la **v1.10** (Encargo re-acotado 5) el estado de dedup vive además **POR FILAS dentro del buffer SQLite** (`dedup_sources`/`dedup_state`, internas) y ya no como documento JSON: la escritura es incremental (dif por fuente, jamás materializa el árbol), la carga es por demanda (O(estado activo), no O(histórico)) y el arranque ya no deserializa el documento completo. La política de arriba NO cambia — solo el almacén. `parser_state.json` se migra al primer arranque del daemon y se retira.
 
 Además se corrigió un **defecto del paso 4** detectado en la auditoría: `Ingest` persistía el estado bajo la clave rel del parser y `State()` lo buscaba con la clave fuente-segura del cursor — el estado NUNCA se reencontraba entre pasadas y los acumulados de sesión se perdían en cada ciclo. Ahora el estado viaja con su cursor (rekey en el wiring; formato v2; el v1 legado se descarta al cargar).
 
@@ -331,7 +336,7 @@ Números ANTES → DESPUÉS a la escala completa §9.4 (Windows, mismo runner, `
 | RSS pico global | 775.2 MB | **40.1 MB** (cap 50 MB ✓, margen relativo ×1.25 ✓) |
 | `DedupStateStore.Save` (1000 fuentes × 257k entradas) | 777.7 ms · 516.9 MB asignados | 211.4 ms · 36.4 MB asignados |
 
-El escalado quedó PLANO: el pico a media escala del árbol (39.6 MB) es prácticamente el mismo que a escala completa — el coste restante es el escaneo, no el estado. La CI ejecuta el presupuesto a la ESCALA COMPLETA (`AGENTWATCH_RESBUDGET_SCALE=1/1` en ci.yml), con la aserción DUAL intacta (R9): margen relativo ×1.25 contra la base media-escala del mismo runner + cap absoluto 50 MB.
+El escalado quedó PLANO: el pico a media escala del árbol (39.6 MB) es prácticamente el mismo que a escala completa — el coste restante es el escaneo, no el estado. La CI ejecuta el presupuesto a la ESCALA COMPLETA (`AGENTWATCH_RESBUDGET_SCALE=1/1` en ci.yml), con la aserción DUAL intacta (R9): margen relativo ×1.25 contra la base media-escala del mismo runner + capes absolutos. Desde la v1.10 hay DOS capes de RSS (T4): el residente de 50 MB (`rss_max_mb`, intacto, para reposo/tormenta/ciclos y el pico global) y el propio del one-shot en frío, **46 MB** (`rss_once_max_mb`, re-medido 42.7 MB a escala completa el 8/12/2026); además `TestEscaladoPicoAcotado` verifica en CI que el pico 1/10 → 1/5 crece de forma acotada (22.1 → 25.6 MB, margen 8 MB).
 
 ## Notas del scaffold
 
