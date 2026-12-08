@@ -78,11 +78,11 @@ func TestSupervisionProbeSobreTareaDeTest(t *testing.T) {
 	}
 }
 
-// TestPatchSupervisionXML (FUNCIÓN PURA, golden): el parche del XML de la
-// tarea aplica TODAS las piezas de supervisión, es idempotente y funciona
-// sobre un LogonTrigger (el de la tarea real de install).
-func TestPatchSupervisionXML(t *testing.T) {
-	fixture := `<?xml version="1.0" encoding="UTF-16"?>
+// fixtureXMLTarea es la definición XML de la tarea de install (el LogonTrigger
+// es el de la tarea real). mip es el valor de MultipleInstancesPolicy que
+// trae preexistente (IgnoreNew tras install, Parallel en un XML ajeno).
+func fixtureXMLTarea(mip string) string {
+	return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Principals>
     <Principal id="Author">
@@ -92,7 +92,7 @@ func TestPatchSupervisionXML(t *testing.T) {
     </Principal>
   </Principals>
   <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <MultipleInstancesPolicy>` + mip + `</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>
     <AllowHardTerminate>true</AllowHardTerminate>
@@ -125,6 +125,13 @@ func TestPatchSupervisionXML(t *testing.T) {
     </Exec>
   </Actions>
 </Task>`
+}
+
+// TestPatchSupervisionXML (FUNCIÓN PURA, golden): el parche del XML de la
+// tarea aplica TODAS las piezas de supervisión, es idempotente y funciona
+// sobre un LogonTrigger (el de la tarea real de install).
+func TestPatchSupervisionXML(t *testing.T) {
+	fixture := fixtureXMLTarea("IgnoreNew")
 	got := patchSupervisionXML(fixture)
 	for _, want := range []string{
 		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
@@ -145,6 +152,32 @@ func TestPatchSupervisionXML(t *testing.T) {
 	// Idempotente: re-parchear NO cambia nada (reinstalación).
 	if got2 := patchSupervisionXML(got); got2 != got {
 		t.Fatalf("patchSupervisionXML NO es idempotente:\n--- 2ª pasada ---\n%s", got2)
+	}
+}
+
+// TestPatchSupervisionXMLParallel (revisión del Encargo 6): un XML
+// PREEXISTENTE con la política OPUESTA (Parallel: segundas instancias —
+// rompe C2) se fuerza a IgnoreNew, par del reemplazo de ExecutionTimeLimit.
+// Idempotente también sobre el resultado.
+func TestPatchSupervisionXMLParallel(t *testing.T) {
+	fixture := fixtureXMLTarea("Parallel")
+	got := patchSupervisionXML(fixture)
+	if strings.Contains(got, "Parallel") {
+		t.Fatalf("MultipleInstancesPolicy Parallel quedó (rompe C2 — el repaso crearía segundas instancias):\n%s", got)
+	}
+	if !strings.Contains(got, "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>") {
+		t.Fatalf("el parche no forzó IgnoreNew:\n%s", got)
+	}
+	// Idempotente: re-parchear el resultado NO cambia nada.
+	if got2 := patchSupervisionXML(got); got2 != got {
+		t.Fatalf("patchSupervisionXML NO es idempotente sobre el XML Parallel→IgnoreNew:\n--- 2ª pasada ---\n%s", got2)
+	}
+	// Y un XML SIN el elemento sigue insertándolo (camino original).
+	fixtureSin := strings.Replace(fixtureXMLTarea("IgnoreNew"),
+		"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    ", "", 1)
+	gotSin := patchSupervisionXML(fixtureSin)
+	if !strings.Contains(gotSin, "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>") {
+		t.Fatalf("el parche no insertó MultipleInstancesPolicy en un XML sin el elemento:\n%s", gotSin)
 	}
 }
 

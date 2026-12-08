@@ -226,7 +226,10 @@ func decodeTaskXML(b []byte) string {
 //   - <ExecutionTimeLimit>PT0S</ExecutionTimeLimit> — sin tope de 72 h que
 //     mataría al daemon en ejecución (morir en silencio por el Programador).
 //   - <MultipleInstancesPolicy>IgnoreNew — el doble arranque queda en el
-//     lock (C2) y el repaso no crea segundas instancias.
+//     lock (C2) y el repaso no crea segundas instancias. FORZADO (revisión
+//     del Encargo 6): un XML preexistente con la política OPUESTA
+//     (Parallel) se reemplaza, par del reemplazo de ExecutionTimeLimit —
+//     el parche deja de ser frágil ante un XML que ya la traía.
 //   - <DisallowStartIfOnBatteries>false + <StopIfGoingOnBatteries>false —
 //     una laptop con batería no deja al daemon sin arrancar.
 //   - <StartWhenAvailable>true — un repaso perdido se ejecuta en cuanto
@@ -246,6 +249,12 @@ func patchSupervisionXML(xml string) string {
 		`<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>`)
 	patched = reStopBatteries.ReplaceAllString(patched,
 		`<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>`)
+	// Revisión del Encargo 6: reemplazo INCONDICIONAL (par del
+	// ExecutionTimeLimit) — un XML preexistente con Parallel (la política
+	// opuesta: segundas instancias, rompe C2) se fuerza a IgnoreNew. Sobre
+	// un IgnoreNew ya aplicado el reemplazo es idempotente.
+	patched = reMultipleInstances.ReplaceAllString(patched,
+		`<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>`)
 	if !strings.Contains(patched, "<StartWhenAvailable>") {
 		patched = strings.Replace(patched, "</Settings>",
 			`<StartWhenAvailable>true</StartWhenAvailable></Settings>`, 1)
@@ -281,6 +290,9 @@ var (
 	reDisallowBatteries  = regexp.MustCompile(`<DisallowStartIfOnBatteries>[^<]*</DisallowStartIfOnBatteries>`)
 	reStopBatteries      = regexp.MustCompile(`<StopIfGoingOnBatteries>[^<]*</StopIfGoingOnBatteries>`)
 	reStartWhenAvailable = regexp.MustCompile(`<StartWhenAvailable>[^<]*</StartWhenAvailable>`)
+	// Revisión del Encargo 6: Parallel → IgnoreNew (la política previa se
+	// reemplaza, no se respeta: Parallel rompe C2).
+	reMultipleInstances = regexp.MustCompile(`<MultipleInstancesPolicy>[^<]*</MultipleInstancesPolicy>`)
 )
 
 // parseRepetitionIntervalXML extrae el Interval de la Repetición del trigger

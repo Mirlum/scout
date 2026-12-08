@@ -70,14 +70,17 @@ type ServiceStatusView struct {
 }
 
 // runServiceStatus sondea supervisión + daemon (lectura pura; nunca toca el
-// lock ni al Programador/systemd/launchctl en escritura).
+// lock ni al Programador/systemd/launchctl en escritura). El error del
+// sondeo del lock se PROPAGA (revisión del Encargo 6): un lock ilegible se
+// reporta como "sondeo del lock no disponible" (daemonStatusDe, la MISMA
+// honestidad que doctor/status) — no como "daemon caído".
 func runServiceStatus(ps paths.PathSet, cfg config.Config) ServiceStatusView {
 	now := time.Now()
-	sal, _ := sondearSaludDaemon(ps, cfg, now, 0, sondearSupervision())
+	sal, perr := sondearSaludDaemon(ps, cfg, now, 0, sondearSupervision())
 	return ServiceStatusView{
 		GeneratedAtMS: now.UnixMilli(),
 		Supervision:   *sal.Supervision,
-		Daemon:        daemonStatusDe(sal, nil),
+		Daemon:        daemonStatusDe(sal, perr),
 		DownSinceMS:   sal.DownSinceMS,
 		NowMS:         now.UnixMilli(),
 	}
@@ -119,7 +122,10 @@ func serviceSupervisionState(s *SupervisionInfo) CheckState {
 	}
 }
 
-// serviceDaemonState: OK vivo / WARN muerto (FAIL solo con sondeo erróneo).
+// serviceDaemonState: OK vivo / WARN muerto — el sondeo NO disponible es
+// WARN también (el motivo va en la línea: "sondeo del lock no disponible",
+// daemonStatusDe) — coherente con doctor, que usa WARN para el sondeo
+// erróneo (coherencia de honestidad, revisión del Encargo 6).
 func serviceDaemonState(v ServiceStatusView) CheckState {
 	if v.Daemon.Running {
 		return CheckOK

@@ -247,21 +247,23 @@ func Run(ctx context.Context, opts Options) error {
 	// Ritmo EVENTO-dirigido (§1.1 principio 2): actividad del FS → escaneo
 	// inmediato de la fuente afectada; el tick de reconciliación queda como
 	// red de seguridad (D2), no como mecanismo primario.
-	go d.consumeEvents(ctx)
+	// Encargo 6 (revisión): con recover del pánico — el defer de main NO
+	// corre para un goroutine (panicDeGoroutine: política §6.2 + exit 70).
+	go d.conRecover("consumeEvents", func() { d.consumeEvents(ctx) })
 
 	// Señales: shutdown limpio (SIGINT/SIGTERM; Windows: CTRL+C por consola).
 	ctx, cancel := context.WithCancel(ctx)
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	go func() {
+	go d.conRecover("señales", func() {
 		select {
 		case <-sigs:
 			log.Info("daemon: señal recibida — shutdown limpio (§7)")
 			cancel()
 		case <-ctx.Done():
 		}
-	}()
+	})
 
 	tickers := d.startTickers(ctx)
 	defer stopTickers(tickers)
@@ -282,9 +284,12 @@ type tickers struct {
 
 func (d *Daemon) startTickers(ctx context.Context) *tickers {
 	t := &tickers{}
-	run := func(interval time.Duration, fn func()) *time.Ticker {
+	// Encargo 6 (revisión): cada ticker corre en su PROPIA pila — el
+	// goroutine lleva recover del pánico (conRecover → panicDeGoroutine:
+	// política §6.2 + exit 70); el defer de main no lo cubre.
+	run := func(nombre string, interval time.Duration, fn func()) *time.Ticker {
 		tk := time.NewTicker(interval)
-		go func() {
+		go d.conRecover("ticker "+nombre, func() {
 			for {
 				select {
 				case <-ctx.Done():
@@ -293,7 +298,7 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 					fn()
 				}
 			}
-		}()
+		})
 		return tk
 	}
 	// conStop aplica el MISMO patrón de escanearPendientes (stopMu): un tick
@@ -312,7 +317,7 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 	// está activada; el daemon la complementa con un ciclo COMPLETO (los
 	// estados se recalculan con el "ahora": tick de degradación, §6.1).
 	if d.cfg.Watcher.ReconcileEnabled {
-		t.reconcile = run(d.cfg.Watcher.ReconcileInterval.D(), func() {
+		t.reconcile = run("reconciliación", d.cfg.Watcher.ReconcileInterval.D(), func() {
 			conStop(func() {
 				if err := d.ciclo(ctx, time.Now()); err != nil {
 					d.log.Logger().Error("daemon: ciclo de reconciliación con error", "err", err.Error())
@@ -321,7 +326,7 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 		})
 	}
 	// Corroboración de procesos (D3/A2: default 15 s, nivel de HARNESS).
-	t.procs = run(d.cfg.Process.Interval.D(), func() {
+	t.procs = run("procesos", d.cfg.Process.Interval.D(), func() {
 		conStop(func() {
 			hs := make([]string, 0, len(d.pipelines))
 			for _, hp := range d.pipelines {
@@ -344,14 +349,14 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 	// Compactación/retención (C5/§5): comprobación por tick; corre al vencer
 	// compact_interval o al superar max_raw_rows.
 	var lastCompact time.Time
-	t.compact = run(time.Hour, func() {
+	t.compact = run("compactación", time.Hour, func() {
 		conStop(func() {
 			d.compactSiToca(ctx, &lastCompact)
 		})
 	})
 	// WAL checkpoint del buffer PROPIO (§5: 60 s; jamás sobre BDs de
 	// harnesses, §3.1 c).
-	t.checkpoint = run(60*time.Second, func() {
+	t.checkpoint = run("checkpoint", 60*time.Second, func() {
 		conStop(func() {
 			if err := d.store.CheckpointWAL(ctx); err != nil {
 				d.log.Logger().Debug("daemon: wal_checkpoint con error", "err", err.Error())
@@ -382,7 +387,20 @@ func (d *Daemon) consumeEvents(ctx context.Context) {
 		pend = map[string]scanJob{}
 		timer = nil
 		mu.Unlock()
-		d.escanearPendientes(ctx, jobs)
+		// El callback del AfterFunc corre en SU PROPIA pila (creada por el
+		// runtime): mismo recover que el resto de goroutines de larga vida
+		// (Encargo 6, revisión) — el escaneo del flush es donde ocurrió la
+		// regresión del pánico intermitente que motivó stopMu.
+		d.conRecover("flush del debounce (escaneo por evento)", func() {
+			d.escanearPendientes(ctx, jobs)
+		})
+	}
+	// Gancho de TEST (Encargo 6, revisión — mismo patrón que
+	// AGENTWATCH_FORCE_PANIC en main): fuerza un pánico DENTRO de este
+	// goroutine para verificar el recover del goroutine (el defer de main NO
+	// lo cubre). Jamás se documenta como uso general.
+	if msg := os.Getenv("AGENTWATCH_TEST_PANIC_GOROUTINE"); msg != "" {
+		panic(msg)
 	}
 	for {
 		select {
