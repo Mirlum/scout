@@ -5,9 +5,10 @@
   "now_ms": 1764554400000,
   "stale_after_ms": 900000,
   "schema_hash": "a7e90bef982b3cf7cb6a3930eae66aefa4d42575db73e37a0ee712e5cf8c6596",
+  "source": null,
   "sessions": [
     {
-      "agent_id": "opencode:opencode.db:ses_fx01ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx01ffexxxxxxxxxxxxxxx",
       "estado": "UNKNOWN",
       "reason": "schema_drift",
       "confidence": "measured",
@@ -23,7 +24,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx02ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx02ffexxxxxxxxxxxxxxx",
       "estado": "UNKNOWN",
       "reason": "schema_drift",
       "confidence": "measured",

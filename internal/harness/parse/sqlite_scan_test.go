@@ -254,7 +254,10 @@ func TestGoldenRegenerable(t *testing.T) {
 	for _, casename := range []string{"bd-viva", "doble-mundo", "schema-drift"} {
 		_, res, exp := scanFixture(t, casename, ScanOptions{})
 		out := expectedFile{
-			Doc:            "Golden opencode (§9.1): muestras esperadas del pipeline parser→redact→aggregate. REGENERADO con AGENTWATCH_GOLDEN_UPDATE=1.",
+			// El DOC del golden se CONSERVA (la regeneración solo actualiza
+			// los datos esperados; la descripción es del fixture, no del
+			// generador).
+			Doc:            exp.Doc,
 			FixtureVersion: exp.FixtureVersion,
 			Generated:      exp.Generated,
 			NowMS:          exp.NowMS,

@@ -446,11 +446,32 @@ type jsonlSource struct {
 	sidechain bool
 }
 
-// agentIDJSONL construye el agent_id estable (C4: '<harness>:<fuente-segura>:
-// <id-nativo>' — la fuente es RELATIVA al root con nombre-uuid: sin slug ni
-// cwd en claro, H4).
-func agentIDJSONL(harness, fuente, native string) string {
-	return fmt.Sprintf("%s:%s:%s", harness, fuente, native)
+// agentIDJSONL construye el agent_id (contrato de identidad v1, §5, Encargo 7/
+// I1): 'harness:<id-nativo>'. La fuente-segura (ruta relativa hasheada, C4)
+// dejó de ser parte de la identidad — variaba entre OS/versiones y duplicaba
+// agentes; sigue viva como DATO (clave de cursors/dedup). El id-nativo de un
+// subagente es '<session-uuid>/<agentId>' (nativeJSONL): agentId NO es único
+// entre sesiones; el uuid del padre es un identificador NATIVO de sesión
+// (hex canónico del layout H2), jamás una ruta de máquina.
+func agentIDJSONL(harness, native string) string {
+	return harness + ":" + native
+}
+
+// nativeJSONL compone el id-nativo de identidad de UNA fuente: raíz =
+// session-uuid; subagente = '<session-uuid-padre>/<agentId>' (I3). El uuid del
+// padre sale del LAYOUT del harness (H2: `<session-uuid>/subagents/…`) — el
+// MISMO uuid que verifica el enlace spawn del padre (toolUseResult.agentId).
+// NO se usa el sessionId de las líneas del subagente: puede no coincidir con
+// el dir tras copias/reanudaciones del transcript (hallazgo del test del
+// Encargo 7); el uuid del dir es el identificador NATIVO de la sesión padre.
+func nativeJSONL(so jsonlSource) string {
+	if !so.sidechain {
+		return so.native
+	}
+	if i := strings.IndexByte(so.rel, '/'); i > 0 {
+		return so.rel[:i] + "/" + so.native
+	}
+	return so.native
 }
 
 // Scan ejecuta un ciclo de extracción sobre el root dado (un dir de proyecto
@@ -598,7 +619,7 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 			continue
 		}
 		if st := res.States[so.rel]; st != nil {
-			rootAgent := agentIDJSONL(s.manifest.Harness, so.rel, so.native)
+			rootAgent := agentIDJSONL(s.manifest.Harness, nativeJSONL(so))
 			for spawned := range st.SpawnedAgents {
 				if _, dup := spawnedBy[spawned]; !dup {
 					spawnedBy[spawned] = rootAgent
@@ -622,7 +643,7 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		so := byRel[rel]
 		fr := fileResults[rel]
 		st := res.States[rel]
-		agentID := agentIDJSONL(s.manifest.Harness, rel, so.native)
+		agentID := agentIDJSONL(s.manifest.Harness, nativeJSONL(so))
 		fr.AgentID = agentID
 		fr.SessionID = so.native
 		fr.Sidechain = so.sidechain

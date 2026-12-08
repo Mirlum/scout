@@ -12,7 +12,7 @@
   },
   "sessions": [
     {
-      "agent_id": "opencode:opencode.db:ses_fx01ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx01ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -28,7 +28,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx02ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx02ffexxxxxxxxxxxxxxx",
       "estado": "WARNING",
       "reason": "running_sin_avance",
       "confidence": "measured",
@@ -44,7 +44,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx03ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx03ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -60,7 +60,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx04ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx04ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -76,7 +76,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx05ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx05ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -92,7 +92,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx06ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx06ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -108,7 +108,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx07ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx07ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -124,7 +124,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx08ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx08ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -140,7 +140,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx09ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx09ffexxxxxxxxxxxxxxx",
       "estado": "WARNING",
       "reason": "running_sin_avance",
       "confidence": "measured",
@@ -156,7 +156,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx10ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx10ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -172,7 +172,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx11ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx11ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -188,7 +188,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx12ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx12ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -204,7 +204,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx13ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx13ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -220,7 +220,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx101ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx101ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -236,7 +236,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx102ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx102ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -252,7 +252,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx103ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx103ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -268,7 +268,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx104ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx104ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -284,7 +284,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx105ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx105ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -300,7 +300,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx106ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx106ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -316,7 +316,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx107ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx107ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -332,7 +332,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx108ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx108ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -348,7 +348,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx109ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx109ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -364,7 +364,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx110ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx110ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -380,7 +380,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx111ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx111ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -396,7 +396,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx112ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx112ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -412,7 +412,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx113ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx113ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -428,7 +428,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx114ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx114ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -444,7 +444,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx115ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx115ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -460,7 +460,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx116ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx116ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -476,7 +476,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx117ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx117ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -492,7 +492,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx118ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx118ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -508,7 +508,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx119ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx119ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -524,7 +524,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx120ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx120ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -540,7 +540,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx121ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx121ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -556,7 +556,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx122ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx122ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -572,7 +572,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx123ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx123ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -588,7 +588,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx124ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx124ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -604,7 +604,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx125ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx125ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -620,7 +620,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx126ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx126ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -636,7 +636,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx127ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx127ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -652,7 +652,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx128ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx128ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -668,7 +668,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx129ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx129ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -684,7 +684,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx130ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx130ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -700,7 +700,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx131ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx131ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -716,7 +716,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx132ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx132ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -732,7 +732,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx133ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx133ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -748,7 +748,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx134ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx134ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -764,7 +764,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx135ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx135ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -780,7 +780,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx136ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx136ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -796,7 +796,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx137ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx137ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -812,7 +812,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx138ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx138ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -828,7 +828,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx139ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx139ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -844,7 +844,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx140ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx140ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",
@@ -860,7 +860,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx141ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx141ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_succeeded",
       "confidence": "measured",
@@ -876,7 +876,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx142ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx142ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
@@ -892,7 +892,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx143ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx143ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "turno_en_curso",
       "confidence": "measured",
@@ -908,7 +908,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx144ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx144ffexxxxxxxxxxxxxxx",
       "estado": "CRITICAL",
       "reason": "agent_turn_failed",
       "confidence": "measured",
@@ -924,7 +924,7 @@
       }
     },
     {
-      "agent_id": "opencode:opencode.db:ses_fx145ffexxxxxxxxxxxxxxx",
+      "agent_id": "opencode:ses_fx145ffexxxxxxxxxxxxxxx",
       "estado": "OK",
       "reason": "actividad_reciente",
       "confidence": "measured",

@@ -7,10 +7,16 @@ import (
 
 func TestShortSessionID(t *testing.T) {
 	cases := []struct{ in, want string }{
+		// Formato legacy (3 segmentos) y NUEVO (2 segmentos, Encargo 7/I1):
+		// el id corto siempre sale del ÚLTIMO segmento tras ':'.
 		{"opencode:opencode.db:ses_dbfe63755ffeLbQHtfB3f5Fi3a", "5Fi3a"},
+		{"opencode:ses_dbfe63755ffeLbQHtfB3f5Fi3a", "5Fi3a"},
 		{"claude-code:abc/ses-abc123.jsonl:a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d", "b7c8d"},
-		{"opencode:opencode.db:ab", "ab"}, // más corto que el límite: íntegro
-		{"sin-dos-puntos", "untos"},       // forma anómala: los últimos 5 runes
+		{"claude-code:a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d", "b7c8d"},
+		{"claude-code:c3d4e5f6-a7b8-4c3d-8e4f-5a6b7c8d9e0a/2c8e4d55", "e4d55"}, // subagente I3
+		{"opencode:opencode.db:ab", "ab"},                                      // más corto que el límite: íntegro
+		{"opencode:ab", "ab"},
+		{"sin-dos-puntos", "untos"}, // forma anómala: los últimos 5 runes
 	}
 	for _, c := range cases {
 		if got := ShortSessionID(c.in); got != c.want {

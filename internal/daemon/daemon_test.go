@@ -834,8 +834,10 @@ func TestEventoDirAnidadoSinFuenteFantasma(t *testing.T) {
 	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM cursors WHERE fuente = ?`, properSub); err != nil || n != 1 {
 		t.Fatalf("cursors de la fuente real del subagente = %d (err %v), want 1", n, err)
 	}
-	// Un solo agent para esa fuente (sin doble conteo ni fantasma).
-	agentReal := "claude-code:" + uuid2 + "/subagents/agent-2c8e4d55.jsonl:2c8e4d55"
+	// Un solo agent para esa fuente (sin doble conteo ni fantasma). Identidad
+	// v1 (Encargo 7/I1): claude-code:subagente = '<uuid>/<agentId>' (sin
+	// fuente-segura en el agent_id).
+	agentReal := "claude-code:" + uuid2 + "/2c8e4d55"
 	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM agents WHERE agent_id = ?`, agentReal); err != nil || n != 1 {
 		t.Fatalf("agents de la fuente real = %d (err %v), want 1", n, err)
 	}
@@ -844,7 +846,9 @@ func TestEventoDirAnidadoSinFuenteFantasma(t *testing.T) {
 	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM cursors WHERE fuente LIKE ?`, fantasma+"%"); err != nil || n != 0 {
 		t.Fatalf("FUENTE FANTASMA hash(\"subagents\") en cursors: %d filas (err %v)", n, err)
 	}
-	agentFantasma := "claude-code:agent-2c8e4d55.jsonl:2c8e4d55"
+	// Fantasma = agentId SIN padre (nativo desnudo) — jamás existe: el
+	// id-nativo del subagente SIEMPRE lleva el uuid del padre (I3).
+	agentFantasma := "claude-code:2c8e4d55"
 	if n, err := bufferConteo(t, ps, `SELECT count(*) FROM agents WHERE agent_id = ?`, agentFantasma); err != nil || n != 0 {
 		t.Fatalf("AGENTE FANTASMA %q: %d filas (err %v)", agentFantasma, n, err)
 	}

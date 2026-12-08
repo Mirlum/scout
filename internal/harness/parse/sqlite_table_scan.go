@@ -459,8 +459,13 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 	if confidence == "" {
 		confidence = model.ConfidenceEstimated
 	}
+	// Identidad v1 (§5, Encargo 7/I1): agent_id = harness + ':' + id nativo.
+	// La fuente-segura (nombre relativo del .db, C4) dejó de ser parte de la
+	// identidad: la MISMA sesión nativa debe producir el MISMO agent_id en
+	// cualquier OS/versión — la PK de agents impide la segunda fila (I2) y
+	// el upsert fusiona. La fuente sigue viva como DATO (clave de cursors).
 	agentIDOf := func(sessID string) string {
-		return fmt.Sprintf("%s:%s:%s", s.manifest.Harness, res.Filename, sessID)
+		return s.manifest.Harness + ":" + sessID
 	}
 	parentAgent := map[string]string{} // session_id → agent_id (para D6)
 	for i := range sessions {

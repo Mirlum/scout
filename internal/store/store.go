@@ -16,10 +16,11 @@ import (
 
 // SchemaVersion es la versión del esquema consolidado del buffer (§5):
 // tablas de contrato + auxiliar interna + agent_locations (v1.6, LOCAL-ONLY).
-// Se verifica al abrir con error claro si desajusta. La migración ligera
-// 1.2 → 1.3 (solo añade agent_locations) se aplica en la apertura del
-// escritor; los lectores toleran buffers 1.2 aún sin migrar.
-const SchemaVersion = "1.3"
+// Se verifica al abrir con error claro si desajusta. La migración 1.2 → 1.3
+// (solo añade agent_locations) y la 1.3 → 1.4 (re-key del contrato de
+// identidad, Encargo 7/I4) se aplican en la apertura del escritor; los
+// lectores toleran buffers 1.2 aún sin migrar.
+const SchemaVersion = "1.4"
 
 // busyTimeoutMs: default del diseño (§5, §7): la CLI abre mode=ro con
 // busy_timeout 2000 ms; el escritor también lo respeta.
@@ -36,29 +37,30 @@ var ContractTables = []string{
 	"commands", "sync_outbox", "schema_observations", "agent_locations",
 }
 
-// ddl del buffer, EXACTO al §5 del diseño (v1.2): meta, agents, samples (con
+// ddl del buffer, EXACTO al §5 del diseño (v1.7): meta, agents (contrato de
+// identidad v1: agent_id = harness:<id-nativo>, Encargo 7/I1), samples (con
 // confidence NOT NULL), samples_rollup (C5), cursors (fuente = ruta relativa
-// con slug hasheado, NUNCA ruta en claro, C4), commands (RESERVADA Y VACÍA),
-// sync_outbox (truncada a 8 KB en la escritura, paso 4) y
-// schema_observations (auxiliar interna, A1).
+// con slug hasheado y NORMALIZADA antes de hashear, NUNCA ruta en claro, C4/
+// I5), commands (RESERVADA Y VACÍA), sync_outbox (truncada a 8 KB en la
+// escritura, paso 4) y schema_observations (auxiliar interna, A1).
 //
 // CREATE TABLE IF NOT EXISTS hace la init idempotente; la verificación de
 // schema_version en init() detecta buffers de otra versión.
 const ddl = `
 -- meta: estado del sistema (v1.1: añade host_id y hash_key_id para el sync futuro)
 CREATE TABLE IF NOT EXISTS meta (
-  key   TEXT PRIMARY KEY,          -- 'schema_version', 'host_id', 'hash_key_id', 'daemon_lock_file', 'daemon_pid',
+  key   TEXT PRIMARY KEY,          -- 'schema_version', 'identity_version' (v1.7/I1), 'identity_migrated' (v1.7/I4), 'host_id', 'hash_key_id', 'daemon_lock_file', 'daemon_pid',
                                    -- 'install_uid' (uuid estable p/ §11), 'last_reconcile'
   value TEXT NOT NULL
 );
 
 -- agentes descubiertos (una fila por agente/sesión nativa de un harness)
 CREATE TABLE IF NOT EXISTS agents (
-  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (estable p/ §11; fuente-segura = ruta relativa con slug hasheado, C4)
+  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<id-nativo>' (contrato de identidad v1, v1.7/I1: SOLO harness + id nativo de sesión; NUNCA ruta, versión ni hash de proyecto. La PK ES la restricción UNIQUE de la composición: la misma sesión nativa → UNA fila, I2)
   harness       TEXT NOT NULL,
   version       TEXT,              -- versión del harness inferida (si se pudo determinar)
-  project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro)
-  parent_agent_id TEXT,            -- D6/X2 (v1.5): relación raíz→subagente (opencode: parent_id de session_v2); NULL = sesión raíz; el conteo de "agentes" en status es de SESIONES RAÍZ (presentación, X2)
+  project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro; DATO de correlación, no identidad — I1)
+  parent_agent_id TEXT,            -- D6/X2 (v1.5): relación raíz→subagente; NULL = sesión raíz; el conteo de "agentes" en status es de SESIONES RAÍZ (presentación, X2)
   first_seen    INTEGER NOT NULL,  -- epoch ms
   last_seen     INTEGER NOT NULL   -- epoch ms
 );
@@ -92,7 +94,7 @@ CREATE TABLE IF NOT EXISTS samples_rollup (
 
 -- cursores del watcher/extractor (por fuente; el watch es por DIRECTORIO, el cursor por fuente)
 CREATE TABLE IF NOT EXISTS cursors (
-  fuente      TEXT PRIMARY KEY,    -- ruta RELATIVA al root vigilado con slug hasheado (p. ej. '<H1>/<uuid>.jsonl') o identificador de tabla: NUNCA ruta absoluta en claro (C4)
+  fuente      TEXT PRIMARY KEY,    -- ruta RELATIVA al root vigilado con slug hasheado (p. ej. '<H1>/<uuid>.jsonl') o identificador de tabla: NUNCA ruta absoluta en claro (C4). v1.7/I5: la entrada se NORMALIZA antes de hashear (separadores/mayúsculas/8.3 de Windows)
   cursor      TEXT NOT NULL,       -- offset de archivo | rowid/orderBy
   inode       TEXT,                -- inodo/file-id del OS (sobrevive a renombres de transcript)
   updated_at  INTEGER NOT NULL
@@ -137,7 +139,7 @@ CREATE TABLE IF NOT EXISTS schema_observations (
 -- §9.2 barre esta tabla contra los SECRETOS y la excluye (sancionado) de los
 -- barridos de rutas en claro.
 CREATE TABLE IF NOT EXISTS agent_locations (
-  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (C4; FK lógica a agents — sin REFERENCES: agents se poda antes)
+  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<id-nativo>' (contrato de identidad v1, I1; FK lógica a agents — sin REFERENCES: agents se poda antes). PK = agent_id: el upsert NO crea filas distintas por variación de la ruta (la ruta dejó de estar en la clave, I5)
   working_directory TEXT,              -- ruta del proyecto en claro (LOCAL-ONLY); NULL = desconocida (no se reconstruye desde el slug, R5)
   host              TEXT NOT NULL,     -- host_id de meta (§5, sync futuro); no viaja
   display_name      TEXT NOT NULL,     -- nombre legible: '<carpeta-del-proyecto> <id-corto-de-sesión>' (p. ej. 'mi-proyecto b3f5F'); el título de la sesión NO se usa (contenido derivado del prompt, v1.6)
@@ -268,10 +270,13 @@ func (s *Store) init() error {
 	switch v {
 	case SchemaVersion:
 		// Versión vigente.
-	case "1.2":
-		// MIGRACIÓN LIGERA 1.2 → 1.3 (v1.6, punto 3): solo añade la tabla
-		// agent_locations (CREATE TABLE IF NOT EXISTS, abajo). Ningún dato
-		// de las tablas existentes se toca ni reescribe.
+	case "1.2", "1.3":
+		// MIGRACIÓN (v1.6/v1.7): 1.2 → 1.3 añade la tabla agent_locations
+		// (CREATE TABLE IF NOT EXISTS del DDL, abajo). 1.3 → 1.4 (y 1.2 →
+		// 1.4 directo) re-key-ea el contrato de identidad (Encargo 7/I4):
+		// filas legacy 'harness:<fuente-segura>:<nativo>' →
+		// 'harness:<nativo>', fusionando duplicados SIN perder muestras.
+		// Ningún otro dato de las tablas existentes se toca ni reescribe.
 	default:
 		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
@@ -279,7 +284,28 @@ func (s *Store) init() error {
 		return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
 	}
 	if v != SchemaVersion {
-		// Migración aplicada: se registra la versión nueva (§5).
+		// Migración aplicada: identidad (I4) y registro de la versión nueva.
+		if v == "1.2" {
+			// El DDL idempotente NO añade columnas a una tabla existente:
+			// un buffer 1.2 puede carecer de las columnas que v1.5/v1.6
+			// añaden a agents (version/project_hash/parent_agent_id) —
+			// ALTER TABLE ADD COLUMN garantizado (introspección O4/C1).
+			if err := ensureAgentCols(s.db); err != nil {
+				return fmt.Errorf("store: columnas de agents del buffer 1.2 en %s: %w", s.path, err)
+			}
+		}
+		fusionadas, err := migrateIdentidad(s.db)
+		if err != nil {
+			return fmt.Errorf("store: migración de identidad 1.2/1.3 → 1.4 sobre %s: %w", s.path, err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('identity_version', '1')
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
+			return fmt.Errorf("store: meta.identity_version: %w", err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('identity_migrated', ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, fmt.Sprint(fusionadas)); err != nil {
+			return fmt.Errorf("store: meta.identity_migrated: %w", err)
+		}
 		if _, err := s.db.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`, SchemaVersion); err != nil {
 			return fmt.Errorf("store: actualizando schema_version tras migración: %w", err)
 		}
@@ -287,10 +313,47 @@ func (s *Store) init() error {
 	return nil
 }
 
+// ensureAgentCols añade a agents las columnas opcionales que falten
+// (buffers 1.2: version/project_hash/parent_agent_id). ALTER TABLE ADD
+// COLUMN en SQLite: añadidas al final con NULL — compatible con el upsert.
+func ensureAgentCols(db *sql.DB) error {
+	tiene := map[string]bool{}
+	crows, err := db.Query(`PRAGMA table_info(agents)`)
+	if err != nil {
+		return fmt.Errorf("store: PRAGMA table_info(agents): %w", err)
+	}
+	for crows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if crows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk) == nil {
+			tiene[name] = true
+		}
+	}
+	crows.Close()
+	if err := crows.Err(); err != nil {
+		return err
+	}
+	for _, c := range []struct{ name, ddl string }{
+		{"version", `TEXT`},
+		{"project_hash", `TEXT`},
+		{"parent_agent_id", `TEXT`},
+	} {
+		if tiene[c.name] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE agents ADD COLUMN ` + c.name + ` ` + c.ddl); err != nil {
+			return fmt.Errorf("store: ALTER TABLE agents ADD COLUMN %s: %w", c.name, err)
+		}
+	}
+	return nil
+}
+
 // verifyVersion verifica schema_version en un lector (error claro si
-// desajusta o falta). Tolerante con buffers "1.2" AÚN sin migrar (v1.6:
-// la migración ligera corre en el escritor): las lecturas de agent_locations
-// toleran la tabla ausente (LoadAgentLocations).
+// desajusta o falta). Tolerante con buffers "1.2"/"1.3" AÚN sin migrar
+// (v1.6/v1.7: la migración corre en el escritor): las lecturas de
+// agent_locations toleran la tabla ausente (LoadAgentLocations) y los ids
+// legacy se presentan tal cual hasta que el escritor re-key-ee (I4).
 func (s *Store) verifyVersion() error {
 	var v string
 	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v)
@@ -299,7 +362,7 @@ func (s *Store) verifyVersion() error {
 		return fmt.Errorf("store: buffer %s sin schema_version en meta (§5)", s.path)
 	case err != nil:
 		return fmt.Errorf("store: leyendo schema_version de %s: %w", s.path, err)
-	case v != SchemaVersion && v != "1.2":
+	case v != SchemaVersion && v != "1.2" && v != "1.3":
 		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
 	return nil

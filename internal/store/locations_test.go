@@ -151,3 +151,29 @@ func TestAgentLocationsPodaCompact(t *testing.T) {
 		t.Fatal("fila fresca de agent_locations borrada por error")
 	}
 }
+
+// TestAgentLocationsUpsertCasoVarianteRuta (Encargo 7, req 4): con la
+// identidad v1 la clave de agent_locations es el agent_id — el upsert de la
+// MISMA sesión con la ruta variada en MAYÚSCULAS/caso NO crea una segunda
+// fila (una sesión, una fila de ubicación; la ruta es DATO, no clave).
+func TestAgentLocationsUpsertCasoVarianteRuta(t *testing.T) {
+	s := openWriter(t)
+	ctx := context.Background()
+	agent := "opencode:ses_ec7c4bdb8ffeSso5B3edx15gxl"
+	agente := func() AgentRow { return AgentRow{AgentID: agent, Harness: "opencode", FirstSeen: 1, LastSeen: 1} }
+	if err := s.PersistCycle(ctx, []AgentRow{agente()}, nil, nil, nil, nil, nil,
+		AgentLocationRow{AgentID: agent, WorkingDirectory: "C:/Users/Casa/Documents/Terapp", Host: "host-x", DisplayName: "Terapp 15gxl", UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PersistCycle(ctx, []AgentRow{agente()}, nil, nil, nil, nil, nil,
+		AgentLocationRow{AgentID: agent, WorkingDirectory: "c:/users/casa/documents/TERAPP", Host: "host-x", DisplayName: "Terapp 15gxl", UpdatedAt: 2}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM agent_locations WHERE agent_id = ?`, agent).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("filas de agent_locations para la misma sesión = %d, want 1 (upsert por agent_id, I5)", n)
+	}
+}

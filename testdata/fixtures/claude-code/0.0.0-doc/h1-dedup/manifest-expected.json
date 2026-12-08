@@ -6,11 +6,12 @@
   "active_after_ms": 90000,
   "schema_hash": "35e045328a5f65fc93736f6a93259f271210e55f6dfc842d8300be48ac081a73",
   "tolerated": [
+    "README.md",
     "manifest-expected.json"
   ],
   "sources": [
     {
-      "agent_id": "claude-code:b2c3d4e5-f6a7-4b2c-9d3e-4f5a6b7c8d9e.jsonl:b2c3d4e5-f6a7-4b2c-9d3e-4f5a6b7c8d9e",
+      "agent_id": "claude-code:b2c3d4e5-f6a7-4b2c-9d3e-4f5a6b7c8d9e",
       "estado": "OK",
       "reason": "historica",
       "confidence": "measured",
