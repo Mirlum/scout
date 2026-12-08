@@ -113,7 +113,9 @@ func limpiarCursorsHeredados(st *store.Store, pipelines []*harnessPipeline, key 
 				if heredada == fuenteSegura(key, "root:"+root) {
 					continue // el input no cambió: la fila sigue vigente
 				}
-				if _, err := st.DB().ExecContext(ctx, `DELETE FROM cursors WHERE fuente = ?`, heredada); err != nil {
+				// La fuente sqlite completa es <hash-root>/<db-file> (§5).
+				viejaFuente := heredada + "/" + dbFileOf(hp.man)
+				if _, err := st.DB().ExecContext(ctx, `DELETE FROM cursors WHERE fuente = ?`, viejaFuente); err != nil {
 					return err
 				}
 			}

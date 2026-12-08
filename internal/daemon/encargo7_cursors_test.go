@@ -39,13 +39,14 @@ func TestEncargo7CursorsHeredadosRekey(t *testing.T) {
 	nueva := key.HMACProject(winpath.Normalize("root:" + root))
 	cambio := heredada != nueva
 
-	// Pre-sembrar la fila heredada (buffer 1.3 con cursor viejo).
+	// Pre-sembrar la fila heredada (buffer 1.3 con cursor viejo; la fuente
+	// sqlite completa es <hash-root>/<db-file>).
 	cfg := config.Defaults()
 	st, err := store.Open(ps.Buffer, store.ModeWriter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DB().Exec(`INSERT INTO cursors (fuente, cursor, updated_at) VALUES (?, '{"session_v2":1}', 1)`, heredada); err != nil {
+	if _, err := st.DB().Exec(`INSERT INTO cursors (fuente, cursor, updated_at) VALUES (?, '{"session_v2":1}', 1)`, heredada+"/opencode.db"); err != nil {
 		t.Fatal(err)
 	}
 	st.Close()
