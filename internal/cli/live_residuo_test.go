@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"agentwatch/internal/agentloc"
+	"agentwatch/internal/daemon"
 	"agentwatch/internal/harness/model"
 	"agentwatch/internal/paths"
 	"agentwatch/internal/store"
@@ -402,6 +403,184 @@ func TestDiagnosticoResiduoFrameExcedeViewport(t *testing.T) {
 			// ORÁCULO: repintar sobre el frame anterior debe dejar EXACTAMENTE
 			// lo que deja el frame nuevo solo.
 			esperado := pantallaDe(120, 30, modo.onlcr, frame2.String())
+			if txt != esperado {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO ---\n%s", modo.nombre, txt, esperado)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------- caso 3
+// REVISIÓN del Encargo 8, fix 1 — el aviso ENTRA en el presupuesto: la línea
+// de aviso (lectura fallida) ya estaba en `lineas`, pero los dos bucles de
+// cesión (eventos, resumen) y `filasDisp` no la contaban → el frame
+// desbordaba `usable` en EXACTAMENTE 1 línea y la guardia final
+// (`lineas[:usable]`) recortaba el PIE — la edad de los datos
+// ("datos de hace 2s · Ctrl+C para salir") desaparecía justo en el ciclo de
+// fallo, cuando más importa. Con la tabla LLENA (el contador "… +N filas
+// más" en pantalla) el desborde ocurre siempre.
+func TestDiagnosticoResiduoAvisoEntraEnPresupuesto(t *testing.T) {
+	for _, modo := range modosDeTerminal() {
+		t.Run(modo.nombre, func(t *testing.T) {
+			ctx := context.Background()
+			ps := tmpPathSet(t)
+			release := holdLockFile(t, ps.DaemonLock)
+			defer release()
+			base := time.Now().Add(-time.Hour).Truncate(time.Second)
+			ck := &relojFalso{t: base}
+
+			// 24 raíces: la tabla llena el presupuesto a 120×30 (contador
+			// en pantalla) — la condición bajo la cual el aviso no contado
+			// desborda `usable` en 1 y el pie cae por la guardia.
+			var agents []store.AgentRow
+			var samples []model.Sample
+			for i := 0; i < 24; i++ {
+				id := fmt.Sprintf("opencode:opencode.db:ses_avis%02d0000zzzzz", i)
+				agents = append(agents, agentRow(id, "opencode", "", base.UnixMilli()))
+				samples = append(samples, sampleOf(id, base.Add(-40*time.Second).UnixMilli(), model.EstadoOK, "actividad_reciente", 100, nil))
+			}
+			wr := writeBuffer(t, ps, agents, samples)
+
+			// UNA liveVista viva a través de los ciclos (el redibujo con
+			// aviso necesita lv.prev poblado: los datos del ciclo 1).
+			var frame1, frameAviso, frame3 bytes.Buffer
+			lv := lvEnPantalla(ps, &frame1, ck)
+			if err := lv.ciclo(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(frame1.String(), "… +") {
+				t.Fatalf("precondición: la tabla a 120×30 con 24 raíces no llena el presupuesto (sin contador):\n%s", frame1.String())
+			}
+
+			// Fallo de lectura: el aviso entra ENCIMA de la tabla y el
+			// frame redibuja lv.prev — el pie debe SEGUIR en pantalla.
+			_ = wr.Close() // la limpieza de writeBuffer cierra de nuevo (idempotente)
+			if err := os.Remove(ps.Buffer); err != nil {
+				t.Fatal(err)
+			}
+			lv.screen.out = &frameAviso
+			ck.t = ck.t.Add(2 * time.Second)
+			if err := lv.ciclo(ctx); err != nil {
+				t.Fatal(err)
+			}
+			avisoFrame := frameAviso.String()
+			if !strings.Contains(avisoFrame, "aviso: lectura del buffer falló") {
+				t.Fatalf("el ciclo fallido no mostró el aviso:\n%s", avisoFrame)
+			}
+			if !strings.Contains(avisoFrame, "… +") {
+				t.Fatalf("precondición: el frame con aviso no lleva la tabla llena:\n%s", avisoFrame)
+			}
+			// EL REPRO: sin el fix, el aviso no contado desborda `usable`
+			// en 1 y la guardia recorta el pie (la edad de los datos).
+			if !strings.Contains(avisoFrame, "Ctrl+C para salir") {
+				t.Fatalf("el pie fue recortado por la guardia en el ciclo de fallo — la edad de los datos desapareció (aviso fuera del presupuesto):\n%s", avisoFrame)
+			}
+			// Contador honesto a 120 columnas SIN palabra cortada (revisión:
+			// el texto acortado cabe completo — el golden de 120 no muestra
+			// el contador porque su tabla no llena el presupuesto).
+			if !strings.Contains(avisoFrame, "— agranda la terminal o filtra con --harness/--estado/--agent") {
+				t.Fatalf("el contador a 120 columnas quedó cortado a mitad de palabra:\n%s", avisoFrame)
+			}
+
+			// Lectura restablecida: ciclo limpio y oráculo de no-residuo
+			// (el fix NO introduce residuo al repintar sobre el aviso).
+			writeBuffer(t, ps, agents, samples)
+			lv.screen.out = &frame3
+			ck.t = ck.t.Add(2 * time.Second)
+			if err := lv.ciclo(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := repintado(120, 30, modo.onlcr, avisoFrame, frame3.String())
+			esperado := pantallaDe(120, 30, modo.onlcr, frame3.String())
+			if got != esperado {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO (frame nuevo solo) ---\n%s", modo.nombre, got, esperado)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------- caso 4
+// REVISIÓN del Encargo 8, fix 2 — el pie pasa por el recorte: era la única
+// línea del frame sin `línea(s, ancho)`. Con la tabla llena y un pie más
+// ancho que la terminal (a 36 columnas, "(datos de hace 20.0h · Ctrl+C para
+// salir)" mide 41) el wrap añadía una fila física y el \r\n final empujaba
+// un SCROLL — residuo fuera del alcance del clear-below del ciclo
+// siguiente (el defecto que la mecánica del Encargo 8 elimina, persistente
+// por esta vía).
+func TestDiagnosticoResiduoPieMasAnchoQueTerminal(t *testing.T) {
+	for _, modo := range modosDeTerminal() {
+		t.Run(modo.nombre, func(t *testing.T) {
+			base := time.Unix(1_765_000_000, 0).UTC()
+			// 26 raíces: la tabla llena el presupuesto a 36×24 (filasDisp
+			// 15 → el contador entra y el frame ocupa las 23 filas útiles).
+			view := &StatusView{
+				GeneratedAtMS: base.UnixMilli(),
+				WindowMS:      (24 * time.Hour).Milliseconds(),
+				LastSampleMS:  base.UnixMilli() - 40_000,
+			}
+			view.Summary.ByEstado = map[string]int{"OK": 26}
+			view.Summary.Agents = 26
+			view.Summary.Tokens = 2_600
+			for i := 0; i < 26; i++ {
+				view.Agents = append(view.Agents, &AgentStatus{
+					AgentID:      fmt.Sprintf("opencode:opencode.db:ses_pie%02d0000zzzzz", i),
+					Harness:      "opencode",
+					Estado:       "OK",
+					Reason:       "actividad_reciente",
+					Confidence:   "measured",
+					DisplayName:  fmt.Sprintf("sesion-pie-%02d zzzzz", i),
+					LastSampleMS: base.UnixMilli() - 40_000,
+					LastSeenMS:   base.UnixMilli() - 40_000,
+				})
+			}
+			sal := SaludDaemon{
+				Probe:        daemon.LockProbe{Exists: true, HolderPID: 999999, PIDAlive: true},
+				Running:      true,
+				LastSampleMS: view.LastSampleMS,
+				StaleAfter:   15 * time.Minute,
+			}
+
+			// Precondición del repro: pie LARGO (edad de 20 h) más ancho
+			// que la terminal de 36 columnas.
+			pie := "(datos de " + humanAgo(base.Add(-20*time.Hour).UnixMilli(), base.UnixMilli()) + " · Ctrl+C para salir)"
+			if n := visibleLen(pie); n <= 36 {
+				t.Fatalf("precondición: el pie mide %d columnas, no supera las 36 de la terminal: %q", n, pie)
+			}
+
+			lv := &liveVista{
+				opts:     StatusOptions{Clock: relojDe(base)},
+				window:   24 * time.Hour,
+				interval: 2 * time.Second,
+				out:      io.Discard,
+				errw:     io.Discard,
+				screen:   &liveScreen{out: &bytes.Buffer{}, tty: true},
+				tam:      func() (int, int) { return 36, 24 },
+				prev:     view,
+				ultSal:   sal,
+				ultimos:  base.Add(-20 * time.Hour), // pie largo: "datos de hace 20.0h"
+			}
+			var frame1, frame2 bytes.Buffer
+			lv.screen.out = &frame1
+			lv.renderFrame(base, view, nil)
+			lv.screen.out = &frame2
+			lv.renderFrame(base.Add(2*time.Hour), view, nil) // el pie cambia: "hace 22.0h"
+
+			txt, scrolls := repintado(36, 24, modo.onlcr, frame1.String(), frame2.String())
+			if scrolls > 0 {
+				t.Errorf("el frame hizo scroll %d fila(s) — el pie sin recortar hizo wrap y el \\r\\n final empujó la pantalla", scrolls)
+			}
+			// El pie del frame nuevo llegó a pantalla (a 36 columnas la
+			// cola se recorta: lo esencial — la edad — queda) y NO queda el
+			// del anterior (marcador de residuo).
+			if !strings.Contains(txt, "hace 22.0h") || !strings.Contains(txt, "Ctrl+C") {
+				t.Errorf("el pie del frame nuevo no quedó en pantalla:\n%s", txt)
+			}
+			if strings.Contains(txt, "hace 20.0h") {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla conserva la edad del FRAME ANTERIOR ('hace 20.0h'):\n%s", modo.nombre, txt)
+			}
+			// ORÁCULO: repintar sobre el frame anterior debe dejar
+			// EXACTAMENTE lo que deja el frame nuevo solo.
+			esperado := pantallaDe(36, 24, modo.onlcr, frame2.String())
 			if txt != esperado {
 				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO ---\n%s", modo.nombre, txt, esperado)
 			}

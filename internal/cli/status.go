@@ -699,10 +699,23 @@ func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
 	if aw, _, ok := terminalSize(w); ok {
 		ancho = aw
 	}
+	renderStatusTableAncho(w, view, sal, ancho)
+}
+
+// renderStatusTableAncho es el render one-shot con el ancho INYECTADO (los
+// tests no tienen consola medible; en producción renderStatusTable mide el
+// TTY). Con ancho > 0 la MISMA regla del frame del --live (Encargo 8, req 2)
+// alcanza a cabecera y resumen: toda línea del render mide ≤ ancho.
+func renderStatusTableAncho(w io.Writer, view *StatusView, sal SaludDaemon, ancho int) {
 	// Cabecera (req 3): la MISMA salud del daemon que doctor evalúa
 	// (SaludDaemon — salud.go: una sola lógica, no dos).
-	fmt.Fprintf(w, "agentwatch status — ventana %s — %s\n", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera())
-	resumenStatus(w, view)
+	fmt.Fprintln(w, línea(fmt.Sprintf(
+		"agentwatch status — ventana %s — %s", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera()), ancho))
+	var rb strings.Builder
+	resumenStatus(&rb, view)
+	for _, l := range strings.Split(strings.TrimRight(rb.String(), "\n"), "\n") {
+		fmt.Fprintln(w, línea(l, ancho))
+	}
 	buildStatusTable(view, sal, nil, ancho).render(w)
 }
 

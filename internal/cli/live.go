@@ -383,6 +383,16 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 	// [+ sep + "eventos:" + n] + sep + pie. El pie va SIEMPRE en su propia
 	// línea con una en blanco antes (req 3); si no cabe todo, ceden primero
 	// los eventos, luego las líneas del resumen (cabecera y pie se quedan).
+	//
+	// El aviso (lectura fallida) ya está en `lineas` (encima de la tabla) y
+	// ENTRA en el presupuesto: sin contarlo el frame desborda `usable` en
+	// exactamente 1 línea y la guardia final recorta el PIE — la edad de los
+	// datos desaparecía exactamente en el ciclo de fallo (revisión Encargo 8;
+	// repro: TestDiagnosticoResiduoAvisoEntraEnPresupuesto).
+	avisoN := 0
+	if lv.ultErr != "" {
+		avisoN = 1
+	}
 	eventosN := 0
 	if len(lv.eventos) > 0 {
 		eventosN = len(lv.eventos) + 2 // + sep + "eventos:"
@@ -391,10 +401,10 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 	if view != nil {
 		sep1 = 1 // separador en blanco entre el resumen y la tabla
 	}
-	for eventosN > 0 && 1+len(resumen)+sep1+eventosN+2 > usable {
+	for eventosN > 0 && 1+avisoN+len(resumen)+sep1+eventosN+2 > usable {
 		eventosN = 0 // los eventos ceden ENTEROS antes que la tabla
 	}
-	for len(resumen) > 0 && 1+len(resumen)+sep1+eventosN+2 > usable {
+	for len(resumen) > 0 && 1+avisoN+len(resumen)+sep1+eventosN+2 > usable {
 		resumen = resumen[:len(resumen)-1]
 	}
 	for i, l := range resumen {
@@ -404,8 +414,8 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 
 	// --- tabla con tope de filas
 	if view != nil {
-		lineas = append(lineas, "")                                     // sep entre resumen y tabla
-		filasDisp := usable - (1 + len(resumen) + 1 + eventosN + 2) - 2 // -2: cabecera+separador de la tabla
+		lineas = append(lineas, "")                                              // sep entre resumen y tabla
+		filasDisp := usable - (1 + avisoN + len(resumen) + 1 + eventosN + 2) - 2 // -2: cabecera+separador de la tabla
 		totalFilas := 0
 		for _, a := range view.Agents {
 			totalFilas += 1 + len(a.Children)
@@ -431,7 +441,7 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 				// y el scroll deja residuo — Encargo 8, req 1).
 				nMas := len(tlineas) - 2 - (filasDisp - 1)
 				tlineas = append(tlineas[:2+filasDisp-1], línea(fmt.Sprintf(
-					"… +%d filas más — la vista en vivo no desplaza: agranda la terminal, sube --window o filtra con --harness/--estado/--agent", nMas), ancho))
+					"… +%d filas más — agranda la terminal o filtra con --harness/--estado/--agent", nMas), ancho))
 			}
 			lineas = append(lineas, tlineas...)
 		}
@@ -447,12 +457,17 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 		}
 	}
 
-	// --- pie, SIEMPRE en su propia línea (req 3), precedido de una en blanco
+	// --- pie, SIEMPRE en su propia línea (req 3), precedido de una en blanco.
+	// El pie pasa por el recorte como TODA línea del frame (req 2): con la
+	// tabla llena y un pie más ancho que la terminal el wrap añadía una fila
+	// física → \r\n final empuja un SCROLL — residuo fuera del alcance del
+	// clear-below (revisión Encargo 8; repro:
+	// TestDiagnosticoResiduoPieMasAnchoQueTerminal).
 	lineas = append(lineas, "")
 	if lv.ultimos.IsZero() {
-		lineas = append(lineas, "(sin datos aún · Ctrl+C para salir)")
+		lineas = append(lineas, línea("(sin datos aún · Ctrl+C para salir)", ancho))
 	} else {
-		lineas = append(lineas, fmt.Sprintf("(datos de %s · Ctrl+C para salir)", humanAgo(lv.ultimos.UnixMilli(), nowMS)))
+		lineas = append(lineas, línea(fmt.Sprintf("(datos de %s · Ctrl+C para salir)", humanAgo(lv.ultimos.UnixMilli(), nowMS)), ancho))
 	}
 	// Guardia final (defensiva: el presupuesto ya lo garantiza).
 	if len(lineas) > usable {

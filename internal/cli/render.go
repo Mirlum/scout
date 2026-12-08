@@ -123,13 +123,6 @@ func truncarVisible(s string, n int) string {
 	return b.String()
 }
 
-// tableCell es una celda: el texto SIN color (para calcular anchos) y su
-// versión pintada (para la salida).
-type tableCell struct {
-	text  string
-	width int // ancho en RUNES del texto visible (los ANSI no cuentan)
-}
-
 func runeLen(s string) int {
 	n := 0
 	for range s {

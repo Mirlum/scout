@@ -1,6 +1,6 @@
 # agentwatch — Diseño técnico · Hito 1: "Escala 1, solo local"
 
-- **Estado:** v1.8 — 8 de diciembre de 2026 (v1.7 → v1.8: Encargo 8 del propietario — repintado correcto y etiquetas honestas: el `--live` borra por línea y acota el frame al viewport medido por ciclo, recorte por ancho de terminal con regla de cedencia, columna AGENTE → SESIÓN, `med`/`est` → `medido`/`estimado`, y el último estado conocido atenuado cuando el daemon cae; v1.6 → v1.7: Encargo 7 del propietario — identidad estable, una sesión una fila: `agent_id` deriva SOLO de `harness` + id nativo de sesión; migración 1.3 → 1.4; normalización de rutas de Windows antes de hashear claves; v1.5 → v1.6: punto 3 — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`)
+- **Estado:** v1.8 (rev.) — 8 de diciembre de 2026 (v1.7 → v1.8: Encargo 8 del propietario — repintado correcto y etiquetas honestas: el `--live` borra por línea y acota el frame al viewport medido por ciclo, recorte por ancho de terminal con regla de cedencia, columna AGENTE → SESIÓN, `med`/`est` → `medido`/`estimado`, y el último estado conocido atenuado cuando el daemon cae; revisión del mismo día: el aviso de lectura fallida entra en el presupuesto del frame y el pie se recorta al ancho — dos desbordes residuales menos, R8-R9; v1.6 → v1.7: Encargo 7 del propietario — identidad estable, una sesión una fila: `agent_id` deriva SOLO de `harness` + id nativo de sesión; migración 1.3 → 1.4; normalización de rutas de Windows antes de hashear claves; v1.5 → v1.6: punto 3 — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`)
 - **Alcance del hito:** daemon + CLI en Go, binario único estático, que descubre y reporta el estado de agentes locales de IA corriendo en **claude-code**, **opencode** y **hermes**. Solo lectura. Sin central. Windows / macOS / Linux.
 - **Fuera de alcance (explícito):** push a central (OTLP/ClickHouse, multi-inquilino), canal de comandos (pausar/cambiar modelo/desplegar), adapters ejecutables (WASM/subproceso) implementados, UI web embebida, ingesta OTLP.
 - **Referencias obligatorias:** `managent/RESEARCH-HARNESSES.md` (landscape de harnesses; rutas de sesiones y formatos), `managent/ARCHITECTURE-FLEET.md` §1.3 (contrato de responsabilidad), §2.3 (mapeo de eventos y telemetría, límites S6a, `disk_scrape`), §3.2 (protocolo register/heartbeat/runs), §9 (riesgos y decisiones S1/S7/S11).
@@ -16,6 +16,8 @@
 | R5 | **CONF muestra la palabra completa** `medido`/`estimado` (req 5: `med` se leía como "medio"; el `--json` ya traía la palabra completa y no cambia) | §7 |
 | R6 | **Daemon caído → último estado conocido ATENUADO** (req 6): la condición global va UNA VEZ en la cabecera; en las filas el estado sigue UNKNOWN con su motivo y la tabla AÑADE el estado persistido con su edad (`UNKNOWN (OK hace 20 h)`, en gris) — información adicional de presentación (`json:"-"`), NUNCA sustituto del estado; el contrato §1.5 NO cambia | §7, §1.5 |
 | R7 | **NO_COLOR y salida redirigida** intactos: sin terminal no hay frames (modo delta) y sin color jamás salen ANSI (los tests de color cubren también la celda compuesta del R6); el recorte con terminal no medible usa el default 120×24 del encargo | §7 |
+| R8 | **Revisión — dos desbordes residuales del frame corregidos** (repro en el oráculo del búfer virtual, `live_residuo_test.go`): (a) la línea de aviso (lectura fallida) no contaba en la cesión de resumen/eventos ni en `filasDisp` — el frame desbordaba `usable` en exactamente 1 línea y la guardia final recortaba el PIE: la edad de los datos desaparecía justo en el ciclo de fallo; (b) el pie no pasaba por `línea(s, ancho)` — con la tabla llena y un pie más ancho que la terminal el wrap añadía una fila física y el `\r\n` final empujaba un SCROLL, con residuo fuera del alcance del clear-below | §7 |
+| R9 | **Revisión — alineaciones menores**: expectativa de 60 columnas corregida (CONF puede recortarse por debajo de ~65 con la celda compuesta atenuada — R5/9ebade7 afirmaban "CONF completos a 60"; ver R8/§7); contador del --live acortado sin palabra cortada a 120 (`… +N filas más — agranda la terminal o filtra con --harness/--estado/--agent`); cabecera y resumen del `status` one-shot con TTY pasan por el MISMO recorte al ancho que la tabla (req 2); tests nuevos del recorte one-shot y de la celda compuesta CON color; `tableCell` (código muerto preexistente) eliminado | §7 |
 
 ### Changelog v1.6 → v1.7 (Encargo 7: identidad estable — una sesión, una fila)
 | # | Cambio | Sección |
@@ -754,7 +756,12 @@ agentwatch status [--harness ID] [--json] [--with-paths] [--all]
     motivo y el contrato §1.5 no cambia (la condición global del daemon caído va UNA VEZ
     en la cabecera). Con terminal medible la tabla se recorta a ese ancho (R3: ceden
     UBICACIÓN/MODELO/TOKENS/ÚLTIMA MUESTRA y al final SESIÓN; ESTADO/MOTIVO/CONF jamás);
-    en pipe la fila va completa (sin consola conocida, sin tope).
+    en pipe la fila va completa (sin consola conocida, sin tope). Con la celda compuesta
+    atenuada (R6) el ancho mínimo del núcleo protegido sube: por debajo de ~65 columnas
+    CONF puede recortarse (`medid`/`estim` — lineTrim, última defensa; la palabra completa
+    vive en `--json`). Expectativa corregida en la revisión del Encargo 8: el mensaje del
+    commit 9ebade7 afirmaba "CONF completos a 60" y el golden a 60 columnas es la salida
+    real del código (no se altera a mano).
     Sin buffer previo: ejecuta un ciclo one-shot en-proceso antes de responder (camino frío, §13).
 
 agentwatch status --live [--interval 2s] [+ flags de status]
@@ -775,8 +782,8 @@ agentwatch status --live [--interval 2s] [+ flags de status]
     TIOCGWINSZ con syscall en POSIX, sin cgo; sin consola medible: 120×24) — un frame más
     alto haría SCROLL y el residuo saldría del alcance del clear-below del ciclo siguiente.
     Con más filas de agentes que las que caben: primeras N y contador honesto
-    `… +N filas más — la vista en vivo no desplaza: agranda la terminal, sube --window o
-    filtra` (sin paginación posible: el --live no tiene teclado y el scroll está prohibido
+    `… +N filas más — agranda la terminal o filtra con --harness/--estado/--agent` (sin
+    paginación posible: el --live no tiene teclado y el scroll está prohibido
     por el residuo). El fin de línea del frame es CRLF explícito (un \n suelto NO vuelve a
     la columna 0 en xterm/Windows Terminal/iTerm2 bajo VT — el frame saldría en diagonal y
     el pie quedaría pegado a otras líneas). Cada fila de la tabla se RECORTA al ancho
