@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -92,6 +93,98 @@ func TestPersistCicloBasico(t *testing.T) {
 	}
 	if seq != 1 || kind != "sample" || ready != 2000 {
 		t.Fatalf("outbox seq=%d kind=%s ready=%d, want 1/sample/2000", seq, kind, ready)
+	}
+}
+
+// TestCursorAvanzaEnLaMismaTxQueLasMuestras (Encargo re-acotado, punto 1):
+// EVIDENCIA de que la idempotencia viene del cursor avanzado en la MISMA
+// transacción que la escritura de muestras.
+//
+//   - El upsert de cursors vive DENTRO del mismo s.WithTx que samples/
+//     samples_rollup/sync_outbox/agent_locations (write_cycle.go, PersistCycle):
+//     UN solo COMMIT (§5: "un ciclo = un commit"). No existe un segundo paso
+//     "avanzar el cursor" separado — la ventana entre "commit de muestras" y
+//     "avance de cursor" es estructuralmente imposible: o la tx entera
+//     commitea (muestras Y cursor juntos) o entera hace rollback (ninguno).
+//     Un kill -9 a mitad de tx deja las páginas SIN commit en el WAL, que la
+//     próxima apertura descarta (atomicidad del commit WAL de SQLite): el
+//     simulador de crash entre ambos pasos no tiene un punto intermedio
+//     observable — la demostración es el ROLLBACK TOTAL de esta prueba.
+//   - ÚNICO escritor de cursors en el código: PersistCycle (más la limpieza
+//     documentada de filas HEREDADAS de limpiarCursorsHeredados, daemon, que
+//     no crea ni avanza cursores).
+func TestCursorAvanzaEnLaMismaTxQueLasMuestras(t *testing.T) {
+	s := openWriter(t)
+	ctx := context.Background()
+	agent := "opencode:opencode.db:ses_1"
+	agents := []AgentRow{{AgentID: agent, Harness: "opencode", FirstSeen: 1000, LastSeen: 2000}}
+	samples := []model.Sample{
+		sample(agent, 2000, 150, model.EstadoOK, "actividad_reciente",
+			map[string]any{"tokens_input": 100, "tokens_output": 50}),
+	}
+	cursors := []CursorRow{{Fuente: "fuente-segura", Cursor: "123", UpdatedAt: 2000}}
+	if err := s.PersistCycle(ctx, agents, samples, cursors, nil, nil, outboxStub(t)); err != nil {
+		t.Fatalf("ciclo 1: %v", err)
+	}
+	cursorDe := func() string {
+		t.Helper()
+		var c string
+		if err := s.DB().QueryRow(`SELECT cursor FROM cursors WHERE fuente = 'fuente-segura'`).Scan(&c); err != nil {
+			t.Fatalf("cursor ausente: %v", err)
+		}
+		return c
+	}
+	samplesDe := func() int {
+		t.Helper()
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM samples`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := cursorDe(); got != "123" {
+		t.Fatalf("cursor tras ciclo 1 = %q, want 123", got)
+	}
+	if n := samplesDe(); n != 1 {
+		t.Fatalf("samples tras ciclo 1 = %d, want 1", n)
+	}
+
+	// Ciclo 2 con FALLO a mitad de la transacción (el payload del outbox
+	// falla DESPUÉS de insertar la muestra y ANTES del upsert de cursors —
+	// mismo punto que un crash del proceso): el rollback debe ser TOTAL —
+	// ni la muestra ni el CURSOR avanzado se ven.
+	rompido := func(int64, model.Sample) (string, string, error) {
+		return "", "", fmt.Errorf("fallo inyectado a mitad de tx")
+	}
+	err := s.PersistCycle(ctx, agents, samples,
+		[]CursorRow{{Fuente: "fuente-segura", Cursor: "999", UpdatedAt: 3000}}, nil, nil, rompido)
+	if err == nil {
+		t.Fatal("el fallo inyectado no se propagó (setup del test roto)")
+	}
+	if got := cursorDe(); got != "123" {
+		t.Fatalf("el cursor AVANZÓ a %q pese al fallo a mitad de tx (¡ventana de idempotencia rota!): want 123", got)
+	}
+	if n := samplesDe(); n != 1 {
+		t.Fatalf("samples tras el fallo = %d, want 1 (solo la del ciclo 1)", n)
+	}
+	var outbox int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM sync_outbox`).Scan(&outbox); err != nil {
+		t.Fatal(err)
+	}
+	if outbox != 1 {
+		t.Fatalf("sync_outbox = %d filas tras el fallo, want 1 (solo la del ciclo 1)", outbox)
+	}
+
+	// El ciclo 2 CORREGIDO avanza muestras y cursor JUNTOS (un commit).
+	if err := s.PersistCycle(ctx, agents, samples,
+		[]CursorRow{{Fuente: "fuente-segura", Cursor: "999", UpdatedAt: 3000}}, nil, nil, outboxStub(t)); err != nil {
+		t.Fatalf("ciclo 2 corregido: %v", err)
+	}
+	if got := cursorDe(); got != "999" {
+		t.Fatalf("cursor tras ciclo 2 = %q, want 999", got)
+	}
+	if n := samplesDe(); n != 2 {
+		t.Fatalf("samples tras ciclo 2 = %d, want 2 (muestras y cursor avanzaron en el MISMO commit)", n)
 	}
 }
 
