@@ -1,10 +1,20 @@
 # agentwatch — Diseño técnico · Hito 1: "Escala 1, solo local"
 
-- **Estado:** v1.6 — 6 de diciembre de 2026 (v1.5 → v1.6: punto 3 del propietario — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`; el título de sesión de opencode queda DESCARTADO como insumo por ser contenido derivado del prompt)
+- **Estado:** v1.7 — 7 de diciembre de 2026 (v1.6 → v1.7: Encargo 7 del propietario — identidad estable, una sesión una fila: `agent_id` deriva SOLO de `harness` + id nativo de sesión; migración 1.3 → 1.4; normalización de rutas de Windows antes de hashear claves; v1.5 → v1.6: punto 3 — ubicación del agente y nombre legible: tabla LOCAL-ONLY `agent_locations`, presentación de `status`, `paths.path_policy`)
 - **Alcance del hito:** daemon + CLI en Go, binario único estático, que descubre y reporta el estado de agentes locales de IA corriendo en **claude-code**, **opencode** y **hermes**. Solo lectura. Sin central. Windows / macOS / Linux.
 - **Fuera de alcance (explícito):** push a central (OTLP/ClickHouse, multi-inquilino), canal de comandos (pausar/cambiar modelo/desplegar), adapters ejecutables (WASM/subproceso) implementados, UI web embebida, ingesta OTLP.
 - **Referencias obligatorias:** `managent/RESEARCH-HARNESSES.md` (landscape de harnesses; rutas de sesiones y formatos), `managent/ARCHITECTURE-FLEET.md` §1.3 (contrato de responsabilidad), §2.3 (mapeo de eventos y telemetría, límites S6a, `disk_scrape`), §3.2 (protocolo register/heartbeat/runs), §9 (riesgos y decisiones S1/S7/S11).
 - **Nota sobre rutas:** todas las rutas y formatos de sesión citados provienen de RESEARCH-HARNESSES.md y de la documentación pública de cada harness. Lo no verificado contra una instalación real está marcado **[A VERIFICAR]**; el mecanismo de verificación es la suite de fixtures (§9). Los hallazgos v1.3 de claude-code (H1–H6) provienen de análisis documental/fuentes verificadas: el host de desarrollo NO tiene claude-code instalado (§12, ORD). Los hallazgos v1.4 de opencode (O1–O7) provienen de análisis empírico REAL del host (sesiones reales en `~/.local/share/opencode`). v1.5 fija las decisiones del propietario sobre ese análisis (D1–D7, C1–C5, X1–X2, G1–G2).
+
+### Changelog v1.6 → v1.7 (Encargo 7: identidad estable — una sesión, una fila)
+| # | Cambio | Sección |
+|---|---|---|
+| I1 | **Contrato de identidad v1** (`meta.identity_version = 1`): `agent_id = '<harness>:<id-nativo>'` — SOLO datos estables del harness. La `fuente-segura` (hash de ruta, C4) DEJA de ser parte de la identidad (sigue viva como dato para cursors/privacidad). NUNCA derivar del: ruta (barras/mayúsculas/8.3), versión del harness ni hash de proyecto — la variación de ruta de Windows producía agent_id distintos para la MISMA sesión nativa (duplicados) | §5 |
+| I2 | Unicidad: la PK de `agents.agent_id` ES la restricción UNIQUE sobre la composición nueva — la misma sesión nativa produce UN solo agent_id y el upsert la fusiona (una fila) en vez de insertar una segunda | §5 |
+| I3 | id-nativo por harness: opencode = `ses_…` (global en la BD única del usuario — sin colisión cross-fuente); claude-code: raíz = session-uuid (UUIDv4, global en la práctica), subagente = `<session-uuid>/<agentId>` — agentId NO es único entre sesiones y el uuid del padre viaja VERIFICADO en las líneas del subagente (H2): es un identificador NATIVO de sesión, jamás una ruta de máquina (sin separadores/mayúsculas variables) | §2.1, §5 |
+| I4 | Migración 1.3 → 1.4 (también desde buffers 1.2): re-key de las filas legacy `harness:<fuente-segura>:<nativo>` a la composición nueva; los duplicados (misma sesión nativa bajo fuentes distintas) se FUSIONAN conservando `first_seen` más antiguo y `last_seen` más reciente; muestras, rollup (buckets sumados), agent_locations y payloads de sync_outbox se RE-ATRIBUYEN sin pérdida; `parent_agent_id` reescrito; contador de filas fusionadas en `meta.identity_migrated` | §5 |
+| I5 | Normalización de rutas para uso como CLAVE de cualquier tipo (`winpath.Normalize`): separadores `/`, mayúsculas y formas cortas 8.3 de Windows se canonicalizan ANTES de hashear (cursors.fuente; compone la fuente-segura). El upsert de `agent_locations` (PK = agent_id) ya no puede crear filas distintas por variación de ruta — la ruta dejó de estar en la clave | §5, §6.2 |
+| I6 | **Regla de identidad:** cualquier cambio FUTURO de la composición del `agent_id` exige migración + bump de `schema_version` + bump de `identity_version` — el buffer jamás mezcla dos composiciones, y un cambio sin migración está PROHIBIDO | §5 |
 
 ### Changelog v1.5 → v1.6 (punto 3: ubicación del agente y nombre legible)
 | # | Cambio | Sección |
@@ -214,7 +224,7 @@ Reglas del contrato:
 | **Detectar que corre** | (1) *Señal primaria:* actividad FS en `~/.claude/projects/<proyecto>/*.jsonl` (y `<session-uuid>/subagents/*.jsonl`, H2) con mtime < umbral `active_threshold` (default 90 s, configurable). (2) *Corroboración:* proceso cuyo nombre de ejecutable o línea de comando matchea `claude` (node wrapper; patrones **[A VERIFICAR]** contra instalación real: `claude`, `claude.exe`, `node .../claude`). Ambas señales se registran; `status` usa la FS como verdad. |
 | **Rutas Windows** | Transcripts: `%USERPROFILE%\.claude\projects\<proyecto>\<session-uuid>.jsonl`. Config: `%USERPROFILE%\.claude\settings.json`. **[A VERIFICAR]** que no exista variante bajo `%LOCALAPPDATA%` según instalador/npm. |
 | **Rutas macOS/Linux** | `~/.claude/projects/<proyecto>/*.jsonl` (idéntico). **[A VERIFICAR]** en macOS permisos TCC si el directorio del usuario está protegido (no debería para `~/.claude`, pero se verifica en CI mac). |
-| **`<proyecto>` (slug) — v1.3, H4** | El slug sustituye TODO carácter no alfanumérico por `-` (y si excede 200 chars trunca + hash base-36): **IRREVERSIBLE** — un `-` del nombre es indistinguible de un separador y dos rutas distintas pueden colisionar en el mismo slug. NORMA: `project_hash` se computa desde el `cwd` de las líneas (nunca desde el slug); el cursor/`agent_id` es por ARCHIVO (session-uuid), jamás por slug. |
+| **`<proyecto>` (slug) — v1.3, H4** | El slug sustituye TODO carácter no alfanumérico por `-` (y si excede 200 chars trunca + hash base-36): **IRREVERSIBLE** — un `-` del nombre es indistinguible de un separador y dos rutas distintas pueden colisionar en el mismo slug. NORMA: `project_hash` se computa desde el `cwd` de las líneas (nunca desde el slug); el cursor es por ARCHIVO (session-uuid), jamás por slug. **v1.7 (I1):** el `agent_id` TAMPOCO lleva ya la fuente — identidad = `claude-code:<session-uuid>` (raíz) y `claude-code:<session-uuid>/<agentId>` (subagente H2). |
 | **Fuente (v1.3, H5)** | JSONL: un archivo por sesión; append-only. **Sin registro terminal:** no hay entrada de "resultado final"; el archivo simplemente deja de crecer, y al hacer resume se REABRE el mismo archivo (mismo session-uuid; el JSONL puede abarcar días) → "terminado" solo significa "hace > threshold que no crece" (mtime). Cursor = offset por archivo (session-uuid), jamás por slug (H4); el watcher vigila el directorio contenedor. |
 | **Campos extraídos (allowlist) — v1.3, H3** | session_id (nombre de archivo, = `sessionId`), modelo en `message.model` (NO top-level), `usage` en `message.usage` con CUATRO contadores enteros: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` — con dedup por `message.id` (H1). **`cost`/`duration` NO existen en el transcript** → `cost_source: none` + cómputo local por tabla de precios si se quiere. Otros top-level reales: `type`, `uuid`, `parentUuid`, `timestamp` (ISO 8601 con ms y Z), `sessionId`, `cwd` (insumo del hash, jamás persistido en claro; v1.6: TAMBIÉN alimenta `agent_locations` — ruta en claro LOCAL-ONLY, §5), `gitBranch`, `version` (del CLI que escribió la línea — insumo de drift), `isSidechain`. Estado del contrato §1.5. `source: disk_scrape` (ARCHITECTURE-FLEET §2.3). |
 | **Subagentes (v1.3, H2)** | Builds 2.1.x NO intercalan sidechains en el archivo principal: todas las líneas del principal llevan `isSidechain: false` y cada subagente vive en `<session-uuid>/subagents/agent-<agentId>.jsonl` (líneas con `isSidechain: true`; `agentId` = nombre de archivo). El enlace padre→subagente está en `toolUseResult.agentId` del tool_result de la llamada `Agent` (antes `Task`); **`sourceToolAssistantUUID` NO es el puntero de spawn**. Leer solo el principal subestima el trabajo silenciosamente → el manifiesto declara el subdirectorio `subagents/` como fuente adicional del mismo harness (el watcher por directorios ya lo cubre); subtrabajo = existencia/crecimiento del subdirectorio. |
@@ -529,17 +539,17 @@ Archivo: `<datadir>/buffer.db` (WAL). Un solo escritor (daemon o CLI one-shot co
 ```sql
 -- meta: estado del sistema (v1.1: añade host_id y hash_key_id para el sync futuro)
 CREATE TABLE meta (
-  key   TEXT PRIMARY KEY,          -- 'schema_version', 'host_id', 'hash_key_id', 'daemon_lock_file', 'daemon_pid',
+  key   TEXT PRIMARY KEY,          -- 'schema_version', 'identity_version' (v1.7/I1: versión del contrato de identidad), 'identity_migrated' (v1.7/I4: filas fusionadas por la migración 1.3→1.4), 'host_id', 'hash_key_id', 'daemon_lock_file', 'daemon_pid',
                                    -- 'install_uid' (uuid estable p/ §11), 'last_reconcile'
   value TEXT NOT NULL
 );
 
 -- agentes descubiertos (una fila por agente/sesión nativa de un harness)
 CREATE TABLE agents (
-  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (estable p/ §11; fuente-segura = ruta relativa con slug hasheado, C4)
+  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<id-nativo>' (contrato de identidad v1, v1.7/I1: SOLO harness + id nativo de sesión; NUNCA ruta, versión del harness ni hash de proyecto. La PK ES la restricción UNIQUE sobre la composición: la misma sesión nativa → UNA fila; el upsert fusiona, no duplica)
   harness       TEXT NOT NULL,
   version       TEXT,              -- versión del harness inferida (si se pudo determinar)
-  project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro)
+  project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro; DATO de correlación, no identidad — I1)
   parent_agent_id TEXT,            -- D6/X2 (v1.5): relación raíz→subagente (opencode: parent_id de session_v2); NULL = sesión raíz; el conteo de "agentes" en status es de SESIONES RAÍZ (presentación, X2)
   first_seen    INTEGER NOT NULL,  -- epoch ms
   last_seen     INTEGER NOT NULL   -- epoch ms
@@ -574,7 +584,7 @@ CREATE TABLE samples_rollup (
 
 -- cursores del watcher/extractor (por fuente; el watch es por DIRECTORIO, el cursor por fuente)
 CREATE TABLE cursors (
-  fuente      TEXT PRIMARY KEY,    -- ruta RELATIVA al root vigilado con slug hasheado (p. ej. `<H1>/<uuid>.jsonl`) o identificador de tabla: NUNCA ruta absoluta en claro (C4)
+  fuente      TEXT PRIMARY KEY,    -- ruta RELATIVA al root vigilado con slug hasheado (p. ej. `<H1>/<uuid>.jsonl`) o identificador de tabla: NUNCA ruta absoluta en claro (C4). v1.7/I5: la entrada se NORMALIZA antes de hashear (separadores /, mayúsculas y formas cortas 8.3 de Windows) — dos variantes de la misma ruta producen la MISMA clave
   cursor      TEXT NOT NULL,       -- offset de archivo | rowid/orderBy
   inode       TEXT,                -- inodo/file-id del OS (sobrevive a renombres de transcript)
   updated_at  INTEGER NOT NULL
@@ -616,13 +626,24 @@ CREATE TABLE schema_observations (
 -- presentación local de la tabla de status). NO viaja en el push futuro: si
 -- la central la quisiera sería una decisión posterior con path_policy.
 CREATE TABLE agent_locations (
-  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<fuente-segura>:<id-nativo>' (C4; FK lógica a agents — sin REFERENCES: agents se poda antes)
+  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<id-nativo>' (contrato de identidad v1, I1; FK lógica a agents — sin REFERENCES: agents se poda antes). PK = agent_id: el upsert NO puede crear filas distintas por variación de la ruta (la ruta dejó de estar en la clave, I5)
   working_directory TEXT,              -- ruta del proyecto en claro (LOCAL-ONLY); NULL = desconocida (no se reconstruye desde el slug, R5/H4)
   host              TEXT NOT NULL,     -- host_id de meta (§5, sync futuro); no viaja
   display_name      TEXT NOT NULL,     -- nombre legible: '<carpeta-del-proyecto> <id-corto-de-sesión>' (p. ej. 'mi-proyecto b3f5F'); el título de la sesión NO se usa (contenido derivado del prompt, v1.6 L3)
   updated_at        INTEGER NOT NULL   -- epoch ms
 );
 ```
+
+**Contrato de identidad (v1.7, Encargo 7 — I1–I6).** El `agent_id` es el identificador de sincronización futuro (§11): su composición es un CONTRATO versionado.
+
+- **Composición (identidad v1, `meta.identity_version = 1`):** `agent_id = harness + ':' + id-nativo-de-sesión`. Datos estables del harness, nada más. La `fuente-segura` (hash de ruta, C4) sigue existiendo como DATO — clave de `cursors` y del estado de dedup (H1) — pero dejó de ser parte de la IDENTIDAD: era la causa latente de duplicados (la misma sesión nativa con la ruta variada — barras/mayúsculas/8.3 de Windows, o dos versiones del código componiendo la fuente distinto — producía dos filas del mismo agente).
+- **id-nativo por harness:**
+  - *opencode:* el id de `session_v2` (`ses_…`) es GLOBAL en la BD única del usuario (un solo root por manifiesto, D1) — `opencode:ses_…`, sin colisión cross-fuente.
+  - *claude-code:* raíz = session-uuid (UUIDv4: global en la práctica); subagente = `<session-uuid>/<agentId>` — el `agentId` del archivo (`agent-<agentId>.jsonl`, H2) NO es único entre sesiones y se desambigua con el uuid del PADRE, que viaja VERIFICADO en las líneas del subagente (`sessionId`, H2) con fallback al nombre del dir del padre. El uuid es un identificador NATIVO de sesión del harness (hex canónico) — NO es una ruta de máquina: no varía por separadores/mayúsculas/8.3. Sin slug ni cwd: nada derivado de ruta entra en la identidad.
+  - *hermes (diferido):* si al validar sus fixtures sus ids de sesión resultan por-BD con múltiples roots declarados, exigirá desambiguación NATIVA — y por la regla I6, migración.
+- **Unicidad (I2):** la PK de `agents` sobre `agent_id` es la restricción UNIQUE de la composición: dos pasadas sobre la misma sesión nativa producen el mismo agent_id y el upsert los fusiona (min first_seen, max last_seen) — la segunda fila es imposible.
+- **Regla de migración (I6):** un cambio de la composición del `agent_id` exige: (a) bump de `schema_version` del buffer, (b) bump de `meta.identity_version`, (c) migración de TODAS las filas existentes (agents/samples/samples_rollup/agent_locations/sync_outbox/commands) a la composición nueva — PROHIBIDO cambiar la fórmula sin migración: el buffer jamás mezcla dos composiciones.
+- **Consumidores del `agent_id` (verificados, v1.7):** `samples`/`samples_rollup`/`commands` (FK), `agent_locations` (PK), payloads de `sync_outbox` (JSON `agent_id` — la migración los reescribe), vistas de status/doctor/export (filtros `LIKE`, extracción del id corto vía ÚLTIMO segmento tras `:` — compatible con la composición nueva de 2 segmentos), dedup/baselines del daemon (mapas en memoria por agent_id — se reconstruyen al arrancar). El drill-down por run console de managent (futuro) y el push a la central (§11) usan ESTA composición: `identity_version` les dice qué fórmula les habló.
 
 **Diferencias v0.1 → v1.1:** `sessions`+`usage_events`+`interval_metrics`+`agent_instances`+`watch_state` se consolidan en `agents`+`samples`+`cursors` (el agregado por intervalo pasa a ser derivable de `samples`; el agregador mantiene contadores en memoria para los umbrales WARNING). `commands` se añade reservada y vacía. `meta` gana `host_id` y `hash_key_id`. `sync_outbox` se trunca a 8 KB.
 
@@ -631,6 +652,8 @@ CREATE TABLE agent_locations (
 **Cambios v1.5:** `agents.parent_agent_id` añadida (D6/X2) — relación raíz→subagente (opencode: `parent_id` de `session_v2`); NULL = sesión raíz; el conteo de "agentes" en `status` es de SESIONES RAÍZ (presentación, X2); los hijos anidan bajo su padre y el modelo conserva la relación.
 
 **Cambios v1.6 (L1–L6):** `agent_locations` añadida — LOCAL-ONLY (v1.6): la ruta del proyecto en claro vive SOLO ahí y en la presentación local de `status`; el upsert (dentro de la MISMA tx del ciclo) conserva el valor previo cuando una pasada no aporta dato, y la poda de Compact (90 días) limpia las filas sin refresco. `host` viene de `meta.host_id` (el daemon lo escribe si falta). La migración ligera 1.2 → 1.3 solo añade la tabla; los lectores toleran buffers 1.2 aún sin migrar (`LoadAgentLocations` devuelve vacío, nunca error). El nombre legible usa la CARPETA del proyecto + id corto de sesión; el título de opencode queda descartado (L3).
+
+**Cambios v1.7 (Encargo 7, I1–I6):** identidad estable — `agent_id = '<harness>:<id-nativo>'` (contrato de identidad v1, `meta.identity_version = 1`; la fuente-segura dejó de ser parte de la identidad, I1; la PK es la UNIQUE de la composición, I2; desambiguación cross-fuente sin rutas, I3). Migración 1.3 → 1.4 (I4): re-key de las filas legacy `harness:<fuente-segura>:<nativo>`, fusión de duplicados conservando `first_seen`/`last_seen` extremos, re-atribución de samples/rollup/locations/outbox SIN pérdida de muestras (asertada por tests), `parent_agent_id` reescrito y payloads del outbox re-key-eados; `meta.identity_migrated` registra las filas fusionadas. `cursors.fuente` se compone con la ruta NORMALIZADA antes de hashear (I5: separadores/mayúsculas/8.3 de Windows — el daemon elimina los cursores heredados cuya clave cambió; los rowids/offsets se re-derivan en el primer ciclo sin pérdida de datos). Regla I6: cambio de composición ⇒ migración + bump de ambas versiones, jamás mezclar composiciones en un buffer.
 
 **Retención y compactación (defaults configurables en `config.toml`):**
 - `samples`: crudo 7 días. La compactación nocturna (o al superar N filas, default 200k) agrega PRIMERO a `samples_rollup` (v1.2, C5) y luego borra el crudo: el borrado NO pierde las series largas. `samples_rollup`: retención larga configurable (default 365 días).
@@ -659,6 +682,7 @@ CREATE TABLE agent_locations (
 2. **Hash local (v1.1):** los campos declarados en `hash: [...]` (rutas y `cwd` de proyecto) **nunca se persisten en claro** (v1.3, H4: en claude-code el insumo del hash es el `cwd` de las líneas, NUNCA el slug — slug con pérdida total/colisionable): `redact` los convierte a `project_hash` = HMAC-SHA256(valor, clave_local) truncado (hex 16 bytes). La correlación local se mantiene (mismo proyecto → mismo hash en `agents.project_hash`).
    - **Clave local:** 32 bytes generados con `crypto/rand` en el primer arranque del daemon; guardados en `<datadir>/hash.key` con permisos de solo-usuario (0600 en POSIX; ACL restrictiva en Windows). **La clave nunca viaja:** no está en el buffer, ni en logs, ni en `sync_outbox`, ni en backups del buffer. (Desviación documentada: el camino frío de `status` también genera `hash.key` en el primer uso — desviación de la regla "primer arranque del daemon", justificada por estabilidad de hashes entre corridas frías.)
    - **`meta.hash_key_id`** guarda solo una huella (SHA-256 de la clave, truncada) para detectar mismatch o rotación de clave: si `doctor` encuentra que la huella no corresponde a la clave vigente, reporta que los `project_hash` existentes dejaron de ser correlacionables (riesgo R8).
+   - **Normalización de rutas — v1.7 (I5):** aplica a las CLAVES derivadas de rutas (`cursors.fuente`): separadores `/`, mayúsculas y formas cortas 8.3 de Windows se canonicalizan (`winpath.Normalize`) ANTES de hashear — dos variantes de la misma ruta producen la MISMA clave. Los VALORES hash-eados (`cwd`/`directory` → `project_hash`) conservan el valor que la fuente dio: normalizarlos cambiaría en bloque todos los `project_hash` históricos por una variación que la identidad v1 ya no puede producir (dos filas del mismo agente); el ruido de correlación que queda (misma carpeta escrita con otra mayúscula en un cwd distinto) es de presentación, no de identidad.
 3. **Redactor de patrones (segunda barrera):** los strings que SÍ pasan la allowlist atraviesan un redactor de patrones (claves API `sk-…`, `mgf_…`, `Bearer …`, rutas con nombres de usuario domésticos, emails) que sustituye por `[redacted]` — misma intención que la regla R4 de ARCHITECTURE-FLEET.
 
 **NUNCA se guarda (ni en buffer ni en logs ni en attrs):**
