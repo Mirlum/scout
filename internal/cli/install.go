@@ -33,11 +33,16 @@ func newInstallCmd() *cobra.Command {
   1. Copia el binario en ejecución a la carpeta del usuario
      (Windows: %LOCALAPPDATA%\agentwatch-bin · Linux/macOS: ~/.local/bin).
   2. Añade esa carpeta al PATH del usuario (no duplica si ya está).
-  3. Crea el arranque automático del usuario:
+  3. Crea el arranque automático del usuario CON SUPERVISIÓN (Encargo 6:
+     si el daemon muere de forma abrupta, se relanza solo):
      - Windows: tarea programada ONLOGON /RL LIMITED (sin /RU SYSTEM)
+       con reinicio automático (3 reintentos cada 1 min al fallar)
      - Linux:   unidad systemd --user (~/.config/systemd/user/agentwatch.service)
+       con Restart=on-failure + RestartSec
      - macOS:   LaunchAgent (~/Library/LaunchAgents/com.agentwatch.plist)
-  4. Imprime un resumen y sugiere ` + "`agentwatch doctor`" + `.
+       con KeepAlive (reinicio al fallar, SuccessfulExit=false)
+  4. Imprime un resumen y sugiere ` + "`agentwatch doctor`" + ` (y
+     ` + "`agentwatch service status`" + ` consulta la supervisión).
 
 Idempotente: correrlo de nuevo actualiza el binario si es más nuevo.`,
 		RunE: func(c *cobra.Command, args []string) error {

@@ -175,6 +175,7 @@ Description=Observador local de agentes de IA (agentwatch)
 [Service]
 ExecStart=%h/.local/bin/agentwatch watch
 Restart=on-failure
+RestartSec=5s
 
 [Install]
 WantedBy=default.target
@@ -188,8 +189,9 @@ WantedBy=default.target
 	}
 }
 
-// TestLaunchdPlistGolden: esqueleto del README (RunAtLoad/KeepAlive) con el
-// exe del usuario y Label com.agentwatch.
+// TestLaunchdPlistGolden: esqueleto del README (RunAtLoad + KeepAlive con la
+// semántica de reinicio al fallar, Encargo 6) con el exe del usuario y Label
+// com.agentwatch.
 func TestLaunchdPlistGolden(t *testing.T) {
 	exe := "/Users/u/.local/bin/agentwatch"
 	got := launchdPlistContent(exe)
@@ -199,7 +201,12 @@ func TestLaunchdPlistGolden(t *testing.T) {
 		"<string>" + exe + "</string>",
 		"<string>watch</string>",
 		"<key>RunAtLoad</key><true/>",
-		"<key>KeepAlive</key><true/>",
+		// Encargo 6 (req 4): KeepAlive DICIONARIO con SuccessfulExit=false —
+		// launchd relanza SOLO si el daemon terminó ≠ 0 (crash/pánico); una
+		// salida limpia (SIGTERM/uninstall) NO se repite. El <true/> plano
+		// del scaffold repetía también las salidas limpias (semántica
+		// equivocada; verificada y ajustada).
+		"<key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key><false/>\n  </dict>",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("plist sin %q:\n%s", want, got)

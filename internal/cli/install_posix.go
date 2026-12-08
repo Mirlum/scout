@@ -216,7 +216,7 @@ func writeAutostartPOSIX(b *checkBuilder, exe string) string {
 			b.add("install", "unidad systemd --user", CheckFAIL, fmt.Sprintf("escribiendo %s: %v", unit, err))
 			return ""
 		}
-		b.add("install", "unidad systemd --user", CheckOK, fmt.Sprintf("unidad escrita: %s (ExecStart=%s watch; sesión del usuario, sin elevación)", unit, exe))
+		b.add("install", "unidad systemd --user", CheckOK, fmt.Sprintf("unidad escrita: %s (ExecStart=%s watch, Restart=on-failure + RestartSec — Encargo 6: si el daemon muere, systemd lo relanza; sesión del usuario, sin elevación)", unit, exe))
 		return unit
 	case "darwin":
 		plist, err := plistPath()
@@ -233,7 +233,7 @@ func writeAutostartPOSIX(b *checkBuilder, exe string) string {
 			b.add("install", "LaunchAgent", CheckFAIL, fmt.Sprintf("escribiendo %s: %v", plist, err))
 			return ""
 		}
-		b.add("install", "LaunchAgent", CheckOK, fmt.Sprintf("plist escrito: %s (RunAtLoad/KeepAlive; sesión del usuario, sin elevación — jamás /Library/LaunchDaemons)", plist))
+		b.add("install", "LaunchAgent", CheckOK, fmt.Sprintf("plist escrito: %s (RunAtLoad + KeepAlive con reinicio al fallar — Encargo 6: si el daemon muere, launchd lo relanza; sesión del usuario, sin elevación — jamás /Library/LaunchDaemons)", plist))
 		return plist
 	}
 	return ""

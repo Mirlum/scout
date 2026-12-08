@@ -15,7 +15,10 @@ import (
 
 // systemdUnitContent genera la unidad systemd --user (plantilla del README):
 // ExecStart con %h (home del USUARIO al cargar la unidad) cuando el binario
-// vive bajo home, ruta literal si no. Restart=on-failure + WantedBy
+// vive bajo home, ruta literal si no. Restart=on-failure + RestartSec
+// (Encargo 6, req 4: SUPERVISIÓN — si el daemon muere de forma abrupta,
+// systemd lo relanza: hasta 3 reintentos, 5 s entre intentos; el
+// RestartSec evita el bucle cerrado en 100 ms default) + WantedBy
 // default.target (sesión del usuario, jamás del sistema).
 func systemdUnitContent(exe, home string) string {
 	ref := exeRefForUnit(exe, home)
@@ -25,6 +28,7 @@ Description=Observador local de agentes de IA (agentwatch)
 [Service]
 ExecStart=%s watch
 Restart=on-failure
+RestartSec=5s
 
 [Install]
 WantedBy=default.target
@@ -44,9 +48,15 @@ func exeRefForUnit(exe, home string) string {
 	return "%h/" + filepath.ToSlash(rel)
 }
 
-// launchdPlistContent genera el LaunchAgent (esqueleto del README con
-// RunAtLoad/KeepAlive; Label com.agentwatch — el plist vive en
-// ~/Library/LaunchAgents/com.agentwatch.plist).
+// launchdPlistContent genera el LaunchAgent (esqueleto del README; Label
+// com.agentwatch — el plist vive en ~/Library/LaunchAgents/com.agentwatch.plist).
+// Encargo 6 (req 4, semántica verificada y AJUSTADA): el scaffold llevaba
+// KeepAlive=<true/> — ESO repite el job SIEMPRE (incluso tras una salida
+// LIMPIA: shutdown por SIGTERM), que no es reinicio al fallar. La semántica
+// correcta es KeepAlive={SuccessfulExit=false}: launchd relanza el daemon
+// SOLO si terminó con exit ≠ 0 (crash, pánico → exit 70) — una salida
+// limpia (SIGTERM/uninstall) NO se repite. RunAtLoad se conserva (arranque
+// al iniciar la sesión).
 func launchdPlistContent(exe string) string {
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -59,7 +69,10 @@ func launchdPlistContent(exe string) string {
     <string>watch</string>
   </array>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
 </dict>
 </plist>
 `
