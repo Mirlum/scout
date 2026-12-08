@@ -318,6 +318,16 @@ func TestKill9AMitadDeBarridoGrande(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("watch --once (interrumpido) no arrancó: %v", err)
 	}
+	// El hijo se mata si el test falla ANTES del kill planificado (p. ej. un
+	// t.Fatalf de contarFilasKill9 o un taskkill fallido): sin esto, watch
+	// --once sigue vivo y el datadir queda bloqueado para el resto del test.
+	procesoVivo := true
+	t.Cleanup(func() {
+		if procesoVivo {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
 	// Señal OBSERVABLE de "a mitad del barrido": ya hay muestras persistidas
 	// (>0, el primer target commiteó) pero no todas (< total, quedan targets).
 	deadline := time.Now().Add(kill9EsperaMaxima)
@@ -330,6 +340,7 @@ func TestKill9AMitadDeBarridoGrande(t *testing.T) {
 		if time.Now().After(deadline) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
+			procesoVivo = false
 			t.Fatalf("no se observó el barrido a mitad (muestras=%d, total=%d) en %s; salida:\n%s",
 				contarFilasKill9(t, bufferKill), kill9MuestrasTotales, kill9EsperaMaxima, salida.String())
 		}
@@ -347,6 +358,7 @@ func TestKill9AMitadDeBarridoGrande(t *testing.T) {
 		}
 	}
 	werr := cmd.Wait()
+	procesoVivo = false
 	if werr == nil {
 		t.Fatalf("el proceso interrumpido terminó con éxito: el kill llegó TARDE (no se mató a mitad)")
 	}

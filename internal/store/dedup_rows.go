@@ -320,8 +320,16 @@ func (s *Store) ConsolidateDedupSource(ctx context.Context, fuente string, objet
 		if evict <= 0 {
 			return nil
 		}
+		// El consolidado NO es candidato a evicción: es la fila que GUARDA
+		// los totales de la fuente. Se excluye del frente y se re-escribe
+		// (upsert) al final; como ya cuenta en `total`, tras borrar `evict`
+		// filas reales quedan exactamente `objetivo` filas (el consolidado
+		// es UNA de ellas). Sin la exclusión, un consolidado al frente se
+		// seleccionaba y el DELETE posterior borraba el acumulado recién
+		// escrito (pérdida total de los totales de la fuente dormida).
 		rows, err := tx.QueryContext(ctx, `SELECT id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens
-			FROM dedup_state WHERE fuente = ? ORDER BY ord ASC LIMIT ?`, fuente, evict)
+			FROM dedup_state WHERE fuente = ? AND id <> '__consolidated__'
+			ORDER BY ord ASC LIMIT ?`, fuente, evict)
 		if err != nil {
 			return fmt.Errorf("store: frente del FIFO de la fuente: %w", err)
 		}

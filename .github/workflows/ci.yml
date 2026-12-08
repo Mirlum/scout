@@ -46,29 +46,39 @@ jobs:
             exit 1
           fi
       - name: Test completos (golden §9.1 + canario §9.2 + G1/G2 + watcher)
-        run: go test ./... -count=1
+        # El escalado T5 corre como paso PROPIO más abajo (mide en tiempo real
+        # y tarda minutos): se excluye aquí para no ejecutarlo DOS veces con
+        # `./...`. El resto de paquetes/tests se ejecutan enteros.
+        run: go test ./... -count=1 -skip '^TestEscaladoPicoAcotado$'
       - name: Resbudget — TestResourceBudget (§9.4, R9, en esta plataforma)
         # ESCALA COMPLETA del generador §9.4 (50 slugs × 20 sesiones × 2000
-        # líneas ≈ 594 MB, 1000 sesiones): con la optimización del estado de
-        # dedup H1 (v1.5 — Save en streaming + cap global a escala Store +
-        # rebuild de mapas; ver README) el presupuesto RSS < 50 MB se cumple
-        # a escala completa con margen real: pico global 40.1 MB medido en
-        # Windows (cap 50 MB: ~20 % de margen; margen relativo ×1.25 contra
-        # la base media-escala del mismo runner: ratio 1.01 — escalado
-        # PLANO). La aserción DUAL queda intacta (R9) y a la escala que el
-        # diseño define; el default del test (1/10) sigue para corridas
-        # locales rápidas. Coste: ~2-5 min por plataforma.
+        # líneas ≈ 594 MB, 1000 sesiones): con el estado de dedup H1 por
+        # filas (v1.10 — escritura incremental, cap global a escala Store;
+        # ver README) el presupuesto RSS < 50 MB se cumple a escala completa:
+        # pico global MEDIDO 42.6–43.1 MB en Windows, cap 50 MB → ~14 % de
+        # margen (el margen relativo ×1.25 contra la base media-escala del
+        # mismo runner también se cumple; escalado PLANO). La aserción DUAL
+        # queda intacta (R9) y a la escala que el diseño define; el default
+        # del test (1/10) sigue para corridas locales rápidas. Coste real:
+        # ~2–6 min por plataforma (medido 131 s y 332 s en la misma máquina;
+        # el árbol de 594 MB y la línea base del runner dominan). 3 ventanas
+        # del escenario D: la primera se descarta (arranque vs estacionario).
         env:
           AGENTWATCH_RESBUDGET_SCALE: "1/1"
+          AGENTWATCH_RESBUDGET_CYCLES: "3"
         run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v
       - name: Escalado del pico — TestEscaladoPicoAcotado (§9.4, T5)
         # Por qué el pico debe ser PLANO: duplicar el árbol (1/10 → 1/5) NO
         # duplica el working set porque el escaneo es streaming y el estado de
         # dedup H1 vive POR FILAS en SQLite (v1.10), no en un documento en
-        # memoria. La aserción es pico(1/5) ≤ pico(1/10) + margen fijo (8 MB,
-        # elegido con los datos del runner y documentado en §9.4): si alguien
-        # vuelve a materializar el estado de todas las fuentes, 1/5 lo paga y
-        # el test salta en las 3 plataformas (mismo job `test`).
+        # memoria. Cada corrida medida usa un datadir LIMPIO (cursor a 0):
+        # con cursores persistidos el one-shot no re-lee y el pico medido era
+        # el arranque + contabilidad, no el ESCANEO. La aserción es
+        # pico(1/5) ≤ pico(1/10) + margen fijo (10 MB: re-medido 22.7 →
+        # 29.2–29.6 MB con datadir limpio, ~1.5× de holgura y aún menos que
+        # la mitad del árbol duplicado; documentado en §9.4): si alguien vuelve a materializar
+        # el estado de todas las fuentes, 1/5 lo paga y el test salta en las
+        # 3 plataformas (mismo job `test`).
         run: go test ./internal/resbudget -count=1 -run TestEscaladoPicoAcotado -v
       - name: JSON1 probe + G2 por plataforma (R16/C2 + G2/v1.5)
         run: go test ./internal/harness/parse -count=1 -run 'TestR16JSON1Equivalencia|TestG2HarnessCerrado' -v

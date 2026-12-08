@@ -32,7 +32,9 @@ package resbudget
 //     < 2 % tormenta. Capes/márgenes en config (resbudget.*) pisables por
 //     env; NADA hardcoded aquí.
 //   - TestEscaladoPicoAcotado (T5): el pico one-shot 1/10 → 1/5 crece de
-//     forma ACOTADA (medido 22.1 → 25.6 MB, margen fijo 8 MB).
+//     forma ACOTADA (medido con datadir limpio: 22.7 → 29.2–29.6 MB, margen
+//     fijo 10 MB; el valor anterior 8 MB se fijó con cursores persistidos,
+//     que ocultaban el escaneo).
 //
 // Duraciones: defaults CI-friendly (las ventanas 60/120 s de §9.4 se activan
 // con AGENTWATCH_RESBUDGET_FULL=1; ajustables por env).
@@ -511,13 +513,15 @@ func TestResourceBudget(t *testing.T) {
 	// Duraciones (defaults CI-friendly; §9.4 completo: FULL=1 → 60/120 s).
 	idleDur := durEnv("AGENTWATCH_RESBUDGET_IDLE", 15*time.Second)
 	stormDur := durEnv("AGENTWATCH_RESBUDGET_STORM", 15*time.Second)
-	// N ciclos del escenario D. DEFAULT 2 en CI: auditoría más larga con
-	// AGENTWATCH_RESBUDGET_CYCLES=10. (El ratchet del working set de Windows
-	// ~1.8 MB/ciclo que motivaba el default bajo era el pico del Save con
-	// marshalIndent + los buckets históricos del estado de dedup: corregidos
-	// en v1.5 — Save en streaming + rebuild de mapas tras consolidación —
-	// con 2 ciclos el delta de mínimos queda en ~0.45 MB a escala completa.)
-	ciclos := intEnv("AGENTWATCH_RESBUDGET_CYCLES", 2)
+	// N ventanas del escenario D. DEFAULT 3: la PRIMERA ventana se DESCARTA
+	// del delta (ver escenario D: con el residente arrancando mide el
+	// arranque, no el estado estacionario); quedan ≥2 ventanas comparables.
+	// Auditoría más larga con AGENTWATCH_RESBUDGET_CYCLES=10. (El ratchet del
+	// working set de Windows ~1.8 MB/ciclo que motivaba un default bajo era
+	// el pico del Save con marshalIndent + los buckets históricos del estado
+	// de dedup: corregidos en v1.5 — Save en streaming + rebuild de mapas
+	// tras consolidación.)
+	ciclos := intEnv("AGENTWATCH_RESBUDGET_CYCLES", 3)
 	onceLimit := durEnv("AGENTWATCH_RESBUDGET_ONCE_LIMIT", 5*time.Minute)
 	if os.Getenv("AGENTWATCH_RESBUDGET_FULL") != "" {
 		idleDur, stormDur = 60*time.Second, 120*time.Second
@@ -530,8 +534,9 @@ func TestResourceBudget(t *testing.T) {
 	// optimización del estado de dedup H1 (v1.5: Save en streaming + cap
 	// global a escala Store + rebuild de mapas — ver README) el presupuesto
 	// RSS < 50 MB SÍ se sostiene a escala completa (medido 40.1 MB en v1.5;
-	// re-medido 42.7 MB el 8-dic-2026, escalado PLANO: media-escala 42.8 ≈
-	// completa 42.7; el one-shot tiene además su cap propio de 46 MB, T4).
+	// re-medido 42.6–43.1 MB el 8-dic-2026 en 3 corridas, escalado PLANO:
+	// media-escala ≈ completa; el one-shot tiene además su cap propio de
+	// 46 MB, T4).
 	// Aserción DUAL intacta (R9): margen relativo ×1.25 + cap absoluto.
 	const designSlugs, designLineas = 50, 2000
 	slugs, lineas := designSlugs/10, designLineas/10
@@ -681,11 +686,25 @@ func TestResourceBudget(t *testing.T) {
 	// la RSS se muestrea cada 500 ms durante los N ciclos.
 	cyclesCfg := filepath.Join(t.TempDir(), "cycles.toml")
 	writeCyclesConfig(t, cyclesCfg, 2*time.Second)
+	// El residente D reutiliza el buffer de los escenarios A/B/C: el conteo
+	// ABSOLUTO de arrancarResidente ya se cumple y NO esperaría su primer
+	// ciclo (el muestreo empezaría en el arranque). Anclar en el conteo
+	// previo y esperar `sesionesTotal` muestras NUEVAS = primer ciclo D
+	// completo antes de muestrear.
+	baseD := bufferSamples(ps)
+	if baseD < 0 {
+		t.Fatal("no se pudo leer el buffer antes del escenario D")
+	}
 	resD := arrancarResidente(t, bin, home, ps, sesionesTotal, cyclesCfg)
-	// Muestreo cada 250 ms: por CICLO se toma el MÍNIMO de RSS — el mínimo
+	esperarMuestras(t, ps, baseD+sesionesTotal, 3*time.Minute, resD.salida.String())
+	// Muestreo cada 250 ms: por VENTANA se toma el MÍNIMO de RSS — el mínimo
 	// filtra el ratchet del working set (cada ciclo toca su pico de
 	// DedupStateStore.Save — corregido v1.5: Save en streaming —) y deja
-	// pasar SOLO una fuga real (el suelo del working set sube ciclo a ciclo).
+	// pasar SOLO una fuga real (el suelo del working set sube ventana a
+	// ventana). La PRIMERA ventana se DESCARTA: mide el transitorio del
+	// arranque/fin del primer ciclo (12–20 MB) contra la rampa del escaneo
+	// (hasta 28 MB) y era el rojo intermitente a escala 1/1; el delta se
+	// calcula entre las ventanas 2..N, ya en régimen estacionario.
 	const muestrasPorCiclo = 8
 	var minPorCiclo []float64
 	curMin := 1e9
@@ -703,14 +722,19 @@ func TestResourceBudget(t *testing.T) {
 	globalPeak = max(globalPeak, peakD)
 	cpuD, salidaD := resD.detener()
 	_ = salidaD
-	fMin, lMin := minPorCiclo[0], minPorCiclo[len(minPorCiclo)-1]
+	ventanas := minPorCiclo
+	if len(ventanas) > 1 {
+		ventanas = ventanas[1:] // descartar el arranque (ver arriba)
+	}
+	fMin, lMin := ventanas[0], ventanas[len(ventanas)-1]
 	deltaMin := lMin - fMin
-	t.Logf("D corrida larga: %d ciclos, rss mínima por ciclo %.1f → %.1f MB (delta mínimos %.2f MB), rss pico %.1f MB, cpu_total=%.2f%%",
+	t.Logf("D corrida larga: %d ventanas (primera descartada), rss mínima por ventana %.1f → %.1f MB (delta mínimos %.2f MB), rss pico %.1f MB, cpu_total=%.2f%%",
 		ciclos, fMin, lMin, deltaMin, peakD, cpuD)
-	// §9.4: sin fuga — la RSS estable (delta de los mínimos por ciclo < 5 MB;
-	// el delta bruto lo domina el ratchet de picos de Save, no es señal de fuga).
+	// §9.4: sin fuga — se comparan los mínimos de las ventanas 2..N (el
+	// delta bruto lo domina el ratchet de picos de Save y el transitorio del
+	// arranque, que NO son señal de fuga). Umbral intacto: < 5 MB.
 	if deltaMin > 5 {
-		t.Errorf("escenario D: la RSS mínima por ciclo creció %.2f MB tras %d ciclos (> 5 MB: fuga por ciclo, §9.4)", deltaMin, ciclos)
+		t.Errorf("escenario D: la RSS mínima por ventana creció %.2f MB tras %d ventanas (> 5 MB: fuga por ciclo, §9.4)", deltaMin, ciclos)
 	}
 	assertDual(t, Assertion{
 		Scenario: "escenario D: corrida larga con ciclos", Metric: "rss_peak_mb", Unit: "MB",
@@ -733,14 +757,16 @@ func TestResourceBudget(t *testing.T) {
 }
 
 // escaladoMargenMB es el margen ADITIVO fijo del test de escalado (§9.4/T5):
-// pico(1/5) ≤ pico(1/10) + escaladoMargenMB. MEDIDO en este runner (tras
-// calentar, ver abajo): 1/10 = 22.1 MB, 1/5 = 25.6 MB → delta +3.5 MB al
-// duplicar el árbol de 5.9 → 23.8 MB. 8 MB da ~2× de holgura sobre ese
-// delta (el working set es ruidoso entre corridas) y sigue siendo MENOS que
-// el tamaño del árbol que se duplica (23.8 MB): si el pico creciera con el
-// input —p. ej. volver a materializar el estado de dedup en memoria— el
-// salto lo supera y el test salta.
-const escaladoMargenMB = 8.0
+// pico(1/5) ≤ pico(1/10) + escaladoMargenMB. RE-MEDIDO con el datadir LIMPIO
+// en cada corrida (los cursores persistidos hacían que las corridas 2 y 3 no
+// releyeran: 4.52 s → 0.63 s, y el pico era arranque + contabilidad, no el
+// escaneo): 1/10 = 22.7 MB, 1/5 = 29.2–29.6 MB → delta +6.6–6.8 MB al
+// duplicar el árbol de 5.9 → 23.8 MB. 10 MB deja ~1.5× de holgura sobre ese
+// delta (el working set es ruidoso entre corridas; con 8 MB quedaban solo
+// ~1.2 MB) y sigue siendo MENOS que la mitad del árbol que se duplica
+// (23.8 MB): si el pico creciera con el input —p. ej. volver a materializar
+// el estado de dedup en memoria— el salto lo supera y el test salta.
+const escaladoMargenMB = 10.0
 
 // TestEscaladoPicoAcotado (T5, §9.4): el pico del one-shot crece de forma
 // ACOTADA al duplicar el árbol del generador §9.4 — 1/10 (½ de 1/5) vs 1/5
@@ -750,9 +776,13 @@ const escaladoMargenMB = 8.0
 // Por qué debe ser plano: el coste del pico es el ESCANEO (streaming línea a
 // línea, buckets acotados) y el estado de dedup H1 vive POR FILAS en SQLite
 // (v1.10), no en un documento en memoria; duplicar fuentes no duplica el
-// working set. La aserción es el detector de que eso sigue siendo cierto: si
-// alguien vuelve a materializar el estado de todas las fuentes, 1/5 lo paga
-// y el margen fijo salta.
+// working set. Cada corrida MEDIDA parte de un datadir limpio (cursor a 0):
+// con los cursores persistidos el one-shot no re-lee nada y el pico medido
+// sería el arranque + la contabilidad del cursor, no el barrido — una
+// regresión que acumulara estado proporcional al árbol durante el escaneo no
+// se detectaría. La aserción es el detector de que el pico real sigue siendo
+// plano: si alguien vuelve a materializar el estado de todas las fuentes,
+// 1/5 lo paga y el margen fijo salta.
 func TestEscaladoPicoAcotado(t *testing.T) {
 	if testing.Short() {
 		t.Skip("test de escalado omitido en -short (medición en tiempo real)")
@@ -764,7 +794,7 @@ func TestEscaladoPicoAcotado(t *testing.T) {
 		t.Helper()
 		slugs := max(designSlugs*num/den, 2)
 		lineas := max(designLineas*num/den, 4)
-		home, _, _ := runDirs(t)
+		home, datadir, _ := runDirs(t)
 		writeTestConfig(t, home)
 		treeBytes := generarArbolClaudeCode(t, home, slugs, sesionesPorSlug, lineas)
 		// Calentamiento DESCARTADO: la PRIMERA ejecución del binario recién
@@ -773,8 +803,17 @@ func TestEscaladoPicoAcotado(t *testing.T) {
 		// 5.9 MB). Sin calentar, el orden de las escalas decidiría el
 		// resultado y el test mediría el file cache, no el escalado.
 		_, _, _ = runOnceChild(t, bin, home, 10*time.Minute)
+		// Pero CADA corrida MEDIDA debe ver cursor a 0: los cursores viven en
+		// buffer.db y, si sobreviven al calentamiento/corrida anterior, el
+		// one-shot no re-lee ningún transcript (medido con el binario real:
+		// 1.ª pasada 4.52 s, siguientes 0.63 s) y el pico medido sería el
+		// arranque + contabilidad del cursor, NO el escaneo que el test debe
+		// acotar. El binario sigue caliente; el datadir se descarta.
 		peak := 0.0
 		for i := 0; i < 2; i++ { // ×2: pico robusto ante el ruido del working set
+			if err := os.RemoveAll(datadir); err != nil {
+				t.Fatalf("limpiando el datadir antes de la corrida medida: %v", err)
+			}
 			_, p, _ := runOnceChild(t, bin, home, 10*time.Minute)
 			peak = max(peak, p)
 		}

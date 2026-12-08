@@ -4,6 +4,7 @@ package aggregate
 // del estado de dedup (H1) con consolidación.
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -250,6 +251,113 @@ func storeOf(t *testing.T, dir string) *store.Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+// TestDedupCargarReacotaNextOrdSinDuplicar cubre B4: una fuente persistida
+// POR ENCIMA del cap se re-acota al cargarla (cargar). El next_ord del lote
+// debe partir del PERSISTIDO (meta.NextOrd), no de un mapa de memoria vacío:
+// antes, el consolidado nacía con ord=0 (al frente) y next_ord quedaba en 1,
+// duplicando ords con el resto (1..N) y corrompiendo el FIFO.
+func TestDedupCargarReacotaNextOrdSinDuplicar(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := openDedupStore(t, dir)
+	const fuente = "f1"
+	const n = 12
+	lot := store.DedupLot{Meta: store.DedupSourceRow{
+		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: n, UpdatedAt: 3000,
+	}}
+	for i := 0; i < n; i++ {
+		lot.Upserts = append(lot.Upserts, store.DedupUsageRow{
+			Fuente: fuente, ID: fmt.Sprintf("msg_%02d", i),
+			InputTokens: 10, OutputTokens: 5, Ord: int64(i),
+		})
+	}
+	if err := s.WriteDedupSources([]store.DedupLot{lot}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nueva instancia con cap 8: cargar re-acota 12 → 5 (4 vivos + consolidado).
+	d := NewDedupStateStore(storeOf(t, dir), "", 8, 0)
+	st, _ := d.State(fuente)
+	if st == nil {
+		t.Fatal("el estado no se cargó del almacén")
+	}
+	if got := d.nextOrd[fuente]; got != n+1 {
+		t.Fatalf("next_ord en memoria tras re-acotar = %d, want %d (parte del persistido + el consolidado)", got, n+1)
+	}
+	if err := d.Save(); err != nil {
+		t.Fatal(err)
+	}
+	meta, rows, ok, err := s.LoadDedupSource(fuente)
+	if err != nil || !ok {
+		t.Fatalf("LoadDedupSource: ok=%v err=%v", ok, err)
+	}
+	if meta.NextOrd != n+1 {
+		t.Fatalf("next_ord persistido = %d, want %d", meta.NextOrd, n+1)
+	}
+	if len(rows) != 5 {
+		t.Fatalf("filas re-acotadas = %d, want 5 (4 vivos + consolidado, igual que el camino en memoria)", len(rows))
+	}
+	ords := map[int64]bool{}
+	var ordsList []int64
+	var totalIn, totalOut int64
+	for _, r := range rows {
+		if ords[r.Ord] {
+			t.Fatalf("ord duplicado %d tras re-acotar (FIFO corrupta): %+v", r.Ord, rows)
+		}
+		ords[r.Ord] = true
+		ordsList = append(ordsList, r.Ord)
+		totalIn += r.InputTokens
+		totalOut += r.OutputTokens
+	}
+	t.Logf("B4 tras cargar/re-acotar: next_ord=%d, ords=%v (consolidado al final, sin duplicados)", meta.NextOrd, ordsList)
+	if totalIn != n*10 || totalOut != n*5 {
+		t.Fatalf("totales = %d/%d, want %d/%d (la re-acotación no pierde métricas)", totalIn, totalOut, n*10, n*5)
+	}
+	last := rows[len(rows)-1]
+	if last.ID != ConsolidatedKey || last.Ord != n {
+		t.Fatalf("el consolidado no quedó al FINAL del FIFO con ord=%d: %+v", n, last)
+	}
+	// El orden en memoria no conserva ids evictados (el frente 0..7 salió).
+	for _, id := range d.order[fuente] {
+		if id == "__consolidated__" {
+			continue
+		}
+		var ord int64 = -1
+		for _, r := range rows {
+			if r.ID == id {
+				ord = r.Ord
+			}
+		}
+		if ord < 8 {
+			t.Fatalf("id evictado %s (ord %d) sigue en el orden de la cache: %v", id, ord, d.order[fuente])
+		}
+	}
+}
+
+// TestDedupForgetLimpiaAlmacen: Forget (cableado al reset por file-id en el
+// daemon) borra filas Y fila-meta de la fuente y limpia la cache; la fuente
+// se reconstruye desde cero en la siguiente pasada.
+func TestDedupForgetLimpiaAlmacen(t *testing.T) {
+	dir := t.TempDir()
+	s, d := newDedup(t, dir, 512, 0)
+	const fuente = "f1"
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{
+		fuente: mkState(fuente, "m", 3),
+	}}, nil)
+	if _, _, ok, err := s.LoadDedupSource(fuente); err != nil || !ok {
+		t.Fatalf("estado previo al Forget: ok=%v err=%v", ok, err)
+	}
+	d.Forget(fuente)
+	if _, _, ok, err := s.LoadDedupSource(fuente); err != nil || ok {
+		t.Fatalf("la fuente sobrevivió al Forget: ok=%v err=%v", ok, err)
+	}
+	if n, err := s.CountDedupRows(context.Background()); err != nil || n != 0 {
+		t.Fatalf("dedup_state tras Forget = %d (err %v), want 0", n, err)
+	}
+	if st, _ := d.State(fuente); st != nil {
+		t.Fatalf("la cache sobrevivió al Forget: %+v", st)
+	}
 }
 
 // TestEstadoDedupPersisteSinCWD: el estado NO lleva el CWD en claro en el

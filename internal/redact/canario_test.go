@@ -188,6 +188,22 @@ func TestCanarioPrivacidad(t *testing.T) {
 				return err
 			}
 		}
+		// v1.10: el almacén de dedup H1 también entra en el barrido. Sembrar
+		// UNA fila (session_id + id con marcadores VISIBLES) hace que el
+		// barrido no sea vacuo: si las tablas quedaran fuera de
+		// ContractTables, el canario no las vería y el gate tendría un
+		// agujero. Los secretos de arriba siguen prohibidos en ellas.
+		if _, err := tx.Exec(`INSERT INTO dedup_sources
+			(fuente, first_seen_ms, last_seen_ms, session_id, tool_calls, next_ord, updated_at)
+			VALUES (?, 1764806400000, 1764806400000, 'session-canario-dedup-visible', 0, 1, 1764806400000)`,
+			fuenteSegura); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO dedup_state
+			(fuente, id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, ord)
+			VALUES (?, 'msg-canario-dedup-visible', 10, 5, 0, 0, 0)`, fuenteSegura); err != nil {
+			return err
+		}
 		// hash_key_id en meta: SOLO la huella, jamás la clave (§6.2, R8).
 		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('hash_key_id', ?)`, key.Fingerprint()); err != nil {
 			return err
@@ -239,6 +255,16 @@ func TestCanarioPrivacidad(t *testing.T) {
 		rawFiles = append(rawFiles, string(b))
 	}
 	rawAll := dbDump + "\n" + strings.Join(rawFiles, "\n") + "\n" + logs
+
+	// v1.10 (almacén de dedup por filas): el barrido de dedup_sources /
+	// dedup_state NO es vacuo — las filas sembradas ARRIBA deben verse en el
+	// volcado de ContractTables. Si estos marcadores no aparecen, las tablas
+	// nuevas quedaron fuera del gate de privacidad (§9.2).
+	for _, marcador := range []string{"session-canario-dedup-visible", "msg-canario-dedup-visible"} {
+		if !strings.Contains(dbDump, marcador) {
+			t.Fatalf("el barrido del canario NO ve la fila sembrada de dedup (%q): dedup_sources/dedup_state fuera de ContractTables → gate vacuo (§9.2)", marcador)
+		}
+	}
 
 	// v1.6 (punto 3): agent_locations es la EXCEPCIÓN SANCIONADA — la ruta
 	// del proyecto en claro vive SOLO ahí. Los marcadores que son PARTE de

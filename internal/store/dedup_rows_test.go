@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -122,6 +123,73 @@ func TestDedupConsolidacionEnSQL(t *testing.T) {
 	if _, rows, _, _ := s.LoadDedupSource("f1"); len(rows) != 4 {
 		t.Fatalf("filas tras la segunda consolidación = %d, want 4 (3 reales + consolidado)", len(rows))
 	}
+}
+
+// TestDedupConsolidacionConConsolidadoAlFrente cubre la regresión B3: el
+// consolidado puede quedar al FRENTE del FIFO (estado legado/dañado o, antes
+// del fix de cargar, con ord=0). El SELECT del frente debe EXCLUIRLO — si lo
+// selecciona, el DELETE posterior borra la fila que guarda los totales y la
+// fuente dormida pierde su acumulado. Tras consolidar: totales EXACTOS y
+// exactamente `objetivo` filas (el consolidado es UNA de ellas y sale al
+// final del FIFO).
+func TestDedupConsolidacionConConsolidadoAlFrente(t *testing.T) {
+	s := openWriter(t)
+	ctx := context.Background()
+	const fuente = "f1"
+	lot := DedupLot{Meta: DedupSourceRow{
+		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 7, UpdatedAt: 3000,
+	}}
+	// Consolidado al frente (ord 0) con el acumulado histórico de la fuente.
+	lot.Upserts = append(lot.Upserts, DedupUsageRow{
+		Fuente: fuente, ID: "__consolidated__",
+		InputTokens: 50, OutputTokens: 25, Ord: 0,
+	})
+	for i := 0; i < 6; i++ {
+		lot.Upserts = append(lot.Upserts, DedupUsageRow{
+			Fuente: fuente, ID: fmt.Sprintf("msg_%d", i),
+			InputTokens: 10, OutputTokens: 5, Ord: int64(i + 1),
+		})
+	}
+	if err := s.WriteDedupSources([]DedupLot{lot}); err != nil {
+		t.Fatal(err)
+	}
+	antes := sumaUsageEnSQL(t, s, fuente)
+	if antes != [2]int64{110, 55} {
+		t.Fatalf("totales ANTES = %v, want [110 55]", antes)
+	}
+
+	ev, err := s.ConsolidateDedupSource(ctx, fuente, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev != 3 {
+		t.Fatalf("evictadas = %d, want 3 (7 filas → objetivo 4, sin tocar el consolidado)", ev)
+	}
+	_, rows, _, err := s.LoadDedupSource(fuente)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 4 {
+		t.Fatalf("filas tras consolidar = %d, want 4 (el consolidado es UNA fila del objetivo)", len(rows))
+	}
+	if despues := sumaUsageEnSQL(t, s, fuente); despues != antes {
+		t.Fatalf("totales DESPUÉS = %v, want %v (el consolidado al frente NO se pierde)", despues, antes)
+	}
+	if rows[len(rows)-1].ID != "__consolidated__" {
+		t.Fatalf("el consolidado no quedó al final del FIFO: %+v", rows)
+	}
+}
+
+// sumaUsageEnSQL suma los totales de una fuente EN EL ALMACÉN (la verdad que
+// vería el cap global sobre una fuente dormida).
+func sumaUsageEnSQL(t *testing.T, s *Store, fuente string) [2]int64 {
+	t.Helper()
+	var in, out int64
+	if err := s.DB().QueryRow(`SELECT COALESCE(sum(input_tokens),0), COALESCE(sum(output_tokens),0)
+		FROM dedup_state WHERE fuente = ?`, fuente).Scan(&in, &out); err != nil {
+		t.Fatal(err)
+	}
+	return [2]int64{in, out}
 }
 
 // TestDedupPodaPorRetencion: fuentes sin toque desde el cutoff se podan

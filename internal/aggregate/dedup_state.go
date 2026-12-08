@@ -326,16 +326,27 @@ func (d *DedupStateStore) cargar(fuente string) {
 		}
 		orden = append(orden, r.ID)
 	}
+	// El orden reconstruido del SELECT (ord ASC) debe estar EN LA CACHE antes
+	// de re-acotar: consolidate evicta por el FRENTE del FIFO y reconstruye
+	// d.order; asignarlo después dejaría en el orden ids ya evictados.
+	d.order[fuente] = orden
 	if d.cap > 0 && len(st.Usage) > d.cap {
 		// Defensa en profundidad (una fuente legado/dañada puede exceder el
 		// cap): re-acotar ANTES de exponerla (totales exactos) y encolar el
 		// lote de la consolidación (el SQL no se entera sin él).
+		//
+		// La secuencia FIFO parte del next_ord PERSISTIDO (meta.NextOrd):
+		// Load no rellena d.nextOrd, así que leerlo antes de asignarlo daba
+		// 0 → el consolidado nacía con ord=0 (al frente del FIFO) y el
+		// siguiente flush reutilizaba ords ya existentes. El lote devuelve
+		// el next_ord adelantado en su Meta.
+		d.nextOrd[fuente] = meta.NextOrd
 		evictados := d.consolidate(fuente, st)
-		meta.NextOrd = d.nextOrd[fuente]
-		d.directLots = append(d.directLots, lotDeConsolidacion(fuente, st, evictados, meta))
+		lote := lotDeConsolidacion(fuente, st, evictados, meta)
+		d.directLots = append(d.directLots, lote)
+		meta.NextOrd = lote.Meta.NextOrd
 	}
 	d.states[fuente] = st
-	d.order[fuente] = orden
 	d.nextOrd[fuente] = meta.NextOrd
 	d.updatedAt[fuente] = meta.UpdatedAt
 	d.entries += len(st.Usage)

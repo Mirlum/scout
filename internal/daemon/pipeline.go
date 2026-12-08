@@ -313,8 +313,12 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 	// Windows/NTFS lo detecta): el offset del cursor caería A MITAD del
 	// archivo nuevo y el estado heredado no aplica → re-parse COMPLETO con
 	// estado fresco para esas fuentes (una sola vez; el cursor se re-deriva
-	// y el file-id queda actualizado). El dedup sigue limpio por la dif del
-	// Ingest (los ids del estado anterior se borran por filas).
+	// y el file-id queda actualizado). El estado de dedup de la fuente se
+	// OLVIDA en el almacén (Forget: borra sus filas y su fila-meta) — el
+	// re-parse completo escribe el estado fresco del archivo nuevo; sin el
+	// Forget, una fuente reemplazada podía arrastrar filas de ids que ya no
+	// existen hasta la próxima dif (y el acumulado viejo no aplica jamás a
+	// un archivo nuevo).
 	var resets []string
 	for rel, ino := range res.Inodes {
 		if prev := prevInodes[rel]; prev != "" && ino != "" && prev != ino {
@@ -326,6 +330,9 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 		for _, rel := range resets {
 			delete(opts.Cursors, rel)
 			delete(opts.States, rel)
+			if fuente, ok := relToFuente[rel]; ok {
+				d.dedup.Forget(fuente)
+			}
 		}
 		if res, err = hp.jsonl.Scan(slugDir, now, hp.redactor, opts); err != nil {
 			return 0, fmt.Errorf("daemon: jsonl scan (re-parse por file-id nuevo): %w", err)
