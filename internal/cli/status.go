@@ -86,16 +86,25 @@ func (o StatusOptions) now() time.Time {
 // AgentStatus es la fila de UN agente en la vista de status (con hijos
 // anidados, X2/D6).
 type AgentStatus struct {
-	AgentID      string  `json:"agent_id"`
-	Harness      string  `json:"harness"`
-	Estado       string  `json:"estado"` // re-evaluado EN LECTURA (C1)
-	Reason       string  `json:"reason"` // motivo SIEMPRE presente (§1.5)
-	Confidence   string  `json:"confidence,omitempty"`
-	Model        string  `json:"model,omitempty"`
-	TokensWindow int64   `json:"tokens_window"`
-	CostWindow   float64 `json:"cost_usd_window"`
-	HasCost      bool    `json:"has_cost"`
-	ProjectHash  string  `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
+	AgentID      string `json:"agent_id"`
+	Harness      string `json:"harness"`
+	Estado       string `json:"estado"` // re-evaluado EN LECTURA (C1)
+	Reason       string `json:"reason"` // motivo SIEMPRE presente (§1.5)
+	Confidence   string `json:"confidence,omitempty"`
+	Model        string `json:"model,omitempty"`
+	TokensWindow int64  `json:"tokens_window"`
+	// TokensTotalIn/Out (Encargo 9): los ACUMULADOS de la sesión que viven en
+	// los attrs de la última muestra (attrs.tokens_input/_output, §5: los
+	// attrs de la muestra son acumulados del harness, no deltas de ventana).
+	// nil = la última muestra NO trajo el acumulado (sin datos); 0 = cero
+	// REAL medido. La distinción "0 medido vs sin datos" de la tabla la
+	// cubre el MOTIVO del estado (§1.5); aquí el pointer preserva también la
+	// del --json sin inventar semántica nueva.
+	TokensTotalIn  *int64  `json:"tokens_total_in,omitempty"`
+	TokensTotalOut *int64  `json:"tokens_total_out,omitempty"`
+	CostWindow     float64 `json:"cost_usd_window"`
+	HasCost        bool    `json:"has_cost"`
+	ProjectHash    string  `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
 	// DisplayName (v1.6): nombre legible '<carpeta-del-proyecto> <id-corto>'
 	// (p. ej. "mi-proyecto b3f5F"). ES COMPARTIBLE (solo el basename del
 	// proyecto + id corto): el --json por defecto lo lleva SIEMPRE.
@@ -379,6 +388,10 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 		if v.HasSample {
 			a.Confidence = v.SampleConfidence
 			a.Model = v.SampleModel
+			// Encargo 9: los acumulados de la sesión viven en los attrs de la
+			// última muestra — contexto para la columna TOKENS cuando la
+			// ventana es 0 (buffer congelado, sin rollup en la ventana).
+			a.TokensTotalIn, a.TokensTotalOut = attrsTotales(v.SampleAttrsJSON)
 		}
 		if t, ok := totals[v.AgentID]; ok {
 			a.TokensWindow = t.Tokens()
@@ -556,6 +569,9 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 			if s.Tokens != nil {
 				a.TokensWindow = *s.Tokens // acumulado de la sesión (no hay rollup aún)
 			}
+			// Encargo 9: el camino frío comparte la semántica del --json —
+			// los acumulados de la sesión están en los attrs de la muestra.
+			a.TokensTotalIn, a.TokensTotalOut = attrsTotalesDe(s.Attrs)
 			if c, ok := s.Attrs["cost_usd"].(float64); ok {
 				a.CostWindow = c
 				a.HasCost = true
@@ -737,7 +753,7 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 		return []string{
 			truncate(agente, 30), a.Harness, a.Estado,
 			truncate(a.Reason, 20), confAbbr(a.Confidence), truncate(a.Model, 22),
-			humanTokens(a.TokensWindow), costCell(a), ubic,
+			tokensCell(a), costCell(a), ubic,
 			humanAgo(a.LastSampleMS, nowMS),
 		}
 	}
@@ -790,6 +806,87 @@ func costCell(a *AgentStatus) string {
 		return "-"
 	}
 	return humanMoney(a.CostWindow)
+}
+
+// ---------------------------------------------------------------- Encargo 9
+
+// tokensCell es la columna TOKENS (Encargo 9 — distinguir "0 nuevos" de
+// "0 en la vida"; la tabla es COMPARTIDA por `status` y el frame del --live,
+// punto 4, así que el fix llega a ambos):
+//
+//   - tokens_window > 0 → la ventana es lo relevante (como hoy, sin cambios);
+//   - tokens_window == 0 y la sesión tiene acumulado en sus attrs →
+//     "0 (total <acumulado>)" — el mismo formato compacto de la tabla:
+//     "0 nuevos" en la ventana NO se confunde con una sesión que nunca
+//     consumió (buffer congelado sin rollup en la ventana, Encargo 9);
+//   - tokens_window == 0 sin acumulado o acumulado REAL 0 → "0" sin sufijo.
+//     La distinción 0-medido vs sin-datos NO se inventa aquí: la cubre el
+//     MOTIVO del estado (§1.5: la muestra persiste su causa) y el --json
+//     (tokens_total_in/out presentes = medido, incluido 0; ausentes = sin
+//     datos).
+func tokensCell(a *AgentStatus) string {
+	if a.TokensWindow != 0 {
+		return humanTokens(a.TokensWindow)
+	}
+	if tot := totalTokensDe(a); tot != nil && *tot > 0 {
+		return fmt.Sprintf("0 (total %s)", humanTokens(*tot))
+	}
+	return "0"
+}
+
+// totalTokensDe suma los acumulados PRESENTES de la fila (nil = la última
+// muestra no trajo ninguno; un desglose parcial suma lo que haya).
+func totalTokensDe(a *AgentStatus) *int64 {
+	switch {
+	case a.TokensTotalIn != nil && a.TokensTotalOut != nil:
+		t := *a.TokensTotalIn + *a.TokensTotalOut
+		return &t
+	case a.TokensTotalIn != nil:
+		t := *a.TokensTotalIn
+		return &t
+	case a.TokensTotalOut != nil:
+		t := *a.TokensTotalOut
+		return &t
+	default:
+		return nil
+	}
+}
+
+// attrsTotales extrae los acumulados de la sesión (attrs.tokens_input/_output)
+// desde el attrs JSON de la última muestra (§5: attrs = solo-métricas con los
+// ACUMULADOS del harness). nil = la muestra no trajo el acumulado.
+func attrsTotales(attrsJSON string) (*int64, *int64) {
+	return attrsTotalesDe(store.ParseAttrsJSON(attrsJSON))
+}
+
+// attrsTotalesDe es la variante sobre el mapa ya decodificado (camino frío).
+func attrsTotalesDe(attrs map[string]any) (*int64, *int64) {
+	if attrs == nil {
+		return nil, nil
+	}
+	var in, out *int64
+	if v, ok := numDeAttrs(attrs, "tokens_input"); ok {
+		in = &v
+	}
+	if v, ok := numDeAttrs(attrs, "tokens_output"); ok {
+		out = &v
+	}
+	return in, out
+}
+
+// numDeAttrs extrae un número entero de attrs (los attrs JSON decodifican a
+// float64; los caminos en memoria pueden traer int/int64).
+func numDeAttrs(m map[string]any, k string) (int64, bool) {
+	switch v := m[k].(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
 }
 
 func childSuffix(children int) string {

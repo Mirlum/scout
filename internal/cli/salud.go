@@ -87,11 +87,17 @@ func (s SaludDaemon) lockResumen() string {
 }
 
 // TextoCabecera es la línea de salud del daemon para la cabecera de status
-// (req 3): daemon vivo/no + la hora de la última muestra.
+// (req 3): daemon vivo/no + la hora de la última muestra. Encargo 9: si la
+// última muestra ya venció stale_after (buffer congelado — la señal Stale()
+// ya existe, misma lógica que doctor) el aviso es ACCIONABLE: dice qué hacer.
+// Compartido por `status` one-shot y el frame de cada ciclo del --live.
 func (s SaludDaemon) TextoCabecera() string {
 	txt := "daemon: " + s.lockResumen()
 	if s.LastSampleMS > 0 {
 		txt += " · última muestra " + humanAgo(s.LastSampleMS, s.NowMS)
+	}
+	if s.Stale() {
+		txt += " — buffer sin refrescar (más vieja que stale_after): corre `agentwatch watch` para refrescar"
 	}
 	return txt
 }

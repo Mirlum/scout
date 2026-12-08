@@ -903,6 +903,117 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------- Encargo 9
+
+// TestStatusTokensEncargo9 — distinguir "0 nuevos" de "0 en la vida" (Encargo
+// 9): la columna TOKENS (compartida por status y --live) y el --json con los
+// acumulados de la sesión (attrs.tokens_input/_output de la última muestra).
+// Fixture: buffer SIN rollup en la ventana (tokens_window=0 para todos, como
+// un buffer congelado sin daemon) con tres sesiones:
+//
+//   - hist: acumulado 41.6M en attrs (histórico) → "0 (total 41.6M)";
+//   - terapp: 0 REAL acumulado en attrs (sesión de 111 ms con llamada
+//     fallida, motivo propio) → "0" sin sufijo (regla decidida: la tabla no
+//     marca el 0 real — el MOTIVO y el --json distinguen);
+//   - sindatos: última muestra SIN acumulado en attrs → "0" sin sufijo.
+//
+// Además, con el buffer congelado (muestra más vieja que stale_after) la
+// cabecera avisa con la sugerencia accionable (Encargo 9, req 3).
+func TestStatusTokensEncargo9(t *testing.T) {
+	now := time.Now()
+	ms := now.UnixMilli()
+	ps := tmpPathSet(t)
+	writeBuffer(t, ps,
+		[]store.AgentRow{
+			agentRow("a:root:hist", "opencode", "", ms),
+			agentRow("a:root:terapp", "opencode", "", ms),
+			agentRow("a:root:sindatos", "opencode", "", ms),
+		},
+		[]model.Sample{
+			sampleOf("a:root:hist", ms, model.EstadoOK, "actividad", 0,
+				map[string]any{"tokens_input": 40_000_000.0, "tokens_output": 1_600_000.0}),
+			// 0 REAL medido (Terapp-like): sesión que no consumió — el attrs
+			// TRAE los acumulados en 0 (presentes, no ausentes).
+			sampleOf("a:root:terapp", ms, model.EstadoWarning, "agent_turn_failed", 0,
+				map[string]any{"tokens_input": 0.0, "tokens_output": 0.0}),
+			// Sin datos: la muestra no trajo acumulado en attrs.
+			sampleOf("a:root:sindatos", ms, model.EstadoOK, "actividad", 0, nil),
+		})
+	release := holdLockFile(t, ps.DaemonLock)
+	defer release()
+
+	// Tabla: el histórico muestra el acumulado como contexto; los otros dos
+	// quedan como "0" sin sufijo (y NADIE muestra "(total 0)").
+	_, _, tabla, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
+	if !strings.Contains(tabla, "0 (total 41.6M)") {
+		t.Fatalf("la tabla no muestra el acumulado del histórico (Encargo 9):\n%s", tabla)
+	}
+	if strings.Contains(tabla, "(total 0") {
+		t.Fatalf("la tabla pinta sufijo de total sobre un cero:\n%s", tabla)
+	}
+	if !strings.Contains(tabla, "agent_turn_failed") {
+		t.Fatalf("el 0 real (terapp) no distingue su situación vía motivo (req 2):\n%s", tabla)
+	}
+
+	// --json: los acumulados de attrs viajan como tokens_total_in/out con la
+	// MISMA semántica de la columna (presentes = medido, incluido 0 real;
+	// ausentes = sin datos). tokens_window conserva SU semántica (0 aquí).
+	_, view, js, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{JSON: true})
+	var parsed StatusView
+	if err := json.Unmarshal([]byte(js), &parsed); err != nil {
+		t.Fatalf("--json no parseable: %v\n%s", err, js)
+	}
+	de := func(id string) *AgentStatus {
+		for _, a := range parsed.Agents {
+			if a.AgentID == id {
+				return a
+			}
+		}
+		t.Fatalf("%s no está en el --json: %+v", id, parsed.Agents)
+		return nil
+	}
+	hist, terapp, sindatos := de("a:root:hist"), de("a:root:terapp"), de("a:root:sindatos")
+	if hist.TokensWindow != 0 || hist.TokensTotalIn == nil || *hist.TokensTotalIn != 40_000_000 || hist.TokensTotalOut == nil || *hist.TokensTotalOut != 1_600_000 {
+		t.Fatalf("hist en --json = window=%d in=%v out=%v (want 0/40M/1.6M)", hist.TokensWindow, hist.TokensTotalIn, hist.TokensTotalOut)
+	}
+	// 0 real medido: el campo está PRESENTE con 0 (pointer no-nil, omitempty
+	// de pointer no omite el cero — la distinción sin-datos sobrevive al JSON).
+	if terapp.TokensTotalIn == nil || *terapp.TokensTotalIn != 0 || terapp.TokensTotalOut == nil || *terapp.TokensTotalOut != 0 {
+		t.Fatalf("terapp en --json = in=%v out=%v (want presentes en 0: 0 REAL medido, req 2)", terapp.TokensTotalIn, terapp.TokensTotalOut)
+	}
+	if !strings.Contains(js, `"tokens_total_in": 0`) {
+		t.Fatalf("el 0 real no viaja explícito en el JSON (sin-datos y 0-medido quedarían indistinguibles):\n%s", js)
+	}
+	if sindatos.TokensTotalIn != nil || sindatos.TokensTotalOut != nil {
+		t.Fatalf("sindatos en --json = in=%v out=%v (want ausentes: sin datos)", sindatos.TokensTotalIn, sindatos.TokensTotalOut)
+	}
+	if view.Summary.Tokens != 0 {
+		t.Fatalf("Summary.Tokens=%d (la ventana sigue siendo la métrica del resumen; el fix no toca lógica, Encargo 9)", view.Summary.Tokens)
+	}
+
+	// Buffer congelado (req 3): misma sesión hist, muestra más vieja que
+	// stale_after → UNKNOWN stale en lectura (C1) y la cabecera con la
+	// sugerencia accionable. La columna TOKENS conserva el contexto.
+	ps2 := tmpPathSet(t)
+	vieja := now.Add(-2 * time.Hour).UnixMilli()
+	writeBuffer(t, ps2,
+		[]store.AgentRow{agentRow("a:root:hist", "opencode", "", vieja)},
+		[]model.Sample{sampleOf("a:root:hist", vieja, model.EstadoOK, "actividad", 0,
+			map[string]any{"tokens_input": 40_000_000.0, "tokens_output": 1_600_000.0})})
+	release2 := holdLockFile(t, ps2.DaemonLock)
+	defer release2()
+	exit2, _, tabla2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
+	if exit2 != 3 {
+		t.Fatalf("buffer congelado: exit=%d, want 3 (UNKNOWN stale, C1)", exit2)
+	}
+	if !strings.Contains(tabla2, "corre `agentwatch watch` para refrescar") {
+		t.Fatalf("la cabecera no avisa con la sugerencia accionable (Encargo 9 req 3):\n%s", strings.SplitN(tabla2, "\n", 2)[0])
+	}
+	if !strings.Contains(tabla2, "0 (total 41.6M)") {
+		t.Fatalf("la columna TOKENS perdió el contexto con el buffer congelado:\n%s", tabla2)
+	}
+}
+
 // TestStatusCaminoFrioSinNada: sin fixture tampoco → mensaje claro (ya
 // cubierto en TestStatusBufferInexistente); aquí se verifica que un buffer
 // ABSENT con datos parciales del fixture responde con lo que encuentra.
