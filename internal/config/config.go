@@ -203,7 +203,17 @@ type AggregateConfig struct {
 // ResbudgetConfig: topes duros del test de presupuesto (§9.4, R9) — el paso 6
 // los consume; declarados con los defaults del propietario.
 type ResbudgetConfig struct {
-	RSSMaxMB        float64 `toml:"rss_max_mb"`
+	// RSSMaxMB es el cap RESIDENTE (§9.4/§1.1.5): el daemon vivo —one-shot,
+	// reposo, tormenta y ciclos— NUNCA lo supera. Es el tope del diseño y no
+	// se relaja.
+	RSSMaxMB float64 `toml:"rss_max_mb"`
+	// RSSOnceMaxMB es el cap PROPIO del arranque one-shot en FRÍO (§9.4/T4):
+	// un proceso que escanea el árbol completo una sola vez y muere. Se fija
+	// con el pico MEDIDO a escala completa del generador §9.4 + ~7 % de
+	// margen para el ruido del GC/runner; es un tope SEPARADO del residente
+	// (50 MB intacto) para que el arranque no diluya la red de seguridad del
+	// daemon vivo.
+	RSSOnceMaxMB    float64 `toml:"rss_once_max_mb"`
 	CPUIdlePercent  float64 `toml:"cpu_idle_percent"`
 	CPUStormPercent float64 `toml:"cpu_storm_percent"`
 	RSSMargin       float64 `toml:"rss_margin"`
@@ -257,6 +267,7 @@ func Defaults() Config {
 		Aggregate: AggregateConfig{DedupStateCap: 512, DedupStateTotalCap: 32768},
 		Resbudget: ResbudgetConfig{
 			RSSMaxMB:        50,
+			RSSOnceMaxMB:    46,
 			CPUIdlePercent:  1.0,
 			CPUStormPercent: 2.0,
 			RSSMargin:       1.25,
@@ -369,6 +380,7 @@ func (c Config) Validate() error {
 		v    float64
 	}{
 		{"resbudget.rss_max_mb", c.Resbudget.RSSMaxMB},
+		{"resbudget.rss_once_max_mb", c.Resbudget.RSSOnceMaxMB},
 		{"resbudget.cpu_idle_percent", c.Resbudget.CPUIdlePercent},
 		{"resbudget.cpu_storm_percent", c.Resbudget.CPUStormPercent},
 		{"resbudget.rss_margin", c.Resbudget.RSSMargin},

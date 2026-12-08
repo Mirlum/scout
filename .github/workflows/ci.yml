@@ -61,6 +61,15 @@ jobs:
         env:
           AGENTWATCH_RESBUDGET_SCALE: "1/1"
         run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v
+      - name: Escalado del pico — TestEscaladoPicoAcotado (§9.4, T5)
+        # Por qué el pico debe ser PLANO: duplicar el árbol (1/10 → 1/5) NO
+        # duplica el working set porque el escaneo es streaming y el estado de
+        # dedup H1 vive POR FILAS en SQLite (v1.10), no en un documento en
+        # memoria. La aserción es pico(1/5) ≤ pico(1/10) + margen fijo (8 MB,
+        # elegido con los datos del runner y documentado en §9.4): si alguien
+        # vuelve a materializar el estado de todas las fuentes, 1/5 lo paga y
+        # el test salta en las 3 plataformas (mismo job `test`).
+        run: go test ./internal/resbudget -count=1 -run TestEscaladoPicoAcotado -v
       - name: JSON1 probe + G2 por plataforma (R16/C2 + G2/v1.5)
         run: go test ./internal/harness/parse -count=1 -run 'TestR16JSON1Equivalencia|TestG2HarnessCerrado' -v
       - name: Eventos del FS + hot set + RLIMIT por plataforma (§2.5/§9.3, R3)

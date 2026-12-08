@@ -12,8 +12,11 @@ package resbudget
 //     el MISMO runner (el mismo binario real sobre un árbol MINIMAL —
 //     comparable en forma; el árbol vacío del §9.4 se registra como
 //     referencia) es la aserción primaria; los capes ABSOLUTOS configurables
-//     (RSS pico < 50 MB, CPU < 1 % reposo / < 2 % tormenta) son la red de
-//     seguridad que impide que una línea base débil oculte una regresión (R9).
+//     son la red de seguridad que impide que una línea base débil oculte una
+//     regresión (R9). Hay DOS capes de RSS con nombre distinto (T4): el
+//     residente `rss_max_mb` (50 MB, intacto) y el propio del one-shot en
+//     frío `rss_once_max_mb` (46 MB, fijado con el pico medido a escala
+//     completa); CPU < 1 % reposo / < 2 % tormenta.
 //   - Los capes y el margen viven en config (resbudget.*, §7) y se pueden
 //     pisar por env para iterar: NUNCA hardcoded en el test.
 //
@@ -36,7 +39,12 @@ import (
 // (aserción primaria) del presupuesto (§9.4, R9). Los defaults del diseño
 // viven en internal/config (ResbudgetConfig); env los puede pisar.
 type Caps struct {
-	RSSMaxMB        float64 // RSS pico < 50 MB (resbudget.rss_max_mb)
+	RSSMaxMB float64 // RSS pico RESIDENTE < 50 MB (resbudget.rss_max_mb; intacto)
+	// RSSOnceMaxMB: cap PROPIO del one-shot en frío (resbudget.rss_once_max_mb,
+	// §9.4/T4) — un proceso que escanea el árbol completo una vez y muere. Se
+	// fijó con el pico MEDIDO a escala completa + ~7 % de margen; separado del
+	// residente para no diluir su red de seguridad.
+	RSSOnceMaxMB    float64
 	CPUIdlePercent  float64 // CPU < 1 % de un núcleo en reposo (resbudget.cpu_idle_percent)
 	CPUStormPercent float64 // CPU < 2 % bajo tormenta de eventos (resbudget.cpu_storm_percent)
 	RSSMargin       float64 // margen relativo contra línea base (resbudget.rss_margin, default 1.25)
@@ -76,6 +84,7 @@ func CapsFromEnv(base Caps) (Caps, []string) {
 	}
 	for _, p := range []pair{
 		{"AGENTWATCH_RSS_CAP_MB", &out.RSSMaxMB},
+		{"AGENTWATCH_RSS_ONCE_CAP_MB", &out.RSSOnceMaxMB},
 		{"AGENTWATCH_CPU_REST_CAP", &out.CPUIdlePercent},
 		{"AGENTWATCH_CPU_STORM_CAP", &out.CPUStormPercent},
 		{"AGENTWATCH_RSS_MARGIN", &out.RSSMargin},

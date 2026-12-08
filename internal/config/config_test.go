@@ -55,6 +55,11 @@ func TestDefaultsDelDiseño(t *testing.T) {
 	if c.Resbudget.RSSMaxMB != 50 || c.Resbudget.CPUIdlePercent != 1 || c.Resbudget.CPUStormPercent != 2 || c.Resbudget.RSSMargin != 1.25 {
 		t.Errorf("resbudget defaults = %+v, want 50/1/2/1.25 (§9.4)", c.Resbudget)
 	}
+	// T4: el cap del one-shot en frío es un tope PROPIO, fijado con el pico
+	// medido a escala completa (§9.4); el residente (50) no se toca.
+	if c.Resbudget.RSSOnceMaxMB != 46 {
+		t.Errorf("resbudget.rss_once_max_mb = %v, want 46 (T4: pico one-shot medido + ~7 %%)", c.Resbudget.RSSOnceMaxMB)
+	}
 	if c.Paths.PathPolicy != "hash" {
 		t.Errorf("paths.path_policy default = %q, want hash (v1.6: sin rutas en el export, como hoy)", c.Paths.PathPolicy)
 	}
@@ -241,5 +246,25 @@ reconcile_enabled = false
 	// Con reconcile desactivado el intervalo puede quedar sin sentido.
 	if c.Watcher.ReconcileInterval.D() != 60*time.Second {
 		t.Fatalf("interval default perdido: %v", c.Watcher.ReconcileInterval)
+	}
+}
+
+// TestResbudgetRoundTrip (T4): rss_once_max_mb se CARGA del TOML (no se
+// degrada a default) y el residente conserva el suyo; el default del
+// one-shot solo aplica si la clave falta. Un valor no positivo es error
+// claro (D8), como el resto de caps.
+func TestResbudgetRoundTrip(t *testing.T) {
+	c, err := Load(writeCfg(t, "[resbudget]\nrss_once_max_mb = 55.5\n"))
+	if err != nil {
+		t.Fatalf("rss_once_max_mb válido rechazado: %v", err)
+	}
+	if c.Resbudget.RSSOnceMaxMB != 55.5 {
+		t.Errorf("rss_once_max_mb = %v, want 55.5 (round-trip TOML→struct)", c.Resbudget.RSSOnceMaxMB)
+	}
+	if c.Resbudget.RSSMaxMB != 50 {
+		t.Errorf("rss_max_mb (residente) cambió a %v al cargar el one-shot, want 50 intacto", c.Resbudget.RSSMaxMB)
+	}
+	if _, err := Load(writeCfg(t, "[resbudget]\nrss_once_max_mb = 0\n")); err == nil {
+		t.Error("rss_once_max_mb = 0 aceptado (D8: los caps no se degradan en silencio)")
 	}
 }

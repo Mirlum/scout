@@ -24,9 +24,15 @@ package resbudget
 //     D) corrida larga con N ciclos de reconciliación → RSS estable
 //        (delta < 5 MB, tendencia no creciente) y pico bajo los caps.
 //   - Aserción DUAL (R9): margen relativo (primario) + capes absolutos de
-//     red de seguridad (RSS < 50 MB, CPU < 1 % reposo / < 2 % tormenta).
-//     Capes/márgenes en config (resbudget.*) pisables por env; NADA
-//     hardcoded aquí.
+//     red de seguridad. DOS capes de RSS con nombre distinto (T4): el
+//     residente 50 MB (`resbudget.rss_max_mb`, INTACTO) para reposo/
+//     tormenta/ciclos y el pico global, y el PROPIO del one-shot en frío
+//     46 MB (`resbudget.rss_once_max_mb`, fijado con el pico medido 42.7 MB
+//     a escala completa + ~7 %) para el escenario A. CPU < 1 % reposo /
+//     < 2 % tormenta. Capes/márgenes en config (resbudget.*) pisables por
+//     env; NADA hardcoded aquí.
+//   - TestEscaladoPicoAcotado (T5): el pico one-shot 1/10 → 1/5 crece de
+//     forma ACOTADA (medido 22.1 → 25.6 MB, margen fijo 8 MB).
 //
 // Duraciones: defaults CI-friendly (las ventanas 60/120 s de §9.4 se activan
 // con AGENTWATCH_RESBUDGET_FULL=1; ajustables por env).
@@ -491,6 +497,7 @@ func TestResourceBudget(t *testing.T) {
 	rb := config.Defaults().Resbudget
 	caps, envAplicada := CapsFromEnv(Caps{
 		RSSMaxMB:           rb.RSSMaxMB,
+		RSSOnceMaxMB:       rb.RSSOnceMaxMB,
 		CPUIdlePercent:     rb.CPUIdlePercent,
 		CPUStormPercent:    rb.CPUStormPercent,
 		RSSMargin:          rb.RSSMargin,
@@ -522,8 +529,9 @@ func TestResourceBudget(t *testing.T) {
 	// del diseño (AGENTWATCH_RESBUDGET_SCALE=1/1 en ci.yml): con la
 	// optimización del estado de dedup H1 (v1.5: Save en streaming + cap
 	// global a escala Store + rebuild de mapas — ver README) el presupuesto
-	// RSS < 50 MB SÍ se sostiene a escala completa (medido 40.1 MB pico
-	// global en Windows, escalado PLANO: media-escala 39.6 ≈ completa 40.1).
+	// RSS < 50 MB SÍ se sostiene a escala completa (medido 40.1 MB en v1.5;
+	// re-medido 42.7 MB el 8-dic-2026, escalado PLANO: media-escala 42.8 ≈
+	// completa 42.7; el one-shot tiene además su cap propio de 46 MB, T4).
 	// Aserción DUAL intacta (R9): margen relativo ×1.25 + cap absoluto.
 	const designSlugs, designLineas = 50, 2000
 	slugs, lineas := designSlugs/10, designLineas/10
@@ -574,10 +582,14 @@ func TestResourceBudget(t *testing.T) {
 	}
 	durA := time.Since(t0) / 2
 	globalPeak = max(globalPeak, peakA)
-	t.Logf("A one-shot árbol grande: %s/corrida, rss_peak=%.1f MB (base media-escala %.1f MB)", durA, peakA, rssHalfBase)
+	t.Logf("A one-shot árbol grande: %s/corrida, rss_peak=%.1f MB (cap one-shot %.0f MB; base media-escala %.1f MB)",
+		durA, peakA, caps.RSSOnceMaxMB, rssHalfBase)
+	// T4: el one-shot en frío aserta contra SU cap (medido a escala completa +
+	// ~7 % de margen). El residente de 50 MB queda para reposo/tormenta/
+	// ciclos y el pico global; la aserción DUAL (margen + cap) sigue intacta.
 	assertDual(t, Assertion{
 		Scenario: "escenario A: one-shot sobre árbol grande", Metric: "rss_peak_mb", Unit: "MB",
-		Measured: peakA, Base: rssHalfBase, Margin: caps.RSSMargin, Cap: caps.RSSMaxMB, BaseWeak: rssWeak,
+		Measured: peakA, Base: rssHalfBase, Margin: caps.RSSMargin, Cap: caps.RSSOnceMaxMB, BaseWeak: rssWeak,
 	})
 
 	// ---- Residente para reposo (C) y tormenta (B) ----
@@ -714,8 +726,81 @@ func TestResourceBudget(t *testing.T) {
 
 	t.Logf("REPORTE resbudget (%s): bases minimal=%.1f MB media=%.1f MB cpu_idle=%.2f%% | A once=%.1fs rss=%.1f MB | "+
 		"C reposo cpu=%.2f%% rss_delta=%.2f MB | B tormenta cpu=%.2f%% rss=%.1f MB | "+
-		"D %d ciclos rss_min %.1f→%.1f MB (delta %.2f) | global rss=%.1f MB | caps rss<%.0f MB, cpu<%.1f%%/%.1f%%, margen rss×%.2f, cpu+%.2f pts",
+		"D %d ciclos rss_min %.1f→%.1f MB (delta %.2f) | global rss=%.1f MB | caps one-shot<%.0f MB, residente<%.0f MB, cpu<%.1f%%/%.1f%%, margen rss×%.2f, cpu+%.2f pts",
 		PlatformString(), base.RSSPeakMB, rssHalfBase, base.CPUIdlePct, durA.Seconds(), peakA,
 		avgIdle, deltaIdle, avgStorm, peakStorm, ciclos, fMin, lMin, deltaMin, globalPeak,
-		caps.RSSMaxMB, caps.CPUIdlePercent, caps.CPUStormPercent, caps.RSSMargin, caps.CPUMarginPoints)
+		caps.RSSOnceMaxMB, caps.RSSMaxMB, caps.CPUIdlePercent, caps.CPUStormPercent, caps.RSSMargin, caps.CPUMarginPoints)
+}
+
+// escaladoMargenMB es el margen ADITIVO fijo del test de escalado (§9.4/T5):
+// pico(1/5) ≤ pico(1/10) + escaladoMargenMB. MEDIDO en este runner (tras
+// calentar, ver abajo): 1/10 = 22.1 MB, 1/5 = 25.6 MB → delta +3.5 MB al
+// duplicar el árbol de 5.9 → 23.8 MB. 8 MB da ~2× de holgura sobre ese
+// delta (el working set es ruidoso entre corridas) y sigue siendo MENOS que
+// el tamaño del árbol que se duplica (23.8 MB): si el pico creciera con el
+// input —p. ej. volver a materializar el estado de dedup en memoria— el
+// salto lo supera y el test salta.
+const escaladoMargenMB = 8.0
+
+// TestEscaladoPicoAcotado (T5, §9.4): el pico del one-shot crece de forma
+// ACOTADA al duplicar el árbol del generador §9.4 — 1/10 (½ de 1/5) vs 1/5
+// del árbol completo, en el MISMO runner y con el MISMO binario real. Mide
+// ×2 corridas por escala (el working set es ruidoso) y toma el máximo.
+//
+// Por qué debe ser plano: el coste del pico es el ESCANEO (streaming línea a
+// línea, buckets acotados) y el estado de dedup H1 vive POR FILAS en SQLite
+// (v1.10), no en un documento en memoria; duplicar fuentes no duplica el
+// working set. La aserción es el detector de que eso sigue siendo cierto: si
+// alguien vuelve a materializar el estado de todas las fuentes, 1/5 lo paga
+// y el margen fijo salta.
+func TestEscaladoPicoAcotado(t *testing.T) {
+	if testing.Short() {
+		t.Skip("test de escalado omitido en -short (medición en tiempo real)")
+	}
+	bin := buildBinario(t)
+	const designSlugs, designLineas, sesionesPorSlug = 50, 2000, 20
+
+	medirEscala := func(num, den int, etiqueta string) (float64, float64, int) {
+		t.Helper()
+		slugs := max(designSlugs*num/den, 2)
+		lineas := max(designLineas*num/den, 4)
+		home, _, _ := runDirs(t)
+		writeTestConfig(t, home)
+		treeBytes := generarArbolClaudeCode(t, home, slugs, sesionesPorSlug, lineas)
+		// Calentamiento DESCARTADO: la PRIMERA ejecución del binario recién
+		// compilado paga la carga del ejecutable en el working set (medido:
+		// 59.7 MB en frío vs ~29 MB en caliente para el MISMO árbol de
+		// 5.9 MB). Sin calentar, el orden de las escalas decidiría el
+		// resultado y el test mediría el file cache, no el escalado.
+		_, _, _ = runOnceChild(t, bin, home, 10*time.Minute)
+		peak := 0.0
+		for i := 0; i < 2; i++ { // ×2: pico robusto ante el ruido del working set
+			_, p, _ := runOnceChild(t, bin, home, 10*time.Minute)
+			peak = max(peak, p)
+		}
+		mb := float64(treeBytes) / (1 << 20)
+		t.Logf("escalado %s: %d slugs × %d sesiones × %d líneas = %d sesiones, %.1f MB → rss_peak=%.1f MB",
+			etiqueta, slugs, sesionesPorSlug, lineas, slugs*sesionesPorSlug, mb, peak)
+		return peak, mb, slugs * sesionesPorSlug
+	}
+
+	peak10, mb10, ses10 := medirEscala(1, 10, "1/10")
+	peak5, mb5, ses5 := medirEscala(1, 5, "1/5")
+
+	// El árbol 1/5 es EXACTAMENTE el doble (slugs y líneas) — precondición
+	// del detector: si no, el margen fijo no hablaría de escalado.
+	if ses5 != 2*ses10 || mb5 < 1.8*mb10 {
+		t.Fatalf("precondición de escalado rota: 1/10=%d sesiones/%.1f MB, 1/5=%d sesiones/%.1f MB (1/5 debe ser ×2)",
+			ses10, mb10, ses5, mb5)
+	}
+
+	limite := peak10 + escaladoMargenMB
+	t.Logf("ESCALADO (%s): pico 1/10=%.1f MB (%.1f MB de árbol) → 1/5=%.1f MB (%.1f MB de árbol), "+
+		"delta=%+.1f MB, margen fijo=%.1f MB → límite %.1f MB",
+		PlatformString(), peak10, mb10, peak5, mb5, peak5-peak10, escaladoMargenMB, limite)
+	if peak5 > limite {
+		t.Errorf("escalado NO acotado: pico 1/5 (%.1f MB) > pico 1/10 (%.1f MB) + %.1f MB = %.1f MB. "+
+			"Duplicar el árbol duplicó el working set — ¿se volvió a materializar el estado de dedup en memoria? (§9.4/T5)",
+			peak5, peak10, escaladoMargenMB, limite)
+	}
 }

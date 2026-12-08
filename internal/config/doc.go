@@ -40,7 +40,8 @@ package config
 //	# dedup_state_total_cap = 32768    # H1/§9.4: cap GLOBAL del estado (todas las fuentes)
 //
 //	[resbudget]
-//	# rss_max_mb = 50.0           # §9.4/R9: topes duros del presupuesto
+//	# rss_max_mb = 50.0           # §9.4/R9: cap RESIDENTE (intacto)
+//	# rss_once_max_mb = 46.0      # §9.4/T4: cap PROPIO del one-shot en frío
 //	# cpu_idle_percent = 1.0
 //	# cpu_storm_percent = 2.0
 //	# rss_margin = 1.25
