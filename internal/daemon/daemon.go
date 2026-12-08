@@ -203,9 +203,12 @@ func Run(ctx context.Context, opts Options) error {
 		log.Warn("daemon: limpieza de cursors heredados falló (los rowids se re-derivan igual)", "err", err.Error())
 	}
 
-	// Estado de dedup persistido (H1; §6.2: sin CWD en claro) con cap por
-	// fuente y cap GLOBAL a escala Store (v1.5 §9.4).
-	dedup := aggregate.NewDedupStateStore(filepath.Join(ps.Datadir, "parser_state.json"),
+	// Estado de dedup persistido POR FILAS en el buffer (H1, §5 v1.5 —
+	// Encargo re-acotado 5; ya no parser_state.json) con cap por fuente y
+	// cap GLOBAL a escala Store (v1.5 §9.4). Load migra el JSON legado si
+	// existe; la carga del estado es POR DEMANDA (State por fuente en el
+	// ciclo — O(estado activo), no O(histórico)).
+	dedup := aggregate.NewDedupStateStore(st, filepath.Join(ps.Datadir, "parser_state.json"),
 		cfg.Aggregate.DedupStateCap, cfg.Aggregate.DedupStateTotalCap)
 	descartado, err := dedup.Load()
 	if err != nil {

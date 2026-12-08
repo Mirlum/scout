@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -183,8 +184,10 @@ func (d *Daemon) ciclo(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("daemon: last_reconcile: %w", err)
 	}
 	d.log.Logger().Info("daemon: ciclo completo", "muestras", totalSamples, "harnesses", len(d.pipelines))
-	// El Save es streaming (una fuente por Encode, aggregate): el tiempo
-	// queda en el log (nivel debug) para la auditoría del presupuesto §9.4.
+	// El estado de dedup se escribe POR LOTES (dif incremental por fuente)
+	// en cada Ingest — Save aquí solo remata el residual y devuelve el
+	// primer error del ciclo (el Save streaming del JSON que reemplaza ya
+	// no materializa nada: no hay árbol que serializar, Encargo re-acotado 5).
 	t0 := time.Now()
 	err := d.dedup.Save()
 	d.log.Logger().Debug("daemon: estado de dedup persistido",
@@ -273,6 +276,7 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 		return 0, fmt.Errorf("daemon: listando fuentes: %w", err)
 	}
 	relToFuente := map[string]string{}
+	prevInodes := map[string]string{} // rel → file-id del cursor heredado
 	for _, rel := range rels {
 		fuente := slugHash + "/" + rel
 		relToFuente[rel] = fuente
@@ -287,6 +291,7 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 				}
 				opts.Cursors[rel] = off
 			}
+			prevInodes[rel] = row.Inode
 		}
 		if st, cwd := d.dedup.State(fuente); st != nil {
 			if opts.States == nil {
@@ -300,6 +305,33 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 	res, err := hp.jsonl.Scan(slugDir, now, hp.redactor, opts)
 	if err != nil {
 		return 0, fmt.Errorf("daemon: jsonl scan: %w", err)
+	}
+
+	// FILE-ID (Encargo re-acotado 5, punto 6): un cursor heredado con un
+	// file-id DISTINTO al observado ahora significa que el archivo NO es la
+	// continuación del transcript (delete + recreate — el file-id nativo de
+	// Windows/NTFS lo detecta): el offset del cursor caería A MITAD del
+	// archivo nuevo y el estado heredado no aplica → re-parse COMPLETO con
+	// estado fresco para esas fuentes (una sola vez; el cursor se re-deriva
+	// y el file-id queda actualizado). El dedup sigue limpio por la dif del
+	// Ingest (los ids del estado anterior se borran por filas).
+	var resets []string
+	for rel, ino := range res.Inodes {
+		if prev := prevInodes[rel]; prev != "" && ino != "" && prev != ino {
+			resets = append(resets, rel)
+		}
+	}
+	if len(resets) > 0 {
+		sort.Strings(resets)
+		for _, rel := range resets {
+			delete(opts.Cursors, rel)
+			delete(opts.States, rel)
+		}
+		if res, err = hp.jsonl.Scan(slugDir, now, hp.redactor, opts); err != nil {
+			return 0, fmt.Errorf("daemon: jsonl scan (re-parse por file-id nuevo): %w", err)
+		}
+		d.log.Logger().Debug("daemon: file-id nuevo en fuentes del target — re-parse completo con estado fresco",
+			"harness", hp.man.Harness, "fuentes", len(resets))
 	}
 
 	deltas, baselines := d.deltasDe(ctx, res.Samples)

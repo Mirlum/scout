@@ -392,6 +392,16 @@ func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (Compac
 			return lerr
 		}
 
+		// (3b-dedup) fuentes del estado de dedup sin toque desde el mismo
+		// cutoff (v1.5 del esquema — Encargo re-acotado 5): una fuente del
+		// almacén se toca en cada pasada que la escanea — una fila vieja es
+		// de una fuente muerta (transcript eliminado). La política FIFO/
+		// consolidación NO cambia: esto libera las FILAS huérfanas de la
+		// tabla nueva con la MISMA retención que agents/locations.
+		if _, err := s.PruneDedupStale(tx, agentCutoff); err != nil {
+			return err
+		}
+
 		// (3c) sync_outbox: en hito 1 se llena con todo lo push-able y se
 		// recorta a los últimos outbox_days no enviados (§5; sin central,
 		// sent_at queda NULL).

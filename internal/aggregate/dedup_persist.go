@@ -1,6 +1,9 @@
-// persistedJSONLState: forma persistida del estado de dedup (H1) SIN el CWD
-// en claro (§6.2: "jamás persistido en claro (viaja solo por redact)") — el
-// CWD se retiene solo en memoria del daemon entre pasadas.
+// persistedJSONLState: forma persistida LEGADA del estado de dedup (H1)
+// SIN el CWD en claro (§6.2: "jamás persistido en claro (viaja solo por
+// redact)") — el CWD se retiene solo en memoria del daemon entre pasadas.
+// Desde el Encargo re-acotado 5 (§5 v1.5) el almacén es SQLite POR FILAS;
+// esta shape queda SOLO para la MIGRACIÓN del parser_state.json legado
+// (aggregate.DedupStateStore.Load) — se lee, nunca se escribe.
 package aggregate
 
 import (
@@ -20,26 +23,6 @@ type persistedJSONLState struct {
 	SessionID     string                      `json:"session_id,omitempty"`
 	SpawnedAgents map[string]struct{}         `json:"spawned_agents,omitempty"`
 	ToolCalls     int                         `json:"tool_calls"`
-}
-
-func fromState(st *parse.JSONLSourceState) persistedJSONLState {
-	if st == nil {
-		return persistedJSONLState{}
-	}
-	usage := make(map[string]parse.JSONLUsage, len(st.Usage))
-	for k, v := range st.Usage {
-		usage[k] = v
-	}
-	spawned := make(map[string]struct{}, len(st.SpawnedAgents))
-	for k := range st.SpawnedAgents {
-		spawned[k] = struct{}{}
-	}
-	return persistedJSONLState{
-		Fuente: st.Fuente, Usage: usage,
-		FirstSeenMS: st.FirstSeenMS, LastSeenMS: st.LastSeenMS,
-		LastTimestamp: st.LastTimestamp, Model: st.Model, Version: st.Version,
-		SessionID: st.SessionID, SpawnedAgents: spawned, ToolCalls: st.ToolCalls,
-	}
 }
 
 func (p persistedJSONLState) toState() *parse.JSONLSourceState {

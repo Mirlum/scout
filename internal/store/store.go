@@ -15,12 +15,17 @@ import (
 )
 
 // SchemaVersion es la versión del esquema consolidado del buffer (§5):
-// tablas de contrato + auxiliar interna + agent_locations (v1.6, LOCAL-ONLY).
+// tablas de contrato + auxiliar interna + agent_locations (v1.6, LOCAL-ONLY)
+// + dedup_sources/dedup_state (v1.5 del esquema — Encargo re-acotado 5: el
+// estado de dedup H1 vive POR FILAS en el buffer, ya no como documento JSON
+// parser_state.json).
 // Se verifica al abrir con error claro si desajusta. La migración 1.2 → 1.3
-// (solo añade agent_locations) y la 1.3 → 1.4 (re-key del contrato de
-// identidad, Encargo 7/I4) se aplican en la apertura del escritor; los
-// lectores toleran buffers 1.2 aún sin migrar.
-const SchemaVersion = "1.4"
+// (solo añade agent_locations), la 1.3 → 1.4 (re-key del contrato de
+// identidad, Encargo 7/I4) y la 1.4 → 1.5 (solo añade las tablas de dedup;
+// los DATOS llegan por la migración del JSON legado en el arranque del
+// daemon, internal/aggregate) se aplican en la apertura del escritor; los
+// lectores toleran buffers 1.2/1.3/1.4 aún sin migrar.
+const SchemaVersion = "1.5"
 
 // busyTimeoutMs: default del diseño (§5, §7): la CLI abre mode=ro con
 // busy_timeout 2000 ms; el escritor también lo respeta.
@@ -35,6 +40,7 @@ const busyTimeoutMs = 2000
 var ContractTables = []string{
 	"meta", "agents", "samples", "samples_rollup", "cursors",
 	"commands", "sync_outbox", "schema_observations", "agent_locations",
+	"dedup_sources", "dedup_state",
 }
 
 // ddl del buffer, EXACTO al §5 del diseño (v1.7): meta, agents (contrato de
@@ -145,6 +151,49 @@ CREATE TABLE IF NOT EXISTS agent_locations (
   display_name      TEXT NOT NULL,     -- nombre legible: '<carpeta-del-proyecto> <id-corto-de-sesión>' (p. ej. 'mi-proyecto b3f5F'); el título de la sesión NO se usa (contenido derivado del prompt, v1.6)
   updated_at        INTEGER NOT NULL   -- epoch ms
 );
+
+-- LOCAL-ONLY (v1.5 del esquema — Encargo re-acotado 5): estado de dedup H1
+-- POR FILAS (ya no el documento JSON parser_state.json). FUERA del contrato
+-- de sync: jamás en samples, attrs, sync_outbox, cursors ni export. La
+-- escritura es incremental (lote por fuente — dif de la pasada contra el
+-- estado previo: upserts de ids nuevos/cambiados + deletes de evictados;
+-- JAMÁS se materializa el árbol completo — hereda la garantía del Save
+-- streaming que reemplaza) y la CARGA es por fuente bajo demanda
+-- (O(estado activo), no O(histórico): solo se lee lo que el ciclo toca).
+-- El CWD del estado JAMÁS se persiste (§6.2: viaja solo por redact — hoy
+-- solo en memoria del daemon entre pasadas). Filas por (fuente, id): el
+-- dedup H1 es por message.id DENTRO de una fuente; la consolidación FIFO
+-- del cap (internal/aggregate) es por id. Fuente = la MISMA clave segura
+-- de cursors.fuente (C4, v2 del formato legado): el estado viaja con su
+-- cursor.
+CREATE TABLE IF NOT EXISTS dedup_sources (
+  fuente        TEXT PRIMARY KEY,  -- fuente-segura (misma clave que cursors.fuente, C4)
+  first_seen_ms INTEGER NOT NULL,  -- epoch ms de la primera línea de la fuente
+  last_seen_ms  INTEGER NOT NULL,  -- epoch ms de la última (orden de actividad para el cap GLOBAL)
+  last_timestamp TEXT,              -- ISO 8601 cruda de la última línea con timestamp
+  model         TEXT,              -- último modelo visto (allowlist)
+  version       TEXT,              -- versión del CLI del harness (insumo de drift, H3)
+  session_id    TEXT,              -- id de sesión nativo (allowlist)
+  tool_calls    INTEGER NOT NULL DEFAULT 0,  -- bloques tool_use (SOLO conteo)
+  spawned       TEXT,              -- JSON array de agentIds sembrados (H2: ids nativos, sin contenido)
+  next_ord      INTEGER NOT NULL DEFAULT 0,  -- secuencia FIFO por fuente (ord de la próxima entrada)
+  updated_at    INTEGER NOT NULL   -- epoch ms del último toque (retención/poda de fuentes dormidas, §6.1)
+);
+-- filas de usage dedupado por (fuente, message.id): ÚLTIMO valor gana (H1).
+-- '__consolidated__' es la entrada sintética del cap (suma de evictados —
+-- los totales acumulados quedan EXACTOS, ver internal/aggregate).
+CREATE TABLE IF NOT EXISTS dedup_state (
+  fuente        TEXT NOT NULL,
+  id            TEXT NOT NULL,     -- message.id (H1) o '__consolidated__'
+  input_tokens      INTEGER NOT NULL DEFAULT 0,
+  output_tokens     INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,   -- cache_read_input_tokens (H3)
+  cache_creation_tokens INTEGER NOT NULL DEFAULT 0, -- cache_creation_input_tokens (H3)
+  ord           INTEGER NOT NULL,  -- orden FIFO dentro de la fuente (frente = MIN(ord))
+  PRIMARY KEY (fuente, id)
+);
+-- el frente del FIFO por fuente (evicción del cap: ORDER BY ord LIMIT n).
+CREATE INDEX IF NOT EXISTS idx_dedup_state_ord ON dedup_state(fuente, ord);
 `
 
 // Modo de apertura del buffer (§5, D5).
@@ -276,13 +325,18 @@ func (s *Store) init() error {
 	switch v {
 	case SchemaVersion:
 		// Versión vigente.
-	case "1.2", "1.3":
-		// MIGRACIÓN (v1.6/v1.7): 1.2 → 1.3 añade la tabla agent_locations
-		// (CREATE TABLE IF NOT EXISTS del DDL, abajo). 1.3 → 1.4 (y 1.2 →
-		// 1.4 directo) re-key-ea el contrato de identidad (Encargo 7/I4):
-		// filas legacy 'harness:<fuente-segura>:<nativo>' →
+	case "1.2", "1.3", "1.4":
+		// MIGRACIÓN (v1.6/v1.7/v1.5-esquema): 1.2 → 1.3 añade la tabla
+		// agent_locations (CREATE TABLE IF NOT EXISTS del DDL, abajo). 1.3 →
+		// 1.4 (y 1.2 → 1.4 directo) re-key-ea el contrato de identidad
+		// (Encargo 7/I4): filas legacy 'harness:<fuente-segura>:<nativo>' →
 		// 'harness:<nativo>', fusionando duplicados SIN perder muestras.
-		// Ningún otro dato de las tablas existentes se toca ni reescribe.
+		// 1.4 → 1.5 (Encargo re-acotado 5) solo AÑADE las tablas dedup_
+		// sources/dedup_state (DDL idempotente, abajo): ningún dato
+		// existente se toca; los DATOS del estado de dedup legado llegan por
+		// la migración de parser_state.json en el arranque del daemon
+		// (internal/aggregate, Load). Ningún otro dato de las tablas
+		// existentes se toca ni reescribe.
 	default:
 		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
@@ -290,7 +344,8 @@ func (s *Store) init() error {
 		return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
 	}
 	if v != SchemaVersion {
-		// Migración aplicada: identidad (I4) y registro de la versión nueva.
+		// Migración aplicada: identidad (I4, solo buffers pre-1.4) y registro
+		// de la versión nueva.
 		if v == "1.2" {
 			// El DDL idempotente NO añade columnas a una tabla existente:
 			// un buffer 1.2 puede carecer de las columnas que v1.5/v1.6
@@ -356,10 +411,12 @@ func ensureAgentCols(db *sql.DB) error {
 }
 
 // verifyVersion verifica schema_version en un lector (error claro si
-// desajusta o falta). Tolerante con buffers "1.2"/"1.3" AÚN sin migrar
-// (v1.6/v1.7: la migración corre en el escritor): las lecturas de
-// agent_locations toleran la tabla ausente (LoadAgentLocations) y los ids
-// legacy se presentan tal cual hasta que el escritor re-key-ee (I4).
+// desajusta o falta). Tolerante con buffers "1.2"/"1.3"/"1.4" AÚN sin migrar
+// (v1.6/v1.7/Encargo re-acotado 5: la migración corre en el escritor): las
+// lecturas de agent_locations toleran la tabla ausente (LoadAgentLocations)
+// y los ids legacy se presentan tal cual hasta que el escritor re-key-ee (I4).
+// Las tablas dedup_* son de ESCRITURA (solo el daemon las toca): un lector
+// nunca las consulta.
 func (s *Store) verifyVersion() error {
 	var v string
 	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v)
@@ -368,7 +425,7 @@ func (s *Store) verifyVersion() error {
 		return fmt.Errorf("store: buffer %s sin schema_version en meta (§5)", s.path)
 	case err != nil:
 		return fmt.Errorf("store: leyendo schema_version de %s: %w", s.path, err)
-	case v != SchemaVersion && v != "1.2" && v != "1.3":
+	case v != SchemaVersion && v != "1.2" && v != "1.3" && v != "1.4":
 		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
 	return nil

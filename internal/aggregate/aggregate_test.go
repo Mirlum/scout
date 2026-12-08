@@ -11,6 +11,7 @@ import (
 
 	"agentwatch/internal/harness/model"
 	"agentwatch/internal/harness/parse"
+	"agentwatch/internal/store"
 )
 
 func mkSample(agentID string, ts int64, in, out int64, cost float64, hasCost bool) model.Sample {
@@ -166,12 +167,39 @@ func mkState(fuente string, prefix string, turns int) *parse.JSONLSourceState {
 	return st
 }
 
+// openDedupStore abre un buffer temporal (el almacén POR FILAS del estado
+// de dedup, §5 v1.5) y el store encima. legacyPath vacío = sin legado.
+func openDedupStore(t *testing.T, dir string) (*store.Store, *DedupStateStore) {
+	t.Helper()
+	s, err := store.Open(filepath.Join(dir, "buffer.db"), store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, nil
+}
+
+func newDedup(t *testing.T, dir string, cap, totalCap int) (*store.Store, *DedupStateStore) {
+	t.Helper()
+	s, _ := openDedupStore(t, dir)
+	return s, NewDedupStateStore(s, "", cap, totalCap)
+}
+
+// totalesDe suma el usage de un estado (el invariante EXACTO del golden).
+func totalesDe(st *parse.JSONLSourceState) parse.JSONLUsage {
+	var total parse.JSONLUsage
+	for _, u := range st.Usage {
+		total = total.Add(u)
+	}
+	return total
+}
+
 // TestCapDelEstadoDedupConsolidacion: con cap, las entradas más viejas se
 // CONSOLIDAN (no se pierden): los totales acumulados quedan EXACTOS y la
 // memoria queda acotada a O(cap).
 func TestCapDelEstadoDedupConsolidacion(t *testing.T) {
 	dir := t.TempDir()
-	d := NewDedupStateStore(filepath.Join(dir, "parser_state.json"), 8, 0)
+	_, d := newDedup(t, dir, 8, 0)
 
 	// La fuente devuelta por Ingest es la clave del mapa de states: usar la
 	// MISMA clave (fuente-segura, C4).
@@ -189,46 +217,81 @@ func TestCapDelEstadoDedupConsolidacion(t *testing.T) {
 		t.Fatalf("usage = %d entradas, want ≤ cap 8 (memoria acotada)", len(st.Usage))
 	}
 	// Totales EXACTOS: consolidación = suma asociativa, nada se pierde.
-	total := parse.JSONLUsage{}
-	for _, u := range st.Usage {
-		total = total.Add(u)
-	}
-	if total.InputTokens != 120 || total.OutputTokens != 60 {
-		t.Fatalf("totales tras consolidación = %+v, want 120/60 (la consolidación NO pierde métricas)", total)
+	if got := totalesDe(st); got.InputTokens != 120 || got.OutputTokens != 60 {
+		t.Fatalf("totales tras consolidación = %+v, want 120/60 (la consolidación NO pierde métricas)", got)
 	}
 	// La entrada consolidada existe.
 	if _, ok := st.Usage[ConsolidatedKey]; !ok {
 		t.Fatal("falta la entrada consolidada (los evictados deben sumarse, no desaparecer)")
 	}
+	// El ALMACÉN por filas quedó igual de acotado y con totales exactos:
+	// un reinicio (nueva instancia sobre el MISMO buffer) recarga el estado
+	// consolidado por filas — nada se pierde entre el archivo y las filas.
+	d2 := NewDedupStateStore(storeOf(t, dir), "", 512, 0)
+	stR, _ := d2.State(fuente)
+	if stR == nil {
+		t.Fatal("el estado no sobrevivió en las filas del buffer")
+	}
+	if len(stR.Usage) != len(st.Usage) {
+		t.Fatalf("filas recargadas = %d, want %d (el almacén replica el estado acotado)", len(stR.Usage), len(st.Usage))
+	}
+	if got := totalesDe(stR); got != totalesDe(st) {
+		t.Fatalf("totales de las filas = %+v, want %+v", got, totalesDe(st))
+	}
 }
 
-// TestEstadoDedupPersisteSinCWD: el estado se persiste SIN el CWD en claro
-// (§6.2: "viaja solo por redact") y se recarga funcional.
-func TestEstadoDedupPersisteSinCWD(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "parser_state.json")
-	d := NewDedupStateStore(path, 512, 0)
-	st := &parse.JSONLSourceState{
-		Fuente: "f1", Usage: map[string]parse.JSONLUsage{"msg_1": {InputTokens: 10}},
-		CWD: "C:/Users/dev/CLIENTES/acme-corp", // jamás en el JSON persistido
-	}
-	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{"f1": st}}, nil)
-	if err := d.Save(); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(path)
+// storeOf abre el buffer existente de dir como una nueva instancia
+// (reinicio simulado).
+func storeOf(t *testing.T, dir string) *store.Store {
+	t.Helper()
+	s, err := store.Open(filepath.Join(dir, "buffer.db"), store.ModeWriter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contains(string(raw), "CLIENTES") || contains(string(raw), "acme-corp") || contains(string(raw), "/Users/dev") {
-		t.Fatalf("CWD en claro en el estado persistido (§6.2): %s", raw)
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+// TestEstadoDedupPersisteSinCWD: el estado NO lleva el CWD en claro en el
+// almacén por filas (§6.2: "viaja solo por redact") — la tabla no tiene ni
+// siquiera columna para él — y se recarga funcional (el daemon re-inyecta
+// el CWD de memoria vía cwdCache; tras reinicio lo restaura la próxima
+// línea con cwd).
+func TestEstadoDedupPersisteSinCWD(t *testing.T) {
+	dir := t.TempDir()
+	s, d := newDedup(t, dir, 512, 0)
+	st := &parse.JSONLSourceState{
+		Fuente: "f1", Usage: map[string]parse.JSONLUsage{"msg_1": {InputTokens: 10}},
+		CWD: "C:/Users/dev/CLIENTES/acme-corp", // jamás en el almacén
 	}
-	// Recarga: el estado vuelve sin CWD; el daemon lo re-inyecta de memoria
-	// vía cwdCache.
-	d2 := NewDedupStateStore(path, 512, 0)
-	if _, err := d2.Load(); err != nil {
-		t.Fatal(err)
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{"f1": st}}, nil)
+	// Barrido de la tabla nueva: el CWD en claro NO está en NINGUNA fila.
+	for _, table := range []string{"dedup_sources", "dedup_state"} {
+		rows, err := s.DB().Query(`SELECT * FROM ` + table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			cols, _ := rows.Columns()
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			for i, v := range vals {
+				if b, ok := v.([]byte); ok && contains(string(b), "acme-corp") {
+					t.Fatalf("CWD en claro en %s (columna %s, §6.2): %s", table, cols[i], b)
+				}
+			}
+		}
+		rows.Close()
 	}
+	// Recarga (reinicio simulado): el estado vuelve sin CWD; el daemon lo
+	// re-inyecta de memoria vía cwdCache.
+	d2 := NewDedupStateStore(storeOf(t, dir), "", 512, 0)
 	loaded, cwd := d2.State("f1")
 	if loaded == nil || len(loaded.Usage) != 1 {
 		t.Fatalf("estado recargado: %+v", loaded)
@@ -264,7 +327,7 @@ func keysOf(m map[string]parse.JSONLUsage) []string {
 // (12 turnos) → el estado consolidado vuelve como prior del parser → pasada
 // 2 (4 turnos nuevos, fusión último-valor-gana) → Ingest.
 func TestDedupFIFOEvictaViejos(t *testing.T) {
-	d := NewDedupStateStore("", 8, 0)
+	_, d := newDedup(t, t.TempDir(), 8, 0)
 	f1 := "f1"
 
 	// Pasada 1: 12 turnos en la fuente.
@@ -310,7 +373,7 @@ func TestDedupFIFOEvictaViejos(t *testing.T) {
 // su ventana caliente; el total queda acotado y los totales por fuente
 // siguen EXACTOS (la suma asociativa de __consolidated__ es el invariante).
 func TestCapGlobalDelEstadoDedup(t *testing.T) {
-	d := NewDedupStateStore("", 512, 24) // cap por fuente 512, GLOBAL 24
+	_, d := newDedup(t, t.TempDir(), 512, 24) // cap por fuente 512, GLOBAL 24
 	const fuentes = 10
 	const turnos = 100
 	for i := 0; i < fuentes; i++ {
@@ -348,7 +411,7 @@ func TestCapGlobalDelEstadoDedup(t *testing.T) {
 // pasada van al final del FIFO — un turno abierto repartido entre pasadas
 // (último valor gana, H1) no puede ser evictado por ids nuevos más viejos.
 func TestDedupTouchedSobreviveAlCap(t *testing.T) {
-	d := NewDedupStateStore("", 8, 0)
+	_, d := newDedup(t, t.TempDir(), 8, 0)
 	f1 := "f1"
 	// Pasada 1: 8 turnos (cap 8: sin consolidación).
 	st1 := mkState(f1, "a", 8)
@@ -384,17 +447,79 @@ func TestDedupTouchedSobreviveAlCap(t *testing.T) {
 	}
 }
 
-// TestDedupSaveV2DescartaV1: el formato se versiona (v2 = claves
-// fuente-segura); un archivo v1 (legado del paso 4 sin rekey) se DESCARTA
-// al cargar — no es recuperable y su estado ya es inservible.
-func TestDedupSaveV2DescartaV1(t *testing.T) {
+// TestDedupMigracionLegadoAOrthoFilas: el parser_state.json v2 legado se
+// MIGRA a las filas del buffer en el primer arranque del daemon (una tx
+// atómica) y el archivo se RETIRA — nada se pierde (totales exactos por
+// fuente, orden FIFO reconstruido) y una segunda Load no re-importa.
+func TestDedupMigracionLegadoAFilas(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "parser_state.json")
+	v2 := `{"version":2,"sources":{` +
+		`"f1":{"state":{"fuente":"f1","usage":{"msg_1":{"input_tokens":10,"output_tokens":4},"msg_2":{"input_tokens":7}},"first_seen_ms":100,"last_seen_ms":200,"tool_calls":3,"spawned_agents":{"agent-1":{}}},"order":["msg_1","msg_2"]},` +
+		`"f2":{"state":{"fuente":"f2","usage":{"msg_3":{"input_tokens":99}},"tool_calls":0},"order":[]}}}`
+	if err := os.WriteFile(path, []byte(v2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, d := newDedup(t, dir, 512, 32768)
+	d.legacy = path
+	descartado, err := d.Load()
+	if err != nil {
+		t.Fatalf("migración: %v", err)
+	}
+	if descartado {
+		t.Fatal("un v2 válido no se descarta: se migra")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("el archivo legado NO se retiró tras la migración (stat err=%v)", err)
+	}
+	// Las filas están: totales EXACTOS y orden FIFO reconstruido.
+	st1, _ := d.State("f1")
+	if st1 == nil {
+		t.Fatal("f1 no migrada")
+	}
+	if got := totalesDe(st1); got.InputTokens != 17 || got.OutputTokens != 4 {
+		t.Fatalf("totales migrados de f1 = %+v, want 17/4 (nada se pierde en la migración)", got)
+	}
+	if len(d.order["f1"]) != 2 || d.order["f1"][0] != "msg_1" || d.order["f1"][1] != "msg_2" {
+		t.Fatalf("orden FIFO migrado = %v, want [msg_1 msg_2]", d.order["f1"])
+	}
+	if len(st1.SpawnedAgents) != 1 {
+		t.Fatalf("spawned migrado perdido: %+v", st1.SpawnedAgents)
+	}
+	st2, _ := d.State("f2")
+	if st2 == nil || st2.Usage["msg_3"].InputTokens != 99 {
+		t.Fatalf("f2 no migrada: %+v", st2)
+	}
+	// Una segunda Load (archivo ya retirado): no re-importa, no borra.
+	d2 := NewDedupStateStore(storeOf(t, dir), path, 512, 32768)
+	if desc, err := d2.Load(); err != nil || desc {
+		t.Fatalf("Load sin legado: (%v, %v)", desc, err)
+	}
+	st2b, _ := d2.State("f2")
+	if st2b == nil || st2b.Usage["msg_3"].InputTokens != 99 {
+		t.Fatalf("segunda Load tocó las filas: %+v", st2b)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM dedup_state`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("dedup_state = %d filas, want 3 (sin re-importación ni duplicados)", n)
+	}
+}
+
+// TestDedupMigracionV1Descarta: el formato v1 (claves rel del parser,
+// defecto del paso 4 — no recuperable) se DESCARTA al cargar y el archivo
+// se retira (ya no hay Save que lo reescriba: el almacén es el buffer).
+func TestDedupMigracionV1Descarta(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "parser_state.json")
 	v1 := `{"version":1,"sources":{"f1":{"state":{"fuente":"f1","usage":{"msg_1":{"input_tokens":10}},"tool_calls":0},"order":["msg_1"]}}}`
 	if err := os.WriteFile(path, []byte(v1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d := NewDedupStateStore(path, 512, 32768)
+	_, d := newDedup(t, dir, 512, 32768)
+	d.legacy = path
 	descartado, err := d.Load()
 	if err != nil {
 		t.Fatalf("v1 legible sin error: %v", err)
@@ -405,25 +530,26 @@ func TestDedupSaveV2DescartaV1(t *testing.T) {
 	if d.Len() != 0 {
 		t.Fatalf("v1 debió descartarse: quedaron %d fuentes", d.Len())
 	}
-	// El próximo Save reescribe v2.
-	st := &parse.JSONLSourceState{Fuente: "f2", Usage: map[string]parse.JSONLUsage{"msg_2": {InputTokens: 7}}}
-	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{"f2": st}}, nil)
-	if err := d.Save(); err != nil {
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("el archivo v1 NO se retiró (stat err=%v)", err)
+	}
+}
+
+// TestDedupMigracionCorruptaConservaArchivo: un JSON ilegible se CONSERVA
+// (fallback de resolución) y el error se reporta en cada arranque; el
+// estado se reconstruye desde los cursores.
+func TestDedupMigracionCorruptaConservaArchivo(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "parser_state.json")
+	if err := os.WriteFile(path, []byte(`{"version":2,"sources":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	_, d := newDedup(t, dir, 512, 32768)
+	d.legacy = path
+	if _, err := d.Load(); err == nil {
+		t.Fatal("un JSON corrupto debe reportar error (reconstrucción desde cursores)")
 	}
-	if !contains(string(raw), `"version":2`) {
-		t.Fatalf("el archivo no quedó en v2: %s", raw)
-	}
-	d2 := NewDedupStateStore(path, 512, 32768)
-	if _, err := d2.Load(); err != nil {
-		t.Fatal(err)
-	}
-	loaded, _ := d2.State("f2")
-	if loaded == nil || loaded.Usage["msg_2"].InputTokens != 7 {
-		t.Fatalf("estado v2 no reencontrado: %+v", loaded)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("el archivo corrupto se retiró — debía conservarse: %v", err)
 	}
 }

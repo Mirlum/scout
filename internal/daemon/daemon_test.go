@@ -1020,7 +1020,7 @@ func TestRekeyEstadoDedupSobrevivePasada(t *testing.T) {
 	}
 	defer st.Close()
 	def := config.Defaults()
-	dedup := aggregate.NewDedupStateStore(filepath.Join(dir, "parser_state.json"),
+	dedup := aggregate.NewDedupStateStore(st, "",
 		def.Aggregate.DedupStateCap, def.Aggregate.DedupStateTotalCap)
 	d := &Daemon{
 		store: st, key: key, dedup: dedup,
@@ -1074,15 +1074,12 @@ func TestRekeyEstadoDedupSobrevivePasada(t *testing.T) {
 		t.Fatalf("rollup sin los acumulados de la pasada 1: %d", tok1)
 	}
 
-	// ROUND-TRIP: persistir → recargar (reinicio del daemon simulado).
-	if err := d.dedup.Save(); err != nil {
-		t.Fatal(err)
-	}
-	dedup2 := aggregate.NewDedupStateStore(filepath.Join(dir, "parser_state.json"),
+	// ROUND-TRIP: el estado ya está en las FILAS del buffer (escritura por
+	// lote en cada Ingest); el reinicio del daemon simulado = nueva
+	// instancia sobre el MISMO buffer (la carga por demanda re-lee las
+	// filas al primer toque).
+	dedup2 := aggregate.NewDedupStateStore(st, "",
 		def.Aggregate.DedupStateCap, def.Aggregate.DedupStateTotalCap)
-	if _, err := dedup2.Load(); err != nil {
-		t.Fatal(err)
-	}
 	stR, _ := dedup2.State(fuente)
 	if stR == nil {
 		t.Fatalf("el estado no sobrevivió al round-trip bajo la clave fuente-segura %q", fuente)
