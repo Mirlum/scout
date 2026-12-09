@@ -336,11 +336,10 @@ func (d *DedupStateStore) cargar(fuente string) {
 		// lote de la consolidación (el SQL no se entera sin él).
 		//
 		// La secuencia FIFO parte del next_ord PERSISTIDO (meta.NextOrd):
-		// Load no rellena d.nextOrd, así que leerlo antes de asignarlo daba
-		// 0 → el consolidado nacía con ord=0 (al frente del FIFO) y el
-		// siguiente flush reutilizaba ords ya existentes. El lote devuelve
-		// el next_ord adelantado en su Meta.
-		d.nextOrd[fuente] = meta.NextOrd
+		// Load no rellena d.nextOrd, así que el lote de la consolidación
+		// recibe meta.NextOrd (no un mapa vacío) y lo adelanta en su Meta:
+		// el consolidado nace al FINAL del FIFO con ord=next_ord, no en
+		// ord=0 reutilizando los ords existentes.
 		evictados := d.consolidate(fuente, st)
 		lote := lotDeConsolidacion(fuente, st, evictados, meta)
 		d.directLots = append(d.directLots, lote)
@@ -623,7 +622,14 @@ func (d *DedupStateStore) enforceTotalCap() {
 }
 
 // Forget elimina el estado de una fuente (cursor reiniciado / fuente
-// eliminada): su acumulado ya vive en las samples persistidas.
+// eliminada): su acumulado ya vive en las samples persistidas. Descarta
+// también los lotes de consolidación que `cargar` encoló para la fuente: si
+// el file-id cambia en el MISMO ciclo, el flush siguiente escribiría el
+// __consolidated__ del archivo VIEJO + su meta en la misma tx que la dif
+// fresca; como prior == nil no habría deletes y el acumulado viejo
+// sobreviviría en el archivo nuevo. Filtrar aquí (antes del DELETE) es lo
+// más simple: no añade una tx extra y deja el almacén como si la fuente
+// jamás se hubiera encolado.
 func (d *DedupStateStore) Forget(fuente string) {
 	if st, ok := d.states[fuente]; ok {
 		d.entries -= len(st.Usage)
@@ -635,6 +641,15 @@ func (d *DedupStateStore) Forget(fuente string) {
 	delete(d.updatedAt, fuente)
 	delete(d.pendingPrior, fuente)
 	delete(d.cwds, fuente)
+	if len(d.directLots) > 0 {
+		quedan := d.directLots[:0]
+		for _, lote := range d.directLots {
+			if lote.Meta.Fuente != fuente {
+				quedan = append(quedan, lote)
+			}
+		}
+		d.directLots = quedan
+	}
 	if d.s != nil {
 		if err := d.s.DeleteDedupSource(fuente); err != nil && d.lastErr == nil {
 			d.lastErr = fmt.Errorf("aggregate: olvidando la fuente del almacén de dedup: %w", err)

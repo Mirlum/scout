@@ -57,25 +57,25 @@ jobs:
         # ver README) el presupuesto RSS < 50 MB se cumple a escala completa:
         # pico global MEDIDO 42.6–43.1 MB en Windows, cap 50 MB → ~14 % de
         # margen (el margen relativo ×1.25 contra la base media-escala del
-        # mismo runner también se cumple; escalado PLANO). La aserción DUAL
+        # mismo runner también se cumple; escalado acotado/sublineal). La aserción DUAL
         # queda intacta (R9) y a la escala que el diseño define; el default
         # del test (1/10) sigue para corridas locales rápidas. Coste real:
-        # ~2–6 min por plataforma (medido 131 s y 332 s en la misma máquina;
+        # 194 s y 531 s por plataforma (peor 8,9 min en la misma máquina;
         # el árbol de 594 MB y la línea base del runner dominan). 3 ventanas
         # del escenario D: la primera se descarta (arranque vs estacionario).
         env:
           AGENTWATCH_RESBUDGET_SCALE: "1/1"
-          AGENTWATCH_RESBUDGET_CYCLES: "3"
+          AGENTWATCH_RESUBUDGET_CYCLES: "3"
         run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v
       - name: Escalado del pico — TestEscaladoPicoAcotado (§9.4, T5)
-        # Por qué el pico debe ser PLANO: duplicar el árbol (1/10 → 1/5) NO
+        # Por qué el pico debe ser acotado/sublineal: duplicar el árbol (1/10 → 1/5) NO
         # duplica el working set porque el escaneo es streaming y el estado de
         # dedup H1 vive POR FILAS en SQLite (v1.10), no en un documento en
         # memoria. Cada corrida medida usa un datadir LIMPIO (cursor a 0):
         # con cursores persistidos el one-shot no re-lee y el pico medido era
         # el arranque + contabilidad, no el ESCANEO. La aserción es
         # pico(1/5) ≤ pico(1/10) + margen fijo (10 MB: re-medido 22.7 →
-        # 29.2–29.6 MB con datadir limpio, ~1.5× de holgura y aún menos que
+        # 29.1–30.0 MB con datadir limpio, ~1.3× de holgura y aún menos que
         # la mitad del árbol duplicado; documentado en §9.4): si alguien vuelve a materializar
         # el estado de todas las fuentes, 1/5 lo paga y el test salta en las
         # 3 plataformas (mismo job `test`).

@@ -360,6 +360,67 @@ func TestDedupForgetLimpiaAlmacen(t *testing.T) {
 	}
 }
 
+// TestDedupForgetPurgarLoteConsolidacion cubre el hueco de la re-revisión:
+// `cargar` encola un lote de consolidación cuando la fuente persistida excede
+// el cap. Si el file-id cambia en el MISMO ciclo, `Forget` + re-parse deben
+// descartar ESE lote: el flush siguiente escribiría el __consolidated__ del
+// archivo VIEJO + su meta en la misma tx que la dif fresca; como prior == nil
+// no hay deletes y el acumulado viejo sobreviviría en el archivo nuevo.
+func TestDedupForgetPurgarLoteConsolidacion(t *testing.T) {
+	dir := t.TempDir()
+	s, d := newDedup(t, dir, 4, 0) // cap 4: 10 filas persistidas → cargar consolida
+	const fuente = "f1"
+	lot := store.DedupLot{Meta: store.DedupSourceRow{
+		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 10, UpdatedAt: 3000,
+	}}
+	for i := 0; i < 10; i++ {
+		lot.Upserts = append(lot.Upserts, store.DedupUsageRow{
+			Fuente: fuente, ID: fmt.Sprintf("old_%02d", i),
+			InputTokens: 10, OutputTokens: 5, Ord: int64(i),
+		})
+	}
+	if err := s.WriteDedupSources([]store.DedupLot{lot}); err != nil {
+		t.Fatal(err)
+	}
+	// cargar re-acota (10 → 3) y ENCOLA el lote del archivo viejo
+	// (__consolidated__ = 80/40 de los 8 evictados).
+	if st, _ := d.State(fuente); st == nil {
+		t.Fatal("el estado antiguo no se cargó")
+	}
+	if len(d.directLots) != 1 {
+		t.Fatalf("cargar no encoló el lote de consolidación: %d lotes", len(d.directLots))
+	}
+	// El file-id cambia: el wiring olvida la fuente ANTES del flush del Ingest.
+	d.Forget(fuente)
+	if len(d.directLots) != 0 {
+		t.Errorf("Forget dejó %d lote(s) pendientes de la fuente olvidada: %+v", len(d.directLots), d.directLots)
+	}
+	// Re-parse del archivo NUEVO: 3 ids con 10/5 cada uno (30/15).
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{
+		fuente: mkState(fuente, "new", 3),
+	}}, nil)
+	if err := d.Save(); err != nil {
+		t.Fatal(err)
+	}
+	_, rows, ok, err := s.LoadDedupSource(fuente)
+	if err != nil || !ok {
+		t.Fatalf("estado del archivo nuevo: ok=%v err=%v", ok, err)
+	}
+	var totalIn, totalOut int64
+	for _, r := range rows {
+		if r.ID == ConsolidatedKey {
+			t.Fatalf("reapareció el __consolidated__ del archivo viejo: %+v", rows)
+		}
+		totalIn += r.InputTokens
+		totalOut += r.OutputTokens
+	}
+	// Solo el archivo nuevo. Sin el fix serían 110/55: el consolidado de
+	// 80/40 del archivo viejo sobrevive y se suma a los 30/15 nuevos.
+	if totalIn != 30 || totalOut != 15 {
+		t.Fatalf("totales = %d/%d, want 30/15 (solo el archivo nuevo; 110/55 = fuga del viejo)", totalIn, totalOut)
+	}
+}
+
 // TestEstadoDedupPersisteSinCWD: el estado NO lleva el CWD en claro en el
 // almacén por filas (§6.2: "viaja solo por redact") — la tabla no tiene ni
 // siquiera columna para él — y se recarga funcional (el daemon re-inyecta

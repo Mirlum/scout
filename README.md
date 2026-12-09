@@ -305,10 +305,10 @@ Dos caminos (A4): **caliente** (criterio de éxito, < 1 s leyendo el buffer con 
 | resbudget bases del runner | minimal 12 MB · media-escala 18-24 MB · árbol vacío (ref. §9.4) 12 MB | — |
 | resbudget A: one-shot (100 sesiones × 200 líneas) | RSS pico 22.7 MB (8/12/2026; datadir limpio) | cap one-shot 46 MB ✓ |
 | resbudget A a escala COMPLETA §9.4 (1000 sesiones, 594 MB; 8/12/2026) | RSS pico **42.6–43.1 MB** → cap propio 46 MB (`rss_once_max_mb`; 3 corridas) | ✓ |
-| resbudget escalado 1/10 → 1/5 (8/12/2026; datadir limpio por corrida) | 22.7 → 29.2–29.6 MB (delta +6.6–6.8 MB al duplicar el árbol) | margen 10 MB ✓ |
+| resbudget escalado 1/10 → 1/5 (8/12/2026; datadir limpio por corrida) | 22.7 → 29.1–30.0 MB (delta +6.3–7.6 MB al duplicar el árbol) | margen 10 MB ✓ |
 | resbudget C: reposo 15 s | CPU 0.10-0.21 % de un núcleo; RSS estable (delta ≈ 0) | cap 1 % ✓ |
 | resbudget B: tormenta 15 s (debounce P4 activo) | CPU 0.10-0.61 %; RSS 31.4–32.2 MB a escala completa (8/12/2026) | cap 2 % ✓ |
-| resbudget D: corrida con ciclos | RSS mínima de las ventanas 2..N 38.9 → 42.0 MB a escala completa (delta 1.1–3.1 MB; primera ventana descartada; 8/12/2026) | delta < 5 MB ✓ |
+| resbudget D: corrida con ciclos | RSS mínima de las ventanas 2..N en 38.9–42.0 MB (extremos de 3 corridas a escala completa; delta por corrida 1.1–3.1 MB; primera ventana descartada; 8/12/2026) | delta < 5 MB ✓ |
 
 CI re-mide TODO esto por plataforma (windows/macos/ubuntu, pasos con `-v`); los números de CI quedan en el log del job `test` y la línea base del runner se registra en cada corrida (R9).
 
@@ -336,7 +336,7 @@ Números ANTES → DESPUÉS a la escala completa §9.4 (Windows, mismo runner, `
 | RSS pico global | 775.2 MB | **40.1 MB** (cap 50 MB ✓, margen relativo ×1.25 ✓) |
 | `DedupStateStore.Save` (1000 fuentes × 257k entradas) | 777.7 ms · 516.9 MB asignados | 211.4 ms · 36.4 MB asignados |
 
-El escalado quedó PLANO: el pico a media escala del árbol (39.6 MB) es prácticamente el mismo que a escala completa — el coste restante es el escaneo, no el estado. La CI ejecuta el presupuesto a la ESCALA COMPLETA (`AGENTWATCH_RESBUDGET_SCALE=1/1` en ci.yml), con la aserción DUAL intacta (R9): margen relativo ×1.25 contra la base media-escala del mismo runner + capes absolutos. Desde la v1.10 hay DOS capes de RSS (T4): el residente de 50 MB (`rss_max_mb`, intacto, para reposo/tormenta/ciclos y el pico global) y el propio del one-shot en frío, **46 MB** (`rss_once_max_mb`, re-medido 42.6–43.1 MB a escala completa el 8/12/2026); además `TestEscaladoPicoAcotado` verifica en CI que el pico 1/10 → 1/5 crece de forma acotada (22.7 → 29.2–29.6 MB con datadir limpio, margen 10 MB).
+El escalado quedó acotado/sublineal: al duplicar el árbol 1/10 → 1/5 el pico crece en el rango medido (22.7 → 29.1–30.0 MB) y el coste restante es el escaneo, no el estado. La CI ejecuta el presupuesto a la ESCALA COMPLETA (`AGENTWATCH_RESBUDGET_SCALE=1/1` en ci.yml), con la aserción DUAL intacta (R9): margen relativo ×1.25 contra la base media-escala del mismo runner + capes absolutos. Desde la v1.10 hay DOS capes de RSS (T4): el residente de 50 MB (`rss_max_mb`, intacto, para reposo/tormenta/ciclos y el pico global) y el propio del one-shot en frío, **46 MB** (`rss_once_max_mb`, re-medido 42.6–43.1 MB a escala completa el 8/12/2026); además `TestEscaladoPicoAcotado` verifica en CI que el pico 1/10 → 1/5 crece de forma acotada (22.7 → 29.1–30.0 MB con datadir limpio, margen 10 MB).
 
 ## Notas del scaffold
 

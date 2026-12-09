@@ -304,8 +304,9 @@ func (s *Store) DedupSourcesByActivity(ctx context.Context) ([]DedupSourceStat, 
 // de una fuente que esté SOLO en el almacén (sin estado en memoria): las
 // suma en '__consolidated__' (asociativa: totales EXACTOS) y las borra.
 // Devuelve el nº de entradas evictadas (0 si ya estaba en el objetivo).
-// El nuevo ord del consolidado = MAX(ord)+1 de la fuente (mantiene el orden
-// del restante); next_ord de la fila-meta se adelanta si hiciera falta.
+// El nuevo ord del consolidado = max(MAX(ord)+1, next_ord) de la fuente
+// (saneado: un next_ord dañado, ≤ ords vivos, no reutiliza ords); next_ord
+// de la fila-meta se adelanta al resultado.
 func (s *Store) ConsolidateDedupSource(ctx context.Context, fuente string, objetivo int) (int, error) {
 	if objetivo < 0 {
 		return 0, fmt.Errorf("store: objetivo de consolidación negativo")
@@ -355,6 +356,11 @@ func (s *Store) ConsolidateDedupSource(ctx context.Context, fuente string, objet
 			return err
 		}
 		if len(ids) == 0 {
+			// Nada real que evictar (p. ej. objetivo 0 con SOLO el
+			// consolidado): evict debe reflejar lo BORRADO, no el déficit
+			// teórico total-objetivo; devolver 1 aquí haría creer al cap
+			// global que liberó una fila que sigue ahí.
+			evict = 0
 			return nil
 		}
 		// El consolidado sale AL FINAL del FIFO (ord = next_ord de la
@@ -364,6 +370,15 @@ func (s *Store) ConsolidateDedupSource(ctx context.Context, fuente string, objet
 		if err := tx.QueryRowContext(ctx, `SELECT next_ord FROM dedup_sources WHERE fuente = ?`, fuente).Scan(&nextOrd); err != nil {
 			return fmt.Errorf("store: next_ord de la fuente: %w", err)
 		}
+		// Saneo: el next_ord persistido puede venir dañado (≤ ords vivos).
+		// El consolidado nace SIEMPRE al final del FIFO: max(MAX(ord)+1,
+		// next_ord). Sin esto reaparecerían ords duplicados.
+		var maxOrd int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(ord)+1, 0) FROM dedup_state WHERE fuente = ?`, fuente).Scan(&maxOrd); err != nil {
+			return fmt.Errorf("store: max ord de la fuente: %w", err)
+		}
+		ord := max(maxOrd, nextOrd)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO dedup_state
 			(fuente, id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, ord)
 			VALUES (?, `+consolidatedKeySQL+`, ?, ?, ?, ?, ?)
@@ -373,7 +388,7 @@ func (s *Store) ConsolidateDedupSource(ctx context.Context, fuente string, objet
 				cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
 				cache_creation_tokens = cache_creation_tokens + excluded.cache_creation_tokens,
 				ord = excluded.ord`,
-			fuente, sumInput, sumOutput, sumRead, sumCreation, nextOrd); err != nil {
+			fuente, sumInput, sumOutput, sumRead, sumCreation, ord); err != nil {
 			return fmt.Errorf("store: upsert del consolidado de la fuente: %w", err)
 		}
 		for _, id := range ids {
@@ -381,7 +396,7 @@ func (s *Store) ConsolidateDedupSource(ctx context.Context, fuente string, objet
 				return fmt.Errorf("store: delete del evictado de la fuente: %w", err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE dedup_sources SET next_ord = ? WHERE fuente = ?`, nextOrd+1, fuente); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE dedup_sources SET next_ord = ? WHERE fuente = ?`, ord+1, fuente); err != nil {
 			return fmt.Errorf("store: next_ord de la fuente tras consolidar: %w", err)
 		}
 		evict = len(ids)

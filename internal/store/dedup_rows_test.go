@@ -180,6 +180,96 @@ func TestDedupConsolidacionConConsolidadoAlFrente(t *testing.T) {
 	}
 }
 
+// TestDedupConsolidacionObjetivoCeroSoloConsolidado cubre m6: con objetivo 0
+// y SOLO la fila consolidada no hay nada real que evictar. El retorno debe
+// reflejar lo borrado (0), no el déficit teórico total-objetivo (1): el cap
+// global usa el retorno para descontar filas liberadas.
+func TestDedupConsolidacionObjetivoCeroSoloConsolidado(t *testing.T) {
+	s := openWriter(t)
+	ctx := context.Background()
+	const fuente = "f1"
+	lot := DedupLot{Meta: DedupSourceRow{
+		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 5, UpdatedAt: 3000,
+	}}
+	lot.Upserts = append(lot.Upserts, DedupUsageRow{
+		Fuente: fuente, ID: "__consolidated__", InputTokens: 30, OutputTokens: 15, Ord: 0,
+	})
+	if err := s.WriteDedupSources([]DedupLot{lot}); err != nil {
+		t.Fatal(err)
+	}
+	antes := sumaUsageEnSQL(t, s, fuente)
+	ev, err := s.ConsolidateDedupSource(ctx, fuente, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev != 0 {
+		t.Fatalf("evictadas = %d, want 0 (solo el consolidado, nada borrado)", ev)
+	}
+	if despues := sumaUsageEnSQL(t, s, fuente); despues != antes {
+		t.Fatalf("totales = %v, want %v (el consolidado no se toca)", despues, antes)
+	}
+	meta, rows, _, err := s.LoadDedupSource(fuente)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "__consolidated__" {
+		t.Fatalf("filas = %+v, want solo el consolidado", rows)
+	}
+	if meta.NextOrd != 5 {
+		t.Fatalf("next_ord = %d, want 5 (sin evicción no se adelanta)", meta.NextOrd)
+	}
+}
+
+// TestDedupConsolidacionSaneaNextOrdDanado cubre m10: si next_ord viene
+// dañado (≤ ords vivos), el consolidado debe nacer en max(MAX(ord)+1,
+// next_ord) — no reutilizar un ord existente (duplicaría el FIFO).
+func TestDedupConsolidacionSaneaNextOrdDanado(t *testing.T) {
+	s := openWriter(t)
+	ctx := context.Background()
+	const fuente = "f1"
+	lot := DedupLot{Meta: DedupSourceRow{
+		// Corrupto a propósito: los ords vivos llegan a 4.
+		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 2, UpdatedAt: 3000,
+	}}
+	for i := 0; i < 5; i++ {
+		lot.Upserts = append(lot.Upserts, DedupUsageRow{
+			Fuente: fuente, ID: fmt.Sprintf("msg_%d", i),
+			InputTokens: 10, OutputTokens: 5, Ord: int64(i),
+		})
+	}
+	if err := s.WriteDedupSources([]DedupLot{lot}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := s.ConsolidateDedupSource(ctx, fuente, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev != 2 {
+		t.Fatalf("evictadas = %d, want 2 (5 → objetivo 3)", ev)
+	}
+	meta, rows, _, err := s.LoadDedupSource(fuente)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ords := map[int64]bool{}
+	var ordConsolidado int64 = -1
+	for _, r := range rows {
+		if ords[r.Ord] {
+			t.Fatalf("ord duplicado %d tras consolidar (next_ord dañado): %+v", r.Ord, rows)
+		}
+		ords[r.Ord] = true
+		if r.ID == "__consolidated__" {
+			ordConsolidado = r.Ord
+		}
+	}
+	if ordConsolidado != 5 {
+		t.Fatalf("ord del consolidado = %d, want 5 (max(MAX(ord)+1, next_ord dañado))", ordConsolidado)
+	}
+	if meta.NextOrd != 6 {
+		t.Fatalf("next_ord = %d, want 6", meta.NextOrd)
+	}
+}
+
 // sumaUsageEnSQL suma los totales de una fuente EN EL ALMACÉN (la verdad que
 // vería el cap global sobre una fuente dormida).
 func sumaUsageEnSQL(t *testing.T, s *Store, fuente string) [2]int64 {
