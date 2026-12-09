@@ -60,12 +60,12 @@ jobs:
         # mismo runner también se cumple; escalado acotado/sublineal). La aserción DUAL
         # queda intacta (R9) y a la escala que el diseño define; el default
         # del test (1/10) sigue para corridas locales rápidas. Coste real:
-        # 194 s y 531 s por plataforma (peor 8,9 min en la misma máquina;
+        # 194 s y 531 s por plataforma ×3 (peor 8,9 min en la misma máquina;
         # el árbol de 594 MB y la línea base del runner dominan). 3 ventanas
         # del escenario D: la primera se descarta (arranque vs estacionario).
         env:
           AGENTWATCH_RESBUDGET_SCALE: "1/1"
-          AGENTWATCH_RESUBUDGET_CYCLES: "3"
+          AGENTWATCH_RESBUDGET_CYCLES: "3"
         run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v
       - name: Escalado del pico — TestEscaladoPicoAcotado (§9.4, T5)
         # Por qué el pico debe ser acotado/sublineal: duplicar el árbol (1/10 → 1/5) NO

@@ -522,7 +522,7 @@ func TestResourceBudget(t *testing.T) {
 	// el pico del Save con marshalIndent + los buckets históricos del estado
 	// de dedup: corregidos en v1.5 — Save en streaming + rebuild de mapas
 	// tras consolidación.)
-	ciclos := intEnv("AGENTWATCH_RESUBUDGET_CYCLES", 3)
+	ciclos := intEnv("AGENTWATCH_RESBUDGET_CYCLES", 3)
 	onceLimit := durEnv("AGENTWATCH_RESBUDGET_ONCE_LIMIT", 5*time.Minute)
 	if os.Getenv("AGENTWATCH_RESBUDGET_FULL") != "" {
 		idleDur, stormDur = 60*time.Second, 120*time.Second
@@ -726,7 +726,9 @@ func TestResourceBudget(t *testing.T) {
 	peakD := resD.sampler.PeakRSSMB()
 	globalPeak = max(globalPeak, peakD)
 	cpuD, salidaD := resD.detener()
-	_ = salidaD
+	if salidaD != "" {
+		t.Logf("D salida del binario (m8): %s", salidaD)
+	}
 	// Auditoría: TODAS las ventanas medidas (incluida la descartada) van al
 	// log de CI — sin esto el descarte de la primera no es auditable.
 	t.Logf("ventanas medidas: %v", minPorCiclo)
@@ -735,18 +737,18 @@ func TestResourceBudget(t *testing.T) {
 		ventanas = ventanas[1:] // descartar el arranque (ver arriba)
 	}
 	if len(ventanas) < 2 {
-		t.Fatalf("escenario D: %d ventana(s) medidas (%v) — tras descartar la primera hacen falta ≥2 para medir un delta real; con AGENTWATCH_RESUBUDGET_CYCLES=2 el delta sería 0.00 y el gate pasaría en vacío. Sube CYCLES (≥3) o el intervalo de reconciliación",
+		t.Fatalf("escenario D: %d ventana(s) medidas (%v) — tras descartar la primera hacen falta ≥2 para medir un delta real; con AGENTWATCH_RESBUDGET_CYCLES=2 el delta sería 0.00 y el gate pasaría en vacío. Sube CYCLES (≥3) o el intervalo de reconciliación",
 			len(minPorCiclo), minPorCiclo)
 	}
 	fMin, lMin := ventanas[0], ventanas[len(ventanas)-1]
 	deltaMin := lMin - fMin
-	t.Logf("D corrida larga: %d ventanas (primera descartada), rss mínima por ventana %.1f → %.1f MB (delta mínimos %.2f MB), rss pico %.1f MB, cpu_total=%.2f%%",
-		ciclos, fMin, lMin, deltaMin, peakD, cpuD)
+	t.Logf("D corrida larga: %d ventanas medidas, %d comparadas (primera descartada), rss mínima por ventana %.1f → %.1f MB (delta mínimos %.2f MB), rss pico %.1f MB, cpu_total=%.2f%%",
+		len(minPorCiclo), len(ventanas), fMin, lMin, deltaMin, peakD, cpuD)
 	// §9.4: sin fuga — se comparan los mínimos de las ventanas 2..N (el
 	// delta bruto lo domina el ratchet de picos de Save y el transitorio del
 	// arranque, que NO son señal de fuga). Umbral intacto: < 5 MB.
 	if deltaMin > 5 {
-		t.Errorf("escenario D: la RSS mínima por ventana creció %.2f MB tras %d ventanas (> 5 MB: fuga por ciclo, §9.4)", deltaMin, ciclos)
+		t.Errorf("escenario D: la RSS mínima por ventana creció %.2f MB tras %d ventanas (> 5 MB: fuga por ciclo, §9.4)", deltaMin, len(ventanas))
 	}
 	assertDual(t, Assertion{
 		Scenario: "escenario D: corrida larga con ciclos", Metric: "rss_peak_mb", Unit: "MB",

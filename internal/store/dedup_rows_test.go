@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"sort"
 	"testing"
 )
 
@@ -15,7 +16,15 @@ func dedupLot(fuente string, ids map[string][2]int64, nextOrd int64) DedupLot {
 		NextOrd: nextOrd, UpdatedAt: 3000,
 	}}
 	ord := int64(0)
-	for id, uv := range ids {
+	// Ords sobre CLAVES ORDENADAS: asignar ord iterando el map hacía que el
+	// FIFO del lote dependiera del orden aleatorio de Go (test flaky ~13 %).
+	claves := make([]string, 0, len(ids))
+	for id := range ids {
+		claves = append(claves, id)
+	}
+	sort.Strings(claves)
+	for _, id := range claves {
+		uv := ids[id]
 		lot.Upserts = append(lot.Upserts, DedupUsageRow{
 			Fuente: fuente, ID: id,
 			InputTokens: uv[0], OutputTokens: uv[1], Ord: ord,
