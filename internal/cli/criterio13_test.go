@@ -104,6 +104,11 @@ func medirStatus(t *testing.T, ps paths.PathSet, cfg config.Config, n int) (time
 
 // TestCriterio13CaminoCaliente: buffer con 1000 raíces + 2 hijos cada una
 // (3000 agentes, 9000 muestras) + daemon vivo → status < 1 s (§13).
+//
+// MEDICIÓN, no unit test: ejecutarlo AISLADO de la suite (make criterio13 /
+// -run TestCriterio13). Medido en windows/amd64 (2026-12-14): con la suite en
+// paralelo el límite relativo se contamina por contención de CPU; CI lo corre
+// en un paso propio con -p 1.
 func TestCriterio13CaminoCaliente(t *testing.T) {
 	if testing.Short() {
 		t.Skip("criterio §13 omitido en -short (medición de rendimiento)")
@@ -139,7 +144,7 @@ func TestCriterio13CaminoCaliente(t *testing.T) {
 		t.Errorf("§13: camino caliente %s >= cap %s (criterio de éxito <1 s; env AGENTWATCH_13_HOT_CAP_MS)", bestBig, capHot)
 	}
 	if bestBig > relLimite {
-		t.Errorf("§13: camino caliente %s > relativo %s (3× baseline %s + 150 ms): regresión de escalado", bestBig, relLimite, bestSmall)
+		t.Errorf("§13: camino caliente %s > relativo %s (1,5×20× baseline %s + 150 ms): regresión de escalado", bestBig, relLimite, bestSmall)
 	}
 }
 
@@ -194,6 +199,11 @@ func countChildren(view *StatusView) int {
 // TestCriterio13CaminoFrio: status SIN buffer sobre un árbol de 1000 sesiones
 // (50 slugs × 20 sesiones × 100 líneas) → barrido one-shot en-proceso < 30 s
 // (objetivo, NO garantía, A4).
+//
+// MEDICIÓN, no unit test: ejecutarlo AISLADO de la suite (make criterio13 /
+// -run TestCriterio13). Medido en windows/amd64 (2026-12-14): 11,7 s aislado
+// vs 29,3-34,7 s con la suite en paralelo (contención de CPU); CI lo corre en
+// un paso propio con -p 1.
 func TestCriterio13CaminoFrio(t *testing.T) {
 	if testing.Short() {
 		t.Skip("criterio §13 omitido en -short (medición de rendimiento)")
@@ -244,6 +254,6 @@ func TestCriterio13CaminoFrio(t *testing.T) {
 		t.Errorf("§13: camino frío %s >= objetivo %s (A4: objetivo, NO garantía; env AGENTWATCH_13_COLD_CAP_S)", elapsedBig, capCold)
 	}
 	if elapsedBig > relLimite {
-		t.Errorf("§13: camino frío %s > relativo %s (3× baseline %s + 2 s): regresión de escalado", elapsedBig, relLimite, elapsedSmall)
+		t.Errorf("§13: camino frío %s > relativo %s (1,5×10× baseline %s + 2 s): regresión de escalado", elapsedBig, relLimite, elapsedSmall)
 	}
 }

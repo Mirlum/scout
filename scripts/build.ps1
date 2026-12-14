@@ -37,10 +37,10 @@ switch ($Target) {
         Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
         Get-ChildItem $bin
     }
-    'test'  { go test ./... }
+    'test'  { go test -p 1 ./... }
     'vet'   { go vet ./... }
-    'test-budget' { go test ./internal/resbudget -count=1 -run TestResourceBudget -v }
-    'criterio13'  { go test ./internal/cli -count=1 -run 'TestCriterio13' -v }
+    'test-budget' { go test -p 1 ./internal/resbudget -count=1 -run TestResourceBudget -v }
+    'criterio13'  { go test -p 1 ./internal/cli -count=1 -run 'TestCriterio13' -v }
     'clean' { if (Test-Path $bin) { Remove-Item -Recurse -Force $bin } }
 }
 if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

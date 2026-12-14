@@ -36,7 +36,7 @@ jobs:
         run: go build ./...
       - name: Vet
         run: go vet ./...
-      - name: Gofmt (§8.3: gofmt -l -s . debe salir vacío)
+      - name: "Gofmt (§8.3): gofmt -l -s . debe salir vacío"
         shell: bash
         run: |
           files=$(gofmt -l -s .)
@@ -46,10 +46,12 @@ jobs:
             exit 1
           fi
       - name: Test completos (golden §9.1 + canario §9.2 + G1/G2 + watcher)
-        # El escalado T5 corre como paso PROPIO más abajo (mide en tiempo real
-        # y tarda minutos): se excluye aquí para no ejecutarlo DOS veces con
-        # `./...`. El resto de paquetes/tests se ejecutan enteros.
-        run: go test ./... -count=1 -skip '^TestEscaladoPicoAcotado$'
+        # Los tests de MEDICIÓN corren como pasos PROPIOS más abajo (miden en
+        # tiempo real y tardan minutos): se excluyen aquí para no ejecutarlos
+        # DOS veces con `./...` y para que la suite de corrección no dependa de
+        # la carga de la máquina. -p 1 serializa los paquetes para que no
+        # compitan entre sí. El resto de paquetes/tests se ejecutan enteros.
+        run: go test -p 1 ./... -count=1 -skip '^(TestEscaladoPicoAcotado|TestResourceBudget|TestCriterio13CaminoCaliente|TestCriterio13CaminoFrio)$'
       - name: Resbudget — TestResourceBudget (§9.4, R9, en esta plataforma)
         # ESCALA COMPLETA del generador §9.4 (50 slugs × 20 sesiones × 2000
         # líneas ≈ 594 MB, 1000 sesiones): con el estado de dedup H1 por
@@ -80,6 +82,14 @@ jobs:
         # el estado de todas las fuentes, 1/5 lo paga y el test salta en las
         # 3 plataformas (mismo job `test`).
         run: go test ./internal/resbudget -count=1 -run TestEscaladoPicoAcotado -v
+      - name: Criterio §13 — caminos caliente y frío (A4/R9, en esta plataforma)
+        # Paso PROPIO y serializado: son MEDICIONES de tiempo real. Medido en
+        # windows/amd64 (2026-12-14): 11,7 s aislado vs 29,3–34,7 s con la
+        # suite en paralelo (contención de CPU); el límite RELATIVO del §13 se
+        # contamina si compite con otros paquetes. Aquí no compite. Los números
+        # quedan en el log por -v (caliente: éxito <1 s; frío: objetivo <30 s,
+        # NO garantía — A4).
+        run: go test -p 1 ./internal/cli -count=1 -run 'TestCriterio13' -v
       - name: JSON1 probe + G2 por plataforma (R16/C2 + G2/v1.5)
         run: go test ./internal/harness/parse -count=1 -run 'TestR16JSON1Equivalencia|TestG2HarnessCerrado' -v
       - name: Eventos del FS + hot set + RLIMIT por plataforma (§2.5/§9.3, R3)

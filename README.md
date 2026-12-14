@@ -13,7 +13,7 @@ Requiere Go estable reciente (ver `go.mod`). En Linux/macOS:
 ```sh
 make build        # bin/agentwatch (CGO_ENABLED=0)
 make matrix       # los 5 targets de §8.3: windows/amd64, darwin/arm64, darwin/amd64, linux/amd64, linux/arm64
-make test && make vet
+make test && make vet   # suite serializada (-p 1): sin contención entre paquetes
 ```
 
 En Windows (PowerShell, sin `make`):
@@ -295,6 +295,8 @@ En orden (desinstalar es borrar: no hay registro de Windows, paquetes ni entrada
 > "agentwatch status muestra agentes reales de los harnesses seleccionados en menos de un segundo, dentro del presupuesto de recursos, en las tres plataformas windows, mac y linux."
 
 Dos caminos (A4): **caliente** (criterio de éxito, < 1 s leyendo el buffer con daemon vivo) y **frío** (objetivo < 30 s con barrido one-shot sobre hasta 1000 sesiones). Los tests `TestCriterio13CaminoCaliente`/`TestCriterio13CaminoFrio` (`internal/cli`) miden `status` end-to-end con 1000 sesiones-raíz + hijos; `TestResourceBudget` (`internal/resbudget`) mide el presupuesto de recursos sobre el binario REAL como subproceso, con aserción DUAL (margen relativo contra línea base del mismo runner + capes absolutos configurables en config/env, R9). `make test-budget` / `make criterio13`.
+
+Estas mediciones se ejecutan **aisladas**: `go test -p 1` (los paquetes no compiten entre sí) y, en CI, en pasos propios separados de la suite de corrección. Motivo medido (windows/amd64, 14/12/2026): el camino frío tarda **11,7 s aislado** y **29,3–34,7 s con la suite en paralelo**; aunque no alcanza el cap de 30 s, el límite relativo sí se contamina. Un test de tiempo que compite con otros paquetes mide la carga de la máquina, no el producto.
 
 ### Números medidos — Windows (host de desarrollo, 5/12/2026)
 

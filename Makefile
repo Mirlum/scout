@@ -25,8 +25,10 @@ matrix: ## Compila la matriz completa de binarios estáticos (§8.3)
 	done
 	@ls -l bin
 
-test: ## go test ./...
-	CGO_ENABLED=0 $(GO) test ./...
+test: ## go test ./... serializado (-p 1: sin contención entre paquetes)
+	# -p 1: los paquetes no compiten entre sí; los tests de MEDICIÓN (§13,
+	# §9.4) dejan de medir la carga de otros paquetes.
+	CGO_ENABLED=0 $(GO) test -p 1 ./...
 
 vet: ## go vet ./...
 	CGO_ENABLED=0 $(GO) vet ./...
@@ -47,10 +49,10 @@ test-contract: ## Golden tests por harness + canario de privacidad (§9.1/§9.2)
 	CGO_ENABLED=0 $(GO) test ./internal/harness/... -count=1 -run 'TestGolden|TestCanario|TestC4|TestG1|TestG2|TestSchema|TestR16|TestReglaDeCarga|TestValidacionEstricta|TestLoadAll|TestEmbedded|TestH1|TestH2|TestH6d|TestR13|TestStreaming|TestResume|TestD1|TestJSONL'
 
 test-budget: ## TestResourceBudget con márgenes relativos contra línea base (§9.4)
-	CGO_ENABLED=0 $(GO) test ./internal/resbudget -count=1 -run TestResourceBudget -v
+	CGO_ENABLED=0 $(GO) test -p 1 ./internal/resbudget -count=1 -run TestResourceBudget -v
 
-criterio13: ## Caminos caliente/frío del criterio de éxito (§13, A4)
-	CGO_ENABLED=0 $(GO) test ./internal/cli -count=1 -run 'TestCriterio13' -v
+criterio13: ## Caminos caliente/frío del criterio de éxito (§13, A4) — aislado, sin la suite
+	CGO_ENABLED=0 $(GO) test -p 1 ./internal/cli -count=1 -run 'TestCriterio13' -v
 
 fixtures-verify: ## Verifica cobertura fixture/golden de schemas soportados (§9.5)
 	CGO_ENABLED=0 $(GO) test ./internal/harness/parse -count=1 -run 'TestGoldenOpenCode|TestGoldenClaudeCode|TestSchemaDrift|TestSchemaUnverified|TestJSONLHonestoUnverified'
