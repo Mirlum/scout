@@ -129,7 +129,7 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 | Parser de Claude Code (JSONL) | Construido con fixtures documentales; estado `schema_unverified` | `[REPORTADO]` |
 | Hermes | No existe; pospuesto | `[DECISIÓN]` |
 | Comandos `status`, `status --live`, `doctor`, `export` | Construidos | `[REPORTADO]` |
-| `install` / `uninstall` / supervisión del daemon | Construidos y usados en Windows; `uninstall` falla al borrar el binario en ejecución (defecto conocido) | `[REPORTADO]` |
+| `install` / `uninstall` / supervisión del daemon | Construidos y usados en Windows (el `uninstall` desde el propio binario se corrigió el 2026-12-14) | `[REPORTADO]` |
 | Prueba “canario” de privacidad y prueba de presupuesto de recursos | Definidas; CI **no ejecutada** | `[PENDIENTE]` |
 
 **Limitaciones conocidas del Hito 1:**
@@ -139,7 +139,7 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 - **No hay release descargable**: hoy se necesita Go para compilar.
 - El nombre `mirlum` se comprobó libre en GitHub (usuario/org y repo), PyPI y npm el 2026-12-12; no es una búsqueda de marca. Revisar de nuevo antes de publicar (`RF-0.04`).
 - Defectos observados en el uso real (daemon caído sin aviso, sesión duplicada, restos de repintado, sesiones con 0 tokens) se asignaron a encargos de corrección reportados como completados; **deben re-verificarse en el cierre** y esa re-verificación es requisito de salida de la Etapa 0.
-- `uninstall` ejecutado desde el binario instalado no puede borrarse a sí mismo en Windows ("Access is denied"); desde otra copia sí funciona. Debe corregirse antes de la release (detectar autoborrado y diferir el borrado), con prueba que falle sin la corrección.
+- `uninstall` corrido desde el binario instalado ya no falla en Windows (antes: "Access is denied"): aparta la imagen en ejecución con rename y borra el residuo en el siguiente `install`/`uninstall` (medido el 2026-12-14, con prueba de mutación).
 
 ---
 

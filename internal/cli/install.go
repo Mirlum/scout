@@ -82,6 +82,12 @@ func runInstall(opts InstallOptions) ([]Check, error) {
 	// corre elevado/root: la instalación es del USUARIO).
 	warnElevation(b)
 
+	// Residuo de un uninstall anterior corrido desde el propio binario
+	// (Windows lo aparta como <dest>.old): ya no está bloqueado, se borra.
+	if cleaned := cleanStaleBinary(dest); cleaned != "" {
+		b.add(g, "binario (residuo)", CheckOK, cleaned)
+	}
+
 	// 1) binario (idempotente: reemplaza si el origen es más nuevo).
 	detail, err := copyBinaryTo(self, dest)
 	if err != nil {

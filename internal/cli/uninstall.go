@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -45,6 +46,10 @@ func newUninstallCmd() *cobra.Command {
   2. Quita el arranque automático del usuario (tarea / unidad systemd / LaunchAgent).
   3. Quita del PATH del usuario SOLO la carpeta del binario.
   4. Borra el binario copiado (carpeta agentwatch-bin / ~/.local/bin/agentwatch).
+     Si el uninstall corre DESDE ese mismo binario en Windows, lo aparta a
+     <binario>.old (Windows no permite borrar la imagen en ejecución); el
+     residuo queda desbloqueado al terminar el proceso y lo borra el siguiente
+     install/uninstall.
   5. Datos: por defecto CONSERVA datadir+config (y hash.key) e imprime la ruta.
      Con --purge-data los borra: imprime ANTES la advertencia R8 (borrar
      hash.key rompe la correlación de project_hash de forma irreversible) y
@@ -79,6 +84,13 @@ func runUninstall(opts UninstallOptions, in io.Reader, out io.Writer) ([]Check, 
 	dir, dest, err := installDest()
 	if err != nil {
 		return nil, err
+	}
+
+	// Residuo de un autoborrado anterior (Windows: el uninstall corrido desde
+	// el propio binario lo aparta como <dest>.old): el proceso que lo
+	// bloqueaba ya terminó, así que aquí sí se puede borrar.
+	if cleaned := cleanStaleBinary(dest); cleaned != "" {
+		b.add(g, "binario (residuo)", CheckOK, cleaned)
 	}
 
 	// Idempotente: sin instalación previa → mensaje claro, exit 0 (no error).
@@ -222,27 +234,141 @@ func holderIsAgentwatch(pid int, createMS int64, dest string) bool {
 
 // ---------------------------------------------------------------- binario
 
+// removeBinaryFile es os.Remove, inyectable para tests: en Windows el SO
+// deniega borrar la imagen en ejecución ("Access is denied") y el test de
+// mutación simula esa semántica sin necesitar un proceso real corriendo desde
+// el fichero.
+var removeBinaryFile = os.Remove
+
+// staleSelfSuffix nombra el binario apartado cuando el uninstall corre DESDE el
+// propio binario instalado (Windows no deja borrar la imagen en ejecución).
+const staleSelfSuffix = ".old"
+
+// renameBinaryFile es os.Rename, inyectable para tests (camino de fallo del
+// renombrado del binario en ejecución).
+var renameBinaryFile = os.Rename
+
+// selfRunningFrom informa si el binario instalado en dest ES este proceso
+// (os.Executable resuelto). Sin esto, `uninstall` ejecutado desde el binario
+// instalado intentaba borrarse a sí mismo y fallaba con "Access is denied".
+// Exige que dest EXISTA: sin fichero no puede ser la imagen en ejecución.
+func selfRunningFrom(dest string) bool {
+	if dest == "" || !fileExists(dest) {
+		return false
+	}
+	self, err := selfExePath()
+	if err != nil || self == "" {
+		return false
+	}
+	if same, err := sameResolvedPath(self, dest); err == nil && same {
+		return true
+	}
+	return samePathFold(self, dest)
+}
+
 // removeBinaryStep borra el binario copiado (y su carpeta si quedó vacía y es
-// de agentwatch — JAMÁS una carpeta compartida como ~/.local/bin con otras
-// herramientas).
+// EXCLUSIVA de agentwatch — JAMÁS una carpeta compartida como ~/.local/bin con
+// otras herramientas). Si el uninstall corre DESDE ese mismo binario en
+// Windows, lo aparta con rename y deja el borrado diferido (ver
+// removeRunningBinaryWindows).
 func removeBinaryStep(b *checkBuilder, dest string) {
 	g := "uninstall"
 	if !fileExists(dest) {
 		b.add(g, "binario", CheckINFO, "sin binario en "+dest+" (idempotente)")
 		return
 	}
-	if err := os.Remove(dest); err != nil {
-		b.add(g, "binario", CheckFAIL, fmt.Sprintf("no se pudo borrar %s: %v — ¿un proceso sigue corriendo desde ahí? ciérralo y reintenta", dest, err))
+	if runtime.GOOS == "windows" && selfRunningFrom(dest) {
+		removeRunningBinaryWindows(b, dest)
 		return
 	}
-	detail := "binario borrado: " + dest
+	if err := removeBinaryFile(dest); err != nil {
+		b.add(g, "binario", CheckFAIL, fmt.Sprintf("no se pudo borrar %s: %v — otro proceso lo tiene abierto: ciérralo y reintenta", dest, err))
+		return
+	}
+	b.add(g, "binario", CheckOK, "binario borrado: "+dest+removeEmptyOwnedInstallDir(dest))
+}
+
+// removeRunningBinaryWindows resuelve el autoborrado en Windows: el SO no
+// permite borrar la imagen del proceso en ejecución, pero SÍ renombrarla. Se
+// aparta a <dest>.old y el borrado queda diferido (el fichero sigue bloqueado
+// hasta que este proceso termine; lo limpia el siguiente install/uninstall).
+// Windows NO sobrescribe en rename: si <dest>.old sigue existiendo (residuo
+// bloqueado por otro proceso) se usa un nombre único por PID en vez de fallar.
+func removeRunningBinaryWindows(b *checkBuilder, dest string) {
+	g := "uninstall"
+	// Residuos de intentos anteriores (esos ficheros YA no son la imagen en
+	// ejecución; si alguno sigue bloqueado se deja para el próximo arranque).
+	if detail := cleanStaleBinary(dest); detail != "" {
+		b.add(g, "binario (residuo)", CheckOK, detail)
+	}
+	stale := dest + staleSelfSuffix
+	if fileExists(stale) {
+		stale = fmt.Sprintf("%s%s-%d", dest, staleSelfSuffix, os.Getpid())
+	}
+	if err := renameBinaryFile(dest, stale); err != nil {
+		b.add(g, "binario", CheckFAIL, fmt.Sprintf("no se pudo apartar el binario en ejecución %s: %v — ejecuta `agentwatch uninstall` desde OTRA copia del binario", dest, err))
+		return
+	}
+	if err := removeBinaryFile(stale); err == nil {
+		b.add(g, "binario", CheckOK, "binario borrado: "+dest+removeEmptyOwnedInstallDir(dest)+" (se apartó la imagen en ejecución antes de borrar)")
+		return
+	}
+	// Windows mantiene bloqueada la imagen renombrada hasta que el proceso sale.
+	b.add(g, "binario", CheckOK, fmt.Sprintf("binario apartado a %s: Windows no permite borrar la imagen en ejecución; queda desbloqueado al terminar este proceso y lo borra el siguiente `install`/`uninstall`", stale))
+}
+
+// removeEmptyOwnedInstallDir elimina la carpeta del binario SOLO si quedó
+// vacía Y es la carpeta EXCLUSIVA de agentwatch: %LOCALAPPDATA%\agentwatch-bin
+// en Windows. En POSIX dest vive en ~/.local/bin, compartida con otras
+// herramientas: jamás se borra (§1.4).
+func removeEmptyOwnedInstallDir(dest string) string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	installDir, _, err := installDest()
+	if err != nil {
+		return ""
+	}
 	dir := filepath.Dir(dest)
-	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
-		if err := os.Remove(dir); err == nil {
-			detail += "; carpeta " + dir + " eliminada (quedó vacía)"
+	if !samePathFold(dir, installDir) {
+		return ""
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		return ""
+	}
+	if err := os.Remove(dir); err != nil {
+		return ""
+	}
+	return "; carpeta " + dir + " eliminada (quedó vacía)"
+}
+
+// cleanStaleBinary borra los residuos de un autoborrado anterior
+// (<dest>.old y <dest>.old-<pid>). Se llama al empezar install/uninstall: en
+// ese momento el proceso que los bloqueaba ya terminó. Devuelve el detalle si
+// borró algo ("" si nada, incluido si siguen bloqueados).
+func cleanStaleBinary(dest string) string {
+	dir := filepath.Dir(dest)
+	prefix := filepath.Base(dest) + staleSelfSuffix
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var removed []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if err := removeBinaryFile(p); err == nil {
+			removed = append(removed, p)
 		}
 	}
-	b.add(g, "binario", CheckOK, detail)
+	if len(removed) == 0 {
+		return ""
+	}
+	detail := "residuo de un uninstall anterior borrado: " + strings.Join(removed, ", ")
+	return detail + removeEmptyOwnedInstallDir(dest)
 }
 
 // ---------------------------------------------------------------- datos (R8)
