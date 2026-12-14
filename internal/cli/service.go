@@ -1,5 +1,5 @@
-// `agentwatch service status` (Encargo 6, req 4 — el ÚNICO comando nuevo):
-// consulta si hay SUPERVISIÓN instalada (la que `agentwatch install` ya
+// `mirlum service status` (Encargo 6, req 4 — el ÚNICO comando nuevo):
+// consulta si hay SUPERVISIÓN instalada (la que `mirlum install` ya
 // configura en la tarea programada / unidad systemd --user / LaunchAgent del
 // usuario) y si el daemon está vivo (sondeo del lock C2, el mismo que
 // status/doctor — SaludDaemon). NO instala ni desinstala nada: esos comandos
@@ -16,15 +16,15 @@ import (
 	"os"
 	"time"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/paths"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/paths"
 	"github.com/spf13/cobra"
 )
 
 func newServiceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "service",
-		Short: "Estado de la supervisión del daemon (la instala `agentwatch install`)",
+		Short: "Estado de la supervisión del daemon (la instala `mirlum install`)",
 	}
 	cmd.AddCommand(newServiceStatusCmd())
 	return cmd
@@ -43,8 +43,8 @@ func newServiceStatusCmd() *cobra.Command {
   - Si el daemon está caído: desde hace cuánto (estimado por la ÚLTIMA
     ESCRITURA del buffer — el daemon es el único escritor, D5).
 
-La supervisión la INSTALA ` + "`agentwatch install`" + ` y la QUITA
-` + "`agentwatch uninstall`" + ` — este comando no duplica nada: solo consulta.`,
+La supervisión la INSTALA ` + "`mirlum install`" + ` y la QUITA
+` + "`mirlum uninstall`" + ` — este comando no duplica nada: solo consulta.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			ps, cfg, err := resolvePathsAndConfig(c)
 			if err != nil {
@@ -98,11 +98,11 @@ func renderServiceStatus(w *os.File, v ServiceStatusView, asJSON bool) {
 	fmt.Fprintf(w, "[%s] supervisión: %s\n", colorServiceState(serviceSupervisionState(&v.Supervision)), v.Supervision.Header())
 	fmt.Fprintf(w, "[%s] daemon: %s\n", colorServiceState(serviceDaemonState(v)), textoDaemonConCaída(v))
 	if v.Daemon.Running {
-		fmt.Fprintln(w, "→ Si el daemon muere, la supervisión lo relanza solo (Encargo 6). Revisa con `agentwatch status`.")
+		fmt.Fprintln(w, "→ Si el daemon muere, la supervisión lo relanza solo (Encargo 6). Revisa con `mirlum status`.")
 	} else if v.Supervision.Installed && v.Supervision.Restart {
 		fmt.Fprintln(w, "→ La supervisión lo relanzará en el próximo intento (RestartCount/RestartSec del mecanismo del OS).")
 	} else {
-		fmt.Fprintln(w, "→ Sin supervisión el daemon NO se relanza solo: corre `agentwatch install`.")
+		fmt.Fprintln(w, "→ Sin supervisión el daemon NO se relanza solo: corre `mirlum install`.")
 	}
 }
 

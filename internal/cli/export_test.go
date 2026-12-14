@@ -1,6 +1,6 @@
 package cli
 
-// Tests de `agentwatch export` (paso 5, §7/A3): histórico completo con
+// Tests de `mirlum export` (paso 5, §7/A3): histórico completo con
 // --json/--csv, filtros (harness/agente/rango de fechas), redact respetado
 // (project_hash como hash, jamás rutas; attrs solo-métricas; cursors jamás)
 // y permisos de error (buffer inexistente, versión futura).
@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // buildExportBuffer construye un buffer con 2 harnesses, raíces/hijas,

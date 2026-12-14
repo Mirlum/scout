@@ -1,4 +1,4 @@
-// Command agentwatch es el binario único (daemon + CLI) del hito 1: observador
+// Command mirlum es el binario único (daemon + CLI) del hito 1: observador
 // local de solo lectura de agentes de IA en claude-code, opencode y hermes.
 // Sin red, sin cgo, binario estático (§8.3 del diseño).
 package main
@@ -9,17 +9,17 @@ import (
 	"os"
 	"runtime/debug"
 
-	"agentwatch/internal/cli"
+	"github.com/duvango/mirlum/internal/cli"
 )
 
 // version se inyecta en build (§8.3):
 //
-//	go build -trimpath -ldflags "-s -w -X main.version=<v>" ./cmd/agentwatch
+//	go build -trimpath -ldflags "-s -w -X main.version=<v>" ./cmd/mirlum
 var version = "dev"
 
 func main() {
 	// Encargo 6 (req 3): el daemon NO muere en silencio. Un pánico no
-	// recuperado se escribe al log del sink (<datadir>/agentwatch.log,
+	// recuperado se escribe al log del sink (<datadir>/mirlum.log,
 	// política §6.2: mensaje del pánico + stack REDUCIDO y redactado — jamás
 	// contenido de transcript) y a stderr, y termina con exit 70 (BSD
 	// sysexits EX_SOFTWARE: error interno — distinto de los exit codes
@@ -33,8 +33,8 @@ func main() {
 	// Gancho de TEST (Encargo 6): fuerza un pánico para verificar el camino
 	// completo (log + exit 70) sin añadir un comando nuevo (no se duplica
 	// nada; jamás se documenta como uso general).
-	if os.Getenv("AGENTWATCH_FORCE_PANIC") != "" {
-		panic("AGENTWATCH_FORCE_PANIC: pánico forzado por el gancho de test")
+	if os.Getenv("MIRLUM_FORCE_PANIC") != "" {
+		panic("MIRLUM_FORCE_PANIC: pánico forzado por el gancho de test")
 	}
 	cli.Version = version
 	if err := cli.Execute(); err != nil {

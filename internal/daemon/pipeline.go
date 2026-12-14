@@ -17,16 +17,16 @@ import (
 	"strings"
 	"time"
 
-	"agentwatch/internal/agentloc"
-	"agentwatch/internal/aggregate"
-	"agentwatch/internal/config"
-	"agentwatch/internal/harness/manifest"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/redact"
-	"agentwatch/internal/store"
-	"agentwatch/internal/watcher"
-	"agentwatch/internal/winpath"
+	"github.com/duvango/mirlum/internal/agentloc"
+	"github.com/duvango/mirlum/internal/aggregate"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/harness/manifest"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/redact"
+	"github.com/duvango/mirlum/internal/store"
+	"github.com/duvango/mirlum/internal/watcher"
+	"github.com/duvango/mirlum/internal/winpath"
 )
 
 // KnownSchemaHashes son los hashes de fixtures REALES validados (A1, §9.5):

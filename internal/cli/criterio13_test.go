@@ -5,12 +5,12 @@ package cli
 //
 //   - CAMINO CALIENTE (criterio de éxito): buffer disponible + daemon vivo →
 //     lectura readonly < 1 s. Aserción DUAL: cap absoluto (env
-//     AGENTWATCH_13_HOT_CAP_MS, default 1000) + relativo contra la lectura de
+//     MIRLUM_13_HOT_CAP_MS, default 1000) + relativo contra la lectura de
 //     un buffer pequeño del MISMO runner (regresión de escalado: 20× datos no
 //     deben multiplicar el tiempo).
 //   - CAMINO FRÍO (objetivo, NO garantía): status SIN buffer → barrido
 //     one-shot en-proceso sobre un árbol de 1000 sesiones → < 30 s (env
-//     AGENTWATCH_13_COLD_CAP_S). Aserción DUAL: cap absoluto (objetivo
+//     MIRLUM_13_COLD_CAP_S). Aserción DUAL: cap absoluto (objetivo
 //     marcado como tal) + relativo contra el barrido de un árbol pequeño.
 //
 // Los números reales quedan en el log del test (README "Criterio de éxito").
@@ -25,10 +25,10 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // envCapMS lee un tope de tiempo por env (milisegundos) con default.
@@ -113,7 +113,7 @@ func TestCriterio13CaminoCaliente(t *testing.T) {
 	if testing.Short() {
 		t.Skip("criterio §13 omitido en -short (medición de rendimiento)")
 	}
-	capHot := envCapMS("AGENTWATCH_13_HOT_CAP_MS", 1000)
+	capHot := envCapMS("MIRLUM_13_HOT_CAP_MS", 1000)
 
 	// BASELINE: buffer pequeño del MISMO runner (50 raíces × 1 hijo × 2 muestras).
 	psSmall := tmpPathSet(t)
@@ -141,7 +141,7 @@ func TestCriterio13CaminoCaliente(t *testing.T) {
 		t.Fatalf("raíces mostradas = %d, want 1000 (X2: el conteo es de sesiones raíz)", agentes)
 	}
 	if bestBig >= capHot {
-		t.Errorf("§13: camino caliente %s >= cap %s (criterio de éxito <1 s; env AGENTWATCH_13_HOT_CAP_MS)", bestBig, capHot)
+		t.Errorf("§13: camino caliente %s >= cap %s (criterio de éxito <1 s; env MIRLUM_13_HOT_CAP_MS)", bestBig, capHot)
 	}
 	if bestBig > relLimite {
 		t.Errorf("§13: camino caliente %s > relativo %s (1,5×20× baseline %s + 150 ms): regresión de escalado", bestBig, relLimite, bestSmall)
@@ -208,7 +208,7 @@ func TestCriterio13CaminoFrio(t *testing.T) {
 	if testing.Short() {
 		t.Skip("criterio §13 omitido en -short (medición de rendimiento)")
 	}
-	capCold := envCapMS("AGENTWATCH_13_COLD_CAP_S", 30_000)
+	capCold := envCapMS("MIRLUM_13_COLD_CAP_S", 30_000)
 
 	// MEDIDO: 1000 sesiones (50 slugs × 20 × 100 líneas).
 	psBig := tmpPathSet(t)
@@ -251,7 +251,7 @@ func TestCriterio13CaminoFrio(t *testing.T) {
 		t.Fatalf("el barrido frío quedó PARCIAL (tope interno): %q", errwBig)
 	}
 	if elapsedBig >= capCold {
-		t.Errorf("§13: camino frío %s >= objetivo %s (A4: objetivo, NO garantía; env AGENTWATCH_13_COLD_CAP_S)", elapsedBig, capCold)
+		t.Errorf("§13: camino frío %s >= objetivo %s (A4: objetivo, NO garantía; env MIRLUM_13_COLD_CAP_S)", elapsedBig, capCold)
 	}
 	if elapsedBig > relLimite {
 		t.Errorf("§13: camino frío %s > relativo %s (1,5×10× baseline %s + 2 s): regresión de escalado", elapsedBig, relLimite, elapsedSmall)

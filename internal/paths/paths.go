@@ -9,11 +9,11 @@ import (
 	"strings"
 )
 
-// PathSet agrupa las rutas del sistema local de agentwatch (§1.1, §8.1):
+// PathSet agrupa las rutas del sistema local de mirlum (§1.1, §8.1):
 // datadir por OS, configdir (D8) y las rutas derivadas del diseño.
 type PathSet struct {
-	Datadir    string // <datadir> del usuario (§1.1): %LOCALAPPDATA%\agentwatch (Windows), ~/.local/share/agentwatch (Linux, respeta XDG_DATA_HOME), ~/Library/Application Support/agentwatch (macOS)
-	ConfigDir  string // ~/.config/agentwatch (D8: config.toml; respeta XDG_CONFIG_HOME)
+	Datadir    string // <datadir> del usuario (§1.1): %LOCALAPPDATA%\mirlum (Windows), ~/.local/share/mirlum (Linux, respeta XDG_DATA_HOME), ~/Library/Application Support/mirlum (macOS)
+	ConfigDir  string // ~/.config/mirlum (D8: config.toml; respeta XDG_CONFIG_HOME)
 	Buffer     string // <datadir>/buffer.db (§5) — buffer SQLite WAL
 	HashKey    string // <datadir>/hash.key (§6.2) — clave de hash local: 0600 / ACL solo-usuario; NUNCA viaja ni se commitea
 	DaemonLock string // <datadir>/daemon.lock (§1.4, C2) — lock a nivel de SO del daemon (flock/LockFileEx), JAMÁS el SQLite
@@ -47,9 +47,9 @@ func fromEnv(getenv func(string) string) (PathSet, error) {
 }
 
 // datadir resuelve el directorio de datos por OS (§1.1):
-//   - Windows: %LOCALAPPDATA%\agentwatch
-//   - macOS:   ~/Library/Application Support/agentwatch
-//   - Linux:   $XDG_DATA_HOME/agentwatch si está definida, si no ~/.local/share/agentwatch
+//   - Windows: %LOCALAPPDATA%\mirlum
+//   - macOS:   ~/Library/Application Support/mirlum
+//   - Linux:   $XDG_DATA_HOME/mirlum si está definida, si no ~/.local/share/mirlum
 //
 // [A VERIFICAR] convenciones exactas por OS en CI de las 3 plataformas (§9.3).
 func datadir(getenv func(string) string) (string, error) {
@@ -59,31 +59,31 @@ func datadir(getenv func(string) string) (string, error) {
 		if base == "" {
 			return "", ErrDatadirNoResuelto("LOCALAPPDATA")
 		}
-		return filepath.Join(base, "agentwatch"), nil
+		return filepath.Join(base, "mirlum"), nil
 	case "darwin":
 		home := getenv("HOME")
 		if home == "" {
 			return "", ErrDatadirNoResuelto("HOME")
 		}
-		return filepath.Join(home, "Library", "Application Support", "agentwatch"), nil
+		return filepath.Join(home, "Library", "Application Support", "mirlum"), nil
 	default: // linux y resto de POSIX
 		if x := getenv("XDG_DATA_HOME"); x != "" {
-			return filepath.Join(x, "agentwatch"), nil
+			return filepath.Join(x, "mirlum"), nil
 		}
 		home := getenv("HOME")
 		if home == "" {
 			return "", ErrDatadirNoResuelto("HOME")
 		}
-		return filepath.Join(home, ".local", "share", "agentwatch"), nil
+		return filepath.Join(home, ".local", "share", "mirlum"), nil
 	}
 }
 
-// configDir resuelve el directorio de configuración (D8): ~/.config/agentwatch
+// configDir resuelve el directorio de configuración (D8): ~/.config/mirlum
 // en todos los OS, respetando XDG_CONFIG_HOME. En Windows ~ es %USERPROFILE%.
 // §3.1 ubica aquí los overrides: <configdir>/manifests.d/*.yaml.
 func configDir(getenv func(string) string) (string, error) {
 	if x := getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "agentwatch"), nil
+		return filepath.Join(x, "mirlum"), nil
 	}
 	home := getenv("HOME")
 	if runtime.GOOS == "windows" && home == "" {
@@ -92,7 +92,7 @@ func configDir(getenv func(string) string) (string, error) {
 	if home == "" {
 		return "", ErrDatadirNoResuelto("HOME")
 	}
-	return filepath.Join(home, ".config", "agentwatch"), nil
+	return filepath.Join(home, ".config", "mirlum"), nil
 }
 
 // ErrDatadirNoResuelto es el error cuando la variable de entorno raíz del
@@ -100,7 +100,7 @@ func configDir(getenv func(string) string) (string, error) {
 type ErrDatadirNoResuelto string
 
 func (e ErrDatadirNoResuelto) Error() string {
-	return fmt.Sprintf("paths: variable %s no definida: no se puede resolver el datadir de agentwatch (§1.1)", string(e))
+	return fmt.Sprintf("paths: variable %s no definida: no se puede resolver el datadir de mirlum (§1.1)", string(e))
 }
 
 // Ensure crea los directorios del PathSet de forma EXPLÍCITA (llamada por el

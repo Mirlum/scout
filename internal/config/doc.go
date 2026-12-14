@@ -4,7 +4,7 @@
 package config
 
 // Ejemplo de config.toml con TODAS las claves y sus defaults (los comentarios
-// citan la sección del diseño). Copiar a ~/.config/agentwatch/agentwatch.toml
+// citan la sección del diseño). Copiar a ~/.config/mirlum/mirlum.toml
 // y descomentar lo que se quiera personalizar:
 //
 //	[thresholds]

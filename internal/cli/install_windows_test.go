@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/daemon"
-	"agentwatch/internal/paths"
+	"github.com/duvango/mirlum/internal/daemon"
+	"github.com/duvango/mirlum/internal/paths"
 )
 
 // ---------------------------------------------------------------- PATH falso (jamás el registro real)
@@ -42,7 +42,7 @@ func fakeUserPathStore(t *testing.T) *fakeUserPath {
 
 // ---------------------------------------------------------------- build del binario real
 
-// buildAgentwatchBin/goTool/envFilteredFor viven en binbuild_test.go
+// buildMirlumBin/goTool/envFilteredFor viven en binbuild_test.go
 // (compartidos con los tests del Encargo 6 en las tres plataformas).
 
 // ---------------------------------------------------------------- idempotencia
@@ -97,7 +97,7 @@ func TestInstallUninstallIdempotenteWindows(t *testing.T) {
 		t.Fatal("el binario debió borrarse")
 	}
 	if fileExists(filepath.Dir(dest)) {
-		t.Fatal("la carpeta agentwatch-bin (vacía) debió borrarse")
+		t.Fatal("la carpeta mirlum-bin (vacía) debió borrarse")
 	}
 	if s := stepNamed(steps3, "datos"); s == nil || !strings.Contains(s.Detail, "CONSERVADOS") {
 		t.Fatalf("datos: %+v", s)
@@ -126,7 +126,7 @@ func TestUninstallPATHSoloEsaEntrada(t *testing.T) {
 	taskName := testTaskName(t)
 
 	// PATH de usuario preexistente (EXPAND_SZ con el entry ya dentro).
-	st.raw = `C:\Windows;C:\Otra Carpeta;%LOCALAPPDATA%\agentwatch-bin;C:\Queda`
+	st.raw = `C:\Windows;C:\Otra Carpeta;%LOCALAPPDATA%\mirlum-bin;C:\Queda`
 	st.expand = true
 
 	if _, err := runInstall(InstallOptions{NoTask: true, TaskName: taskName}); err != nil {
@@ -146,7 +146,7 @@ func TestUninstallPATHSoloEsaEntrada(t *testing.T) {
 }
 
 // TestInstallBinarioEnUsoMensajeClaro: instalar un binario DISTINTO sobre
-// agentwatch-bin/agentwatch.exe en ejecución (simulado con el exe del propio
+// mirlum-bin/mirlum.exe en ejecución (simulado con el exe del propio
 // test corriendo desde ahí) → error claro §1.4.
 func TestInstallBinarioEnUsoMensajeClaro(t *testing.T) {
 	isolateInstallEnv(t)
@@ -179,11 +179,11 @@ func TestInstallBinarioEnUsoMensajeClaro(t *testing.T) {
 // de ciclo (p.ej. un t.Fatalf tras la creación), la tarea quedaría residual
 // en el host apuntando a un binario de TempDir ya borrado (fallaría en
 // silencio al logon). Borra SOLO la tarea con nombre de test
-// agentwatch-test-<pid>-<seq>; JAMÁS la tarea real `agentwatch` del host
-// (el nombre se valida con prefijo agentwatch-test- antes de registrar).
+// mirlum-test-<pid>-<seq>; JAMÁS la tarea real `mirlum` del host
+// (el nombre se valida con prefijo mirlum-test- antes de registrar).
 func cleanupTestTask(t *testing.T, taskName string) {
 	t.Helper()
-	if !strings.HasPrefix(taskName, "agentwatch-test-") {
+	if !strings.HasPrefix(taskName, "mirlum-test-") {
 		t.Fatalf("nombre de tarea de test inesperado (jamás tocar la real): %q", taskName)
 	}
 	t.Cleanup(func() {
@@ -198,7 +198,7 @@ func cleanupTestTask(t *testing.T, taskName string) {
 }
 
 // TestTareaProgramadaCicloWindows: crea → recrea (idempotente) → borra, con
-// nombre ÚNICO (jamás la tarea real `agentwatch`). schtasks /SC ONLOGON se
+// nombre ÚNICO (jamás la tarea real `mirlum`). schtasks /SC ONLOGON se
 // deniega a usuario estándar en algunos hosts → fallback
 // Register-ScheduledTask (sin elevación); si ambos fallan → Skip.
 func TestTareaProgramadaCicloWindows(t *testing.T) {
@@ -252,7 +252,7 @@ func TestInstallFlujoIntegradoWindows(t *testing.T) {
 	if testing.Short() {
 		t.Skip("flujo integrado: corto")
 	}
-	bin := buildAgentwatchBin(t)
+	bin := buildMirlumBin(t)
 	isolateInstallEnv(t)
 	fakeUserPathStore(t)
 	prev := selfExePath
@@ -280,7 +280,7 @@ func TestInstallFlujoIntegradoWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { killHolderIfAgentwatch(t, ps.DaemonLock) })
+	t.Cleanup(func() { killHolderIfMirlum(t, ps.DaemonLock) })
 
 	// El daemon (real, en background) toma el lock del datadir temporal.
 	if !waitForLock(t, ps.DaemonLock, 60*time.Second) {
@@ -352,17 +352,17 @@ func daemonProbeText(lockPath string) string {
 	return probe.ReasonText()
 }
 
-// killHolderIfAgentwatch: red de seguridad del test — mata al poseedor del
-// lock SOLO si es un proceso de agentwatch (jamás un PID arbitrario).
-func killHolderIfAgentwatch(t *testing.T, lockPath string) {
+// killHolderIfMirlum: red de seguridad del test — mata al poseedor del
+// lock SOLO si es un proceso de mirlum (jamás un PID arbitrario).
+func killHolderIfMirlum(t *testing.T, lockPath string) {
 	t.Helper()
 	probe, err := daemon.ProbeLock(lockPath)
 	if err != nil || !probe.Running() || probe.HolderPID <= 0 {
 		return
 	}
 	pid := probe.HolderPID
-	if !holderIsAgentwatch(pid, probe.HolderCreateMS, "") {
-		t.Logf("lock de %d NO es agentwatch: no se toca", pid)
+	if !holderIsMirlum(pid, probe.HolderCreateMS, "") {
+		t.Logf("lock de %d NO es mirlum: no se toca", pid)
 		return
 	}
 	_ = exec.Command("taskkill", "/F", "/PID", fmt.Sprint(pid)).Run()

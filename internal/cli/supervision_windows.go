@@ -1,7 +1,7 @@
 //go:build windows
 
 // Supervisión en Windows (Encargo 6, req 4): la tarea programada DEL USUARIO
-// que `install` ya crea (same name, default "agentwatch") — `service status`
+// que `install` ya crea (same name, default "mirlum") — `service status`
 // consulta si existe y si lleva RestartOnFailure (RestartCount +
 // RestartInterval). La lectura es de la DEFINICIÓN de la tarea (XML de
 // schtasks), sin tocar al daemon ni al Programador.
@@ -15,7 +15,7 @@ import (
 
 func supervisionProbe(taskName string) SupervisionInfo {
 	if !taskExists(taskName) {
-		return SupervisionInfo{Sondeada: true, Detail: fmt.Sprintf("sin tarea programada %q: sin arranque automático ni reinicio (corre `agentwatch install`)", taskName)}
+		return SupervisionInfo{Sondeada: true, Detail: fmt.Sprintf("sin tarea programada %q: sin arranque automático ni reinicio (corre `mirlum install`)", taskName)}
 	}
 	xml, err := taskDefinitionXML(taskName)
 	if err != nil {
@@ -25,7 +25,7 @@ func supervisionProbe(taskName string) SupervisionInfo {
 	rep := parseRepetitionIntervalXML(xml)
 	switch {
 	case rep == "" && count == "":
-		return SupervisionInfo{Installed: true, Detail: fmt.Sprintf("tarea %q SIN reinicio automático: reinstala con `agentwatch install` para que el daemon se relanze solo", taskName)}
+		return SupervisionInfo{Installed: true, Detail: fmt.Sprintf("tarea %q SIN reinicio automático: reinstala con `mirlum install` para que el daemon se relanze solo", taskName)}
 	case rep != "":
 		detail := fmt.Sprintf("tarea %q con reinicio automático: repaso cada %s que relanza al daemon muerto", taskName, rep)
 		if count != "" {
@@ -34,7 +34,7 @@ func supervisionProbe(taskName string) SupervisionInfo {
 		return SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: detail}
 	default:
 		return SupervisionInfo{Sondeada: true, Installed: true, Restart: true,
-			Detail: fmt.Sprintf("tarea %q con reinicio automático a medias: RestartOnFailure %s×%s (solo cubre fallos de arranque — reinstala con `agentwatch install` para el repaso por repetición)", taskName, count, interval)}
+			Detail: fmt.Sprintf("tarea %q con reinicio automático a medias: RestartOnFailure %s×%s (solo cubre fallos de arranque — reinstala con `mirlum install` para el repaso por repetición)", taskName, count, interval)}
 	}
 }
 

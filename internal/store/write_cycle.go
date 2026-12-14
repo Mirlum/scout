@@ -15,7 +15,7 @@ import (
 	"os"
 	"time"
 
-	"agentwatch/internal/harness/model"
+	"github.com/duvango/mirlum/internal/harness/model"
 )
 
 // AgentRow es una fila de agents (§5) — el registro que los parsers emiten
@@ -442,7 +442,7 @@ func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (Compac
 }
 
 // CheckpointWAL ejecuta un checkpoint PASSIVE sobre el buffer PROPIO de
-// agentwatch (§5: "WAL checkpoint periódico (60 s) solo sobre el buffer
+// mirlum (§5: "WAL checkpoint periódico (60 s) solo sobre el buffer
 // propio — nunca sobre las BD de los harnesses", §3.1 c). PASSIVE no bloquea
 // lectores ni fuerza el traslado del WAL en uso.
 func (s *Store) CheckpointWAL(ctx context.Context) error {

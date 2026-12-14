@@ -11,10 +11,10 @@ import (
 	"runtime"
 	"strings"
 
-	"agentwatch/internal/harness/manifest"
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/redact"
+	"github.com/duvango/mirlum/internal/harness/manifest"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/redact"
 )
 
 // harnessPipeline es un harness listo para escanear: manifiesto + estrategia

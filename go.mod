@@ -1,4 +1,4 @@
-module agentwatch
+module github.com/duvango/mirlum
 
 go 1.27.4
 

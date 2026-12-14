@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/daemon"
+	"github.com/duvango/mirlum/internal/daemon"
 )
 
 var updateGolden = flag.Bool("update", false, "regenera los golden frames del --live (Encargo 8)")

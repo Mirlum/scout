@@ -22,9 +22,9 @@ import (
 	"strings"
 	"testing"
 
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/logging"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/logging"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // canarioDir: fixture del canario (testdata raíz del repo).
@@ -82,7 +82,7 @@ func TestCanarioPrivacidad(t *testing.T) {
 	// proceso" que se barre ahora es el SINK REAL del daemon (log/slog a
 	// archivo en el datadir, internal/logging): el canario barre lo que el
 	// daemon ESCRIBE de verdad.
-	sink, err := logging.Open(filepath.Join(dir, "agentwatch.log"), logging.Options{Level: "debug"})
+	sink, err := logging.Open(filepath.Join(dir, "mirlum.log"), logging.Options{Level: "debug"})
 	if err != nil {
 		t.Fatalf("sink de logging real: %v", err)
 	}

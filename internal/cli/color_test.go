@@ -18,10 +18,10 @@ import (
 	"strings"
 	"testing"
 
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/logging"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/logging"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // unsetEnv elimina una variable de entorno con restauración (t.Setenv no
@@ -178,7 +178,7 @@ func TestColorEnvEstandar(t *testing.T) {
 
 // ---------------------------------------------------------------- aceptación: status
 
-// TestColorSalidaRedirigidaSinEscapes: `agentwatch status` con stdout a un
+// TestColorSalidaRedirigidaSinEscapes: `mirlum status` con stdout a un
 // pipe/archivo NO emite NINGUNA secuencia de escape (CERO `\x1b[`).
 func TestColorSalidaRedirigidaSinEscapes(t *testing.T) {
 	ps := hostColorTest(t)
@@ -342,7 +342,7 @@ func TestColorEstadoPuertaUnica(t *testing.T) {
 // secuencias de escape — el color es cosa del render de la CLI, nunca del log.
 func TestLogsJamasANSI(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "agentwatch.log")
+	path := filepath.Join(dir, "mirlum.log")
 	sink, err := logging.Open(path, logging.Options{Level: "info", Stderr: false})
 	if err != nil {
 		t.Fatal(err)

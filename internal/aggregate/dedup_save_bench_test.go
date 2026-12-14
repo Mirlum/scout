@@ -15,8 +15,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 func BenchmarkDedupIngestEscala94(b *testing.B) {

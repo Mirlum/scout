@@ -79,7 +79,7 @@ func userPathInstall(dir string) (changed bool, detail string, err error) {
 	// REG_SZ, literal (un %VAR% ahí quedaría sin expandir).
 	entry := dir
 	if expand {
-		entry = `%LOCALAPPDATA%\agentwatch-bin`
+		entry = `%LOCALAPPDATA%\mirlum-bin`
 	}
 	if err := userPathSet(userPathAppendEntry(raw, entry), expand); err != nil {
 		return false, "", err
@@ -175,7 +175,7 @@ func applySupervisionXML(taskName string) error {
 	if patched == xml {
 		return nil // ya supervisada (reinstalación idempotente)
 	}
-	tmp, err := os.CreateTemp("", "agentwatch-task-*.xml")
+	tmp, err := os.CreateTemp("", "mirlum-task-*.xml")
 	if err != nil {
 		return err
 	}

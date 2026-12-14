@@ -27,10 +27,10 @@ type SupervisionInfo struct {
 	Err       string `json:"error,omitempty"` // el sondeo NO fue concluyente
 }
 
-// agentwatchTaskName es el nombre default de la tarea en Windows (el mismo
+// mirlumTaskName es el nombre default de la tarea en Windows (el mismo
 // que install/uninstall usan por defecto; el flag --task-name oculto solo
 // existe para tests). En POSIX la unidad/plist tienen ruta fija.
-const agentwatchTaskName = "agentwatch"
+const mirlumTaskName = "mirlum"
 
 // Header es el texto de la cabecera de status (Encargo 6, req 5): dice si hay
 // supervisión instalada y si el daemon se relanza solo.
@@ -43,19 +43,19 @@ func (s *SupervisionInfo) Header() string {
 	case s.Installed && s.Restart:
 		return "instalada (reinicio automático)"
 	case s.Installed:
-		return "instalada SIN reinicio automático — reinstala con `agentwatch install`"
+		return "instalada SIN reinicio automático — reinstala con `mirlum install`"
 	default:
-		return "no instalada (corre `agentwatch install`)"
+		return "no instalada (corre `mirlum install`)"
 	}
 }
 
 // sondearSupervision consulta el mecanismo del OS (tarea/unidad/plist) y si
 // declara reinicio automático. Jamás modifica nada: solo lectura. El nombre
-// default es el mismo que install/uninstall usan (agentwatchTaskName en
+// default es el mismo que install/uninstall usan (mirlumTaskName en
 // Windows; ruta fija de la unidad/plist en POSIX); los tests inyectan el
 // nombre de la tarea de test.
 func sondearSupervision() *SupervisionInfo {
-	s := supervisionProbe(agentwatchTaskName)
+	s := supervisionProbe(mirlumTaskName)
 	return &s
 }
 

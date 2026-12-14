@@ -21,4 +21,4 @@ Schema drift (C1): session_v2 SIN idle_outcome (columna CRÍTICA) y SIN tokens_c
   forzado).
 - **Regeneración:** `go run testdata/fixtures/opencode/gen/gen.go` (sintético,
   determinista; no requiere la BD del host).
-- **Golden:** manifest-expected.json (regenerable con AGENTWATCH_GOLDEN_UPDATE=1).
+- **Golden:** manifest-expected.json (regenerable con MIRLUM_GOLDEN_UPDATE=1).

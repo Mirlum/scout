@@ -35,19 +35,19 @@ func linuxUnitInstall(b *checkBuilder, exe string) {
 		return
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		b.add("install", "systemctl --user", CheckWARN, "systemd --user NO disponible en este entorno: el arranque automático NO quedó activo (la unidad ya está escrita) — habilita a mano con `systemctl --user daemon-reload && systemctl --user enable --now agentwatch` (§1.4: no se inventa un supervisor alternativo)")
+		b.add("install", "systemctl --user", CheckWARN, "systemd --user NO disponible en este entorno: el arranque automático NO quedó activo (la unidad ya está escrita) — habilita a mano con `systemctl --user daemon-reload && systemctl --user enable --now mirlum` (§1.4: no se inventa un supervisor alternativo)")
 		return
 	}
 	for _, args := range [][]string{
 		{"--user", "daemon-reload"},
-		{"--user", "enable", "--now", "agentwatch"},
+		{"--user", "enable", "--now", "mirlum"},
 	} {
 		if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
-			b.add("install", "systemctl --user", CheckWARN, fmt.Sprintf("systemctl %v falló: %v: %s — habilita a mano con `systemctl --user enable --now agentwatch` (la unidad ya está escrita)", args, err, truncate(string(out), 200)))
+			b.add("install", "systemctl --user", CheckWARN, fmt.Sprintf("systemctl %v falló: %v: %s — habilita a mano con `systemctl --user enable --now mirlum` (la unidad ya está escrita)", args, err, truncate(string(out), 200)))
 			return
 		}
 	}
-	b.add("install", "systemctl --user", CheckOK, "systemctl --user daemon-reload + enable --now agentwatch (sin elevación)")
+	b.add("install", "systemctl --user", CheckOK, "systemctl --user daemon-reload + enable --now mirlum (sin elevación)")
 }
 
 // linuxUnitRemove desactiva la unidad (idempotente) y borra el archivo.
@@ -64,8 +64,8 @@ func linuxUnitRemove(b *checkBuilder) {
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		// Best-effort: disable --now ANTES de borrar el archivo; un fallo se
 		// reporta pero no impide borrar la unidad (el usuario la pidió fuera).
-		if out, err := exec.Command("systemctl", "--user", "disable", "--now", "agentwatch").CombinedOutput(); err != nil {
-			b.add("uninstall", "unidad systemd --user", CheckWARN, fmt.Sprintf("systemctl --user disable --now: %v: %s — se borra la unidad igualmente (verifica que no quede un `agentwatch watch` vivo: `agentwatch status`)", err, truncate(string(out), 200)))
+		if out, err := exec.Command("systemctl", "--user", "disable", "--now", "mirlum").CombinedOutput(); err != nil {
+			b.add("uninstall", "unidad systemd --user", CheckWARN, fmt.Sprintf("systemctl --user disable --now: %v: %s — se borra la unidad igualmente (verifica que no quede un `mirlum watch` vivo: `mirlum status`)", err, truncate(string(out), 200)))
 		}
 	}
 	if err := os.Remove(unit); err != nil {

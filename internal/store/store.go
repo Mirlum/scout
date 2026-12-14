@@ -338,7 +338,7 @@ func (s *Store) init() error {
 		// (internal/aggregate, Load). Ningún otro dato de las tablas
 		// existentes se toca ni reescribe.
 	default:
-		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
+		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de mirlum que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
@@ -426,7 +426,7 @@ func (s *Store) verifyVersion() error {
 	case err != nil:
 		return fmt.Errorf("store: leyendo schema_version de %s: %w", s.path, err)
 	case v != SchemaVersion && v != "1.2" && v != "1.3" && v != "1.4":
-		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de agentwatch que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
+		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de mirlum que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
 	}
 	return nil
 }

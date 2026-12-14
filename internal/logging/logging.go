@@ -31,7 +31,7 @@ type Sink struct {
 	path   string
 }
 
-// Open abre el sink de logging sobre path (p. ej. <datadir>/agentwatch.log):
+// Open abre el sink de logging sobre path (p. ej. <datadir>/mirlum.log):
 // crea el directorio padre si falta, abre en APPEND con permisos de
 // solo-usuario (0600 en POSIX; hereda la ACL del datadir en Windows) y
 // devuelve un *slog.Logger JSON estructurado.

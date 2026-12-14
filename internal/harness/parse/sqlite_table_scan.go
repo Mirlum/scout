@@ -52,9 +52,9 @@ import (
 
 	_ "modernc.org/sqlite" // driver puro-Go (ADR-0001, D1); se registra side-effect
 
-	"agentwatch/internal/harness/manifest"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/redact"
+	"github.com/duvango/mirlum/internal/harness/manifest"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/redact"
 )
 
 // busyTimeoutMsSQLite: default del diseño (§3.1 b): 2000 ms.

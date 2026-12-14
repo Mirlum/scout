@@ -21,12 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/aggregate"
-	"agentwatch/internal/config"
-	"agentwatch/internal/harness/manifest"
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/redact"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/aggregate"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/harness/manifest"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/redact"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // escribirTranscript escribe un transcript claude-code sintético: UNA línea

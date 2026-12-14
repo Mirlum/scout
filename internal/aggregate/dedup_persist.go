@@ -7,9 +7,9 @@
 package aggregate
 
 import (
-	"agentwatch/internal/harness/parse"
 	"bytes"
 	"encoding/json"
+	"github.com/duvango/mirlum/internal/harness/parse"
 )
 
 type persistedJSONLState struct {

@@ -18,16 +18,16 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/aggregate"
-	"agentwatch/internal/config"
-	"agentwatch/internal/harness/manifest"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/logging"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/redact"
-	"agentwatch/internal/store"
-	"agentwatch/internal/watcher"
+	"github.com/duvango/mirlum/internal/aggregate"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/harness/manifest"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/logging"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/redact"
+	"github.com/duvango/mirlum/internal/store"
+	"github.com/duvango/mirlum/internal/watcher"
 )
 
 // tmpPathSet resuelve un PathSet sintético (tests no tocan el datadir real).
@@ -327,7 +327,7 @@ func TestRunResidenteShutdownLimpio(t *testing.T) {
 	// Tick rápido para pasar por al menos un ciclo de reconciliación.
 	cfg.Watcher.ReconcileInterval = config.Duration(150 * time.Millisecond)
 
-	logSink, err := logging.Open(filepath.Join(ps.Datadir, "agentwatch.log"), logging.Options{Stderr: false, Level: "info"})
+	logSink, err := logging.Open(filepath.Join(ps.Datadir, "mirlum.log"), logging.Options{Stderr: false, Level: "info"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestRunResidenteShutdownLimpio(t *testing.T) {
 	}
 	l.release()
 	// El log del daemon existe y es legible (sink real, D8).
-	b, err := os.ReadFile(filepath.Join(ps.Datadir, "agentwatch.log"))
+	b, err := os.ReadFile(filepath.Join(ps.Datadir, "mirlum.log"))
 	if err != nil || !strings.Contains(string(b), "daemon:") {
 		t.Fatalf("log del daemon ausente/vacío: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestCanarioDaemonLogSinRutas(t *testing.T) {
 	if err := daemonRunOnce(t, ps, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(ps.Datadir, "agentwatch.log"))
+	b, err := os.ReadFile(filepath.Join(ps.Datadir, "mirlum.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestConsumoEventosDisparaEscaneo(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Watcher.ReconcileEnabled = false // SOLO eventos: el tick no corre
 
-	logSink, err := logging.Open(filepath.Join(ps.Datadir, "agentwatch.log"), logging.Options{Level: "info"})
+	logSink, err := logging.Open(filepath.Join(ps.Datadir, "mirlum.log"), logging.Options{Level: "info"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestConsumoEventosDisparaEscaneo(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if n2 < 2*n1 {
-		if b, rerr := os.ReadFile(filepath.Join(ps.Datadir, "agentwatch.log")); rerr == nil {
+		if b, rerr := os.ReadFile(filepath.Join(ps.Datadir, "mirlum.log")); rerr == nil {
 			t.Logf("log del daemon:\n%s", b)
 		}
 		t.Fatalf("escaneo por evento no llegó: muestras %d → %d (want ≥ %d)", n1, n2, 2*n1)
@@ -510,7 +510,7 @@ func TestConsumoEventosDisparaEscaneo(t *testing.T) {
 // daemonRunOnce centraliza la llamada Run(Once) para los tests.
 func daemonRunOnce(t *testing.T, ps paths.PathSet, cfg *config.Config) error {
 	t.Helper()
-	sink, err := logging.Open(filepath.Join(ps.Datadir, "agentwatch.log"), logging.Options{Level: cfg.Log.Level})
+	sink, err := logging.Open(filepath.Join(ps.Datadir, "mirlum.log"), logging.Options{Level: cfg.Log.Level})
 	if err != nil {
 		return err
 	}

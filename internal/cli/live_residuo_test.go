@@ -36,11 +36,11 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/agentloc"
-	"agentwatch/internal/daemon"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/agentloc"
+	"github.com/duvango/mirlum/internal/daemon"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // screenBuf es el búfer de pantalla virtual (solo tests): una rejilla w×h de

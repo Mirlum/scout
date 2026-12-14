@@ -21,4 +21,4 @@ Doble mundo v1/v2 (O3): las tablas congeladas session/message/part contienen LOS
   forzado).
 - **Regeneración:** `go run testdata/fixtures/opencode/gen/gen.go` (sintético,
   determinista; no requiere la BD del host).
-- **Golden:** manifest-expected.json (regenerable con AGENTWATCH_GOLDEN_UPDATE=1).
+- **Golden:** manifest-expected.json (regenerable con MIRLUM_GOLDEN_UPDATE=1).

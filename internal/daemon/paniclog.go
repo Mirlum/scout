@@ -1,6 +1,6 @@
 // Recover del pánico en los GOROUTINES del daemon (Encargo 6, revisión de la
 // revisión req 3): consumeEvents y los tickers corren en su PROPIA pila — el
-// `defer recover` de main (cmd/agentwatch) NO se ejecuta para ellos (un
+// `defer recover` de main (cmd/mirlum) NO se ejecuta para ellos (un
 // panic en goroutine B no invoca los deferred de main) → el proceso moría
 // con exit 2 stderr-only y el requisito "el daemon no muere en silencio"
 // quedaba parcial justo en el goroutine donde ocurren los panics históricos
@@ -10,7 +10,7 @@
 // ReportPanic de main): mensaje + stack redactados al log del sink y a
 // stderr, y el proceso termina con exit 70. El recover no puede reanudar el
 // goroutine: el reporte va AL SINK YA ABIERTO del daemon (el de
-// <datadir>/agentwatch.log — d.log, también en tests con datadir inyectado;
+// <datadir>/mirlum.log — d.log, también en tests con datadir inyectado;
 // el reporte de main abre el suyo, pero aquí el sink correcto ya existe).
 package daemon
 
@@ -19,7 +19,7 @@ import (
 	"os"
 	"runtime/debug"
 
-	"agentwatch/internal/paniclog"
+	"github.com/duvango/mirlum/internal/paniclog"
 )
 
 // conRecover corre fn en el goroutine ACTUAL con recover del pánico: el

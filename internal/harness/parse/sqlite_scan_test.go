@@ -4,7 +4,7 @@ package parse
 // (§9.1/§9.2/§9.3 v1.5, §12 paso 3):
 //
 //   - Golden tests: fixtures reales-shape → manifest-expected.json (estado +
-//     confidence incluidos), regenerables con AGENTWATCH_GOLDEN_UPDATE=1.
+//     confidence incluidos), regenerables con MIRLUM_GOLDEN_UPDATE=1.
 //   - G1: reglas de lectura como TESTS (mode=ro, busy_timeout, immutable=1
 //     PROHIBIDO, jamás .db sin su -wal, jamás checkpoint/VACUUM/journal_mode).
 //   - G2: harness cerrado (-wal SIN -shm) → UNKNOWN source_unreadable +
@@ -31,10 +31,10 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"agentwatch/internal/harness/manifest"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/redact"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/harness/manifest"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/redact"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // fxDir: fixtures opencode desde este paquete (internal/harness/parse).
@@ -146,7 +146,7 @@ func TestGoldenOpenCode(t *testing.T) {
 				t.Fatalf("muestras = %d, golden espera %d", len(res.Samples), len(exp.Sessions))
 			}
 			if res.SchemaHash != exp.SchemaHash {
-				t.Fatalf("schema_hash = %q, golden %q (el schema del fixture cambió: regenerar con AGENTWATCH_GOLDEN_UPDATE=1)", res.SchemaHash, exp.SchemaHash)
+				t.Fatalf("schema_hash = %q, golden %q (el schema del fixture cambió: regenerar con MIRLUM_GOLDEN_UPDATE=1)", res.SchemaHash, exp.SchemaHash)
 			}
 			if !res.SchemaKnown {
 				t.Error("schema del fixture no reconocido como conocido (A1)")
@@ -245,11 +245,11 @@ func TestGoldenOpenCode(t *testing.T) {
 	}
 }
 
-// TestGoldenRegenerable regenera el golden con AGENTWATCH_GOLDEN_UPDATE=1
+// TestGoldenRegenerable regenera el golden con MIRLUM_GOLDEN_UPDATE=1
 // (patrón del store, §9.1).
 func TestGoldenRegenerable(t *testing.T) {
-	if os.Getenv("AGENTWATCH_GOLDEN_UPDATE") != "1" {
-		t.Skip("regeneración manual: AGENTWATCH_GOLDEN_UPDATE=1")
+	if os.Getenv("MIRLUM_GOLDEN_UPDATE") != "1" {
+		t.Skip("regeneración manual: MIRLUM_GOLDEN_UPDATE=1")
 	}
 	for _, casename := range []string{"bd-viva", "doble-mundo", "schema-drift"} {
 		_, res, exp := scanFixture(t, casename, ScanOptions{})
@@ -505,7 +505,7 @@ func TestG2HarnessCerrado(t *testing.T) {
 	}
 	// PROHIBIDO crear/recuperar el -shm: tras el Scan sigue sin existir.
 	if _, err := os.Stat(filepath.Join(dir, "opencode.db-shm")); !os.IsNotExist(err) {
-		t.Fatal("G2: el -shm APARECIÓ durante el scan — agentwatch escribió en el árbol del harness (PROHIBIDO)")
+		t.Fatal("G2: el -shm APARECIÓ durante el scan — mirlum escribió en el árbol del harness (PROHIBIDO)")
 	}
 	// Los datos del WAL jamás se reportan como frescos: ni una muestra OK.
 	for _, s := range res.Samples {

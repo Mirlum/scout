@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 func idsAgentsDelBuffer(t *testing.T, ps paths.PathSet) (total, raices int, ids map[string]bool) {

@@ -21,4 +21,4 @@ Harness cerrado (G2): -wal presente SIN -shm (copia de bd-viva sin el sidecar). 
   forzado).
 - **Regeneración:** `go run testdata/fixtures/opencode/gen/gen.go` (sintético,
   determinista; no requiere la BD del host).
-- **Golden:** manifest-expected.json (regenerable con AGENTWATCH_GOLDEN_UPDATE=1).
+- **Golden:** manifest-expected.json (regenerable con MIRLUM_GOLDEN_UPDATE=1).

@@ -1,6 +1,6 @@
 package cli
 
-// `agentwatch status --live` (v1.6, punto 4 del encargo): la VISTA EN VIVO.
+// `mirlum status --live` (v1.6, punto 4 del encargo): la VISTA EN VIVO.
 //
 // Prescripción del propietario, aplicada tal cual:
 //
@@ -33,7 +33,7 @@ package cli
 //
 // Fuera de alcance (post-hito): la interacción por teclado; el --live es
 // solo lectura + Ctrl+C. Es LECTOR puro: sin buffer devuelve un error claro
-// pidiendo `agentwatch watch` (nunca dispara el barrido frío — test de
+// pidiendo `mirlum watch` (nunca dispara el barrido frío — test de
 // reposo del encargo).
 
 import (
@@ -49,8 +49,8 @@ import (
 	"syscall"
 	"time"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/paths"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/paths"
 )
 
 // Defaults y topes del --live (prescripción del punto 4).
@@ -366,7 +366,7 @@ func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []even
 	// --- líneas fijas: cabecera, aviso (si la lectura falló) y resumen
 	var lineas []string
 	lineas = append(lineas, línea(fmt.Sprintf(
-		"agentwatch status --live — cada %s — ventana %s — %s",
+		"mirlum status --live — cada %s — ventana %s — %s",
 		humanDur(lv.interval), humanDur(lv.window), sal.TextoCabecera()), ancho))
 	if lv.ultErr != "" {
 		// Fallo de lectura en ESTE ciclo: los datos de la tabla son los
@@ -509,7 +509,7 @@ func línea(s string, ancho int) string {
 // por señal (terminal ya restaurada); error solo en el arranque (sin buffer).
 func runStatusLive(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, interval time.Duration, out *os.File, stderr io.Writer) (int, *StatusView, error) {
 	if !fileExists(ps.Buffer) {
-		return 1, nil, fmt.Errorf("--live es lector puro del buffer y %s no existe: corre `agentwatch watch` primero (la vista en vivo no ejecuta el barrido frío del one-shot)", ps.Buffer)
+		return 1, nil, fmt.Errorf("--live es lector puro del buffer y %s no existe: corre `mirlum watch` primero (la vista en vivo no ejecuta el barrido frío del one-shot)", ps.Buffer)
 	}
 	lv := &liveVista{
 		ps:       ps,

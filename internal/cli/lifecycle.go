@@ -1,9 +1,9 @@
-// Ciclo de vida del binario: `agentwatch install` / `agentwatch uninstall`
+// Ciclo de vida del binario: `mirlum install` / `mirlum uninstall`
 // (post-hito 1, Opción A: el binario ES el instalador). Instalación POR
 // USUARIO (§1.4, regla de diseño — NUNCA un servicio del sistema con
 // elevación):
 //
-//   - binario en ejecución → carpeta del usuario (%LOCALAPPDATA%\agentwatch-bin
+//   - binario en ejecución → carpeta del usuario (%LOCALAPPDATA%\mirlum-bin
 //     en Windows, ~/.local/bin en Linux/macOS), idempotente (reemplaza si el
 //     origen es más nuevo; error claro si el binario está en uso).
 //   - carpeta añadida al PATH DEL USUARIO (HKCU\Environment en Windows; rc del
@@ -31,8 +31,8 @@ import (
 	"runtime"
 	"strings"
 
-	"agentwatch/internal/daemon"
-	"agentwatch/internal/paths"
+	"github.com/duvango/mirlum/internal/daemon"
+	"github.com/duvango/mirlum/internal/paths"
 	gopsprocess "github.com/shirou/gopsutil/v4/process"
 )
 
@@ -57,8 +57,8 @@ func installDest() (dir, exe string, err error) {
 		if base == "" {
 			return "", "", errors.New("install: LOCALAPPDATA no definida: no se puede resolver la carpeta de instalación del usuario (§1.1)")
 		}
-		dir = filepath.Join(base, "agentwatch-bin")
-		exe = filepath.Join(dir, "agentwatch.exe")
+		dir = filepath.Join(base, "mirlum-bin")
+		exe = filepath.Join(dir, "mirlum.exe")
 	default:
 		home := strings.TrimSpace(os.Getenv("HOME"))
 		if home == "" {
@@ -68,7 +68,7 @@ func installDest() (dir, exe string, err error) {
 			return "", "", errors.New("install: HOME no definida: no se puede resolver la carpeta de instalación del usuario (§1.1)")
 		}
 		dir = filepath.Join(home, ".local", "bin")
-		exe = filepath.Join(dir, "agentwatch")
+		exe = filepath.Join(dir, "mirlum")
 	}
 	return dir, exe, nil
 }
@@ -127,11 +127,11 @@ func wrapInUse(err error, dst string) error {
 	if ps, derr := paths.Default(); derr == nil {
 		if probe, perr := daemon.ProbeLock(ps.DaemonLock); perr == nil && probe.Running() && probe.HolderPID > 0 {
 			if exe, _ := processExe(probe.HolderPID); exe != "" && samePathFold(exe, dst) {
-				hint = fmt.Sprintf(" — el PID %d (daemon `agentwatch watch`) corre desde ese binario: deténlo primero (p. ej. `agentwatch uninstall`)", probe.HolderPID)
+				hint = fmt.Sprintf(" — el PID %d (daemon `mirlum watch`) corre desde ese binario: deténlo primero (p. ej. `mirlum uninstall`)", probe.HolderPID)
 			}
 		}
 	}
-	return fmt.Errorf("install: reemplazando %s: %v%s (¿binario EN USO? detén el proceso que corre desde ahí y reintenta; §1.4: agentwatch se instala solo por usuario, sin elevación)", dst, err, hint)
+	return fmt.Errorf("install: reemplazando %s: %v%s (¿binario EN USO? detén el proceso que corre desde ahí y reintenta; §1.4: mirlum se instala solo por usuario, sin elevación)", dst, err, hint)
 }
 
 // processExe lee el exe de un PID (best-effort, gopsutil v4 — ya en el árbol
@@ -205,11 +205,11 @@ func warnElevation(b *checkBuilder) {
 	switch runtime.GOOS {
 	case "windows":
 		if elev, err := processIsElevated(); err == nil && elev {
-			b.add("install", "elevación", CheckWARN, "proceso ELEVADO: agentwatch se instala SOLO por usuario (§1.4, jamás elevación) — ciérralo y corre `agentwatch install` sin administrador para no dejar tarea/PATH en el contexto equivocado")
+			b.add("install", "elevación", CheckWARN, "proceso ELEVADO: mirlum se instala SOLO por usuario (§1.4, jamás elevación) — ciérralo y corre `mirlum install` sin administrador para no dejar tarea/PATH en el contexto equivocado")
 		}
 	default:
 		if os.Geteuid() == 0 {
-			b.add("install", "elevación", CheckWARN, "corriendo como root: agentwatch se instala SOLO por usuario (§1.4) — revisa que no se hayan escrito rutas de root")
+			b.add("install", "elevación", CheckWARN, "corriendo como root: mirlum se instala SOLO por usuario (§1.4) — revisa que no se hayan escrito rutas de root")
 		}
 	}
 }

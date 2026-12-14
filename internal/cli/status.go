@@ -1,4 +1,4 @@
-// `agentwatch status` (§7, A3/A4/C1, X2, paso 5 §12): resumen del host.
+// `mirlum status` (§7, A3/A4/C1, X2, paso 5 §12): resumen del host.
 //
 //   - Lee el buffer en ModeReadOnly (D5: la BD es la interfaz — NUNCA toca al
 //     daemon, ni loopback); la historia en samples NO se reescribe (C1).
@@ -30,7 +30,7 @@
 //   - A4 dos caminos: con buffer → lectura readonly (< 1 s, criterio §13);
 //     sin buffer → camino frío: barrido one-shot EN-PROCESO (mismo pipeline,
 //     sin persistir NADA) con aviso explícito y objetivo < 30 s.
-//   - Sin buffer y sin nada que escanear → mensaje claro "corre `agentwatch
+//   - Sin buffer y sin nada que escanear → mensaje claro "corre `mirlum
 //     watch` primero" (nunca stacktrace).
 package cli
 
@@ -43,12 +43,12 @@ import (
 	"strings"
 	"time"
 
-	"agentwatch/internal/agentloc"
-	"agentwatch/internal/config"
-	"agentwatch/internal/daemon"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/agentloc"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/daemon"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -139,7 +139,7 @@ type DaemonStatus struct {
 	PIDAlive  bool   `json:"pid_alive"`
 	Reason    string `json:"reason"`
 	// Encargo 6 (req 4): "instalada (reinicio automático)" / "no instalada
-	// (corre `agentwatch install`)" / "" = no sondeada.
+	// (corre `mirlum install`)" / "" = no sondeada.
 	Supervision string `json:"supervision,omitempty"`
 	DownSinceMS int64  `json:"down_since_ms,omitempty"`
 }
@@ -662,7 +662,7 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 
 	if len(shown) == 0 && cold.InstalledCount() == 0 {
 		// Sin buffer y sin nada que escanear: mensaje claro (nunca stacktrace).
-		fmt.Fprintln(os.Stdout, "no hay buffer y no se encontraron datos de harnesses: corre `agentwatch watch` primero (crea el buffer y arranca el daemon)")
+		fmt.Fprintln(os.Stdout, "no hay buffer y no se encontraron datos de harnesses: corre `mirlum watch` primero (crea el buffer y arranca el daemon)")
 		return 3, view, nil
 	}
 
@@ -723,7 +723,7 @@ func renderStatusTableAncho(w io.Writer, view *StatusView, sal SaludDaemon, anch
 	// Cabecera (req 3): la MISMA salud del daemon que doctor evalúa
 	// (SaludDaemon — salud.go: una sola lógica, no dos).
 	fmt.Fprintln(w, línea(fmt.Sprintf(
-		"agentwatch status — ventana %s — %s", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera()), ancho))
+		"mirlum status — ventana %s — %s", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera()), ancho))
 	var rb strings.Builder
 	resumenStatus(&rb, view)
 	for _, l := range strings.Split(strings.TrimRight(rb.String(), "\n"), "\n") {

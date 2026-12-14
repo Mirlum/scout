@@ -6,7 +6,7 @@ package daemon
 //     proceso VIVO lo posee; el archivo con PID muerto es solo registro).
 //   - req 2: el lock lleva PID + create_time; la validación del poseedor
 //     compara AMBOS: un PID reutilizado por otro programa (hora ≠) o un PID
-//     vivo que no es agentwatch NO pasa por daemon activo.
+//     vivo que no es mirlum NO pasa por daemon activo.
 //   - Aceptación: reiniciar tras muerte abrupta produce las mismas fuentes/
 //     muestras que una ejecución sin interrupción (sin duplicados ni huecos:
 //     cursors/dedup persisten — patrón del Encargo 7).
@@ -19,9 +19,9 @@ import (
 	"strings"
 	"testing"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 	gopsprocess "github.com/shirou/gopsutil/v4/process"
 )
 
@@ -131,11 +131,11 @@ func TestProbeLockPIDReutilizadoHoraDistinta(t *testing.T) {
 	}
 }
 
-// TestProbeLockPIDVivoNoAgentwatch (req 2/aceptación): el lock contiene el
-// PID de un proceso VIVO que NO es agentwatch (dummy real: ping/sleep) con
+// TestProbeLockPIDVivoNoMirlum (req 2/aceptación): el lock contiene el
+// PID de un proceso VIVO que NO es mirlum (dummy real: ping/sleep) con
 // SU create_time real — NO se trata como daemon activo (C1).
-func TestProbeLockPIDVivoNoAgentwatch(t *testing.T) {
-	// Dummy largo vivo (identidad distinta de agentwatch en TODOS los OS).
+func TestProbeLockPIDVivoNoMirlum(t *testing.T) {
+	// Dummy largo vivo (identidad distinta de mirlum en TODOS los OS).
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.Command("ping", "-n", "30", "127.0.0.1")
@@ -160,7 +160,7 @@ func TestProbeLockPIDVivoNoAgentwatch(t *testing.T) {
 	}
 	if p.PIDAlive {
 		// Con el dummy vivo el diagnóstico debe decirlo (vivo, sin lock, y
-		// NO agentwatch): nunca un "daemon vivo".
+		// NO mirlum): nunca un "daemon vivo".
 		if strings.Contains(p.ReasonText(), "daemon vivo") {
 			t.Fatalf("ReasonText=%q afirma daemon vivo para un proceso ajeno", p.ReasonText())
 		}

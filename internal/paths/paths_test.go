@@ -58,8 +58,8 @@ func TestPathSetDerivadas(t *testing.T) {
 	if p.ManifestsD != filepath.Join(p.ConfigDir, "manifests.d") {
 		t.Errorf("ManifestsD = %s, want <configdir>/manifests.d (§3.1, ADR-0007)", p.ManifestsD)
 	}
-	if !strings.HasSuffix(p.ConfigDir, filepath.Join(".config", "agentwatch")) {
-		t.Errorf("ConfigDir = %s, want ~/.config/agentwatch (D8)", p.ConfigDir)
+	if !strings.HasSuffix(p.ConfigDir, filepath.Join(".config", "mirlum")) {
+		t.Errorf("ConfigDir = %s, want ~/.config/mirlum (D8)", p.ConfigDir)
 	}
 }
 
@@ -80,15 +80,15 @@ func TestXDGRespetado(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
-		if d != filepath.Join("/xdg", "data", "agentwatch") {
-			t.Errorf("datadir con XDG_DATA_HOME = %s, want /xdg/data/agentwatch", d)
+		if d != filepath.Join("/xdg", "data", "mirlum") {
+			t.Errorf("datadir con XDG_DATA_HOME = %s, want /xdg/data/mirlum", d)
 		}
 		c, err := configDir(env)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c != filepath.Join("/xdg", "cfg", "agentwatch") {
-			t.Errorf("configdir con XDG_CONFIG_HOME = %s, want /xdg/cfg/agentwatch", c)
+		if c != filepath.Join("/xdg", "cfg", "mirlum") {
+			t.Errorf("configdir con XDG_CONFIG_HOME = %s, want /xdg/cfg/mirlum", c)
 		}
 	}
 }

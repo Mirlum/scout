@@ -10,6 +10,6 @@ A capturar contra instalación real (§9.1):
   que un fixture real valide los mapeos del manifiesto, el estado es UNKNOWN
   con motivo `schema_unverified` (§1.5).
 - `manifest-expected.json` con las muestras golden (estado + confidence).
-- Secretos falsos sembrados para el canario de privacidad (§9.2). agentwatch
+- Secretos falsos sembrados para el canario de privacidad (§9.2). mirlum
   JAMÁS lee `~/.hermes/.env` ni `config.yaml` (§6.2) — no sembrar nada en
   esas rutas: los manifiestos no las declaran.

@@ -1,4 +1,4 @@
-// `agentwatch doctor` (§7 + riesgos R8/R12, §2.5, A1/D2-G2, C1 — paso 5 §12):
+// `mirlum doctor` (§7 + riesgos R8/R12, §2.5, A1/D2-G2, C1 — paso 5 §12):
 // chequeos activos con estado OK/WARN/FAIL/INFO, agrupados:
 //
 //	rutas: datadir/configdir/manifests.d resueltas por OS + escritura real.
@@ -34,12 +34,12 @@ import (
 	"strings"
 	"time"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/daemon"
-	"agentwatch/internal/harness/manifest"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
-	"agentwatch/internal/watcher"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/daemon"
+	"github.com/duvango/mirlum/internal/harness/manifest"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
+	"github.com/duvango/mirlum/internal/watcher"
 	"github.com/spf13/cobra"
 )
 
@@ -160,9 +160,9 @@ func runDoctor(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Do
 func checkPaths(b *checkBuilder, ps paths.PathSet, cfg config.Config) {
 	g := "rutas"
 	// datadir: resuelta y ESCRIBIBLE (prueba real con un archivo temporal
-	// dentro del datadir del PROPIO agentwatch, principio 1).
+	// dentro del datadir del PROPIO mirlum, principio 1).
 	if st, err := os.Stat(ps.Datadir); err != nil || !st.IsDir() {
-		b.add(g, "datadir", CheckWARN, ps.Datadir+" no existe todavía (el primer `agentwatch watch` lo crea)")
+		b.add(g, "datadir", CheckWARN, ps.Datadir+" no existe todavía (el primer `mirlum watch` lo crea)")
 	} else if err := probeWritableFile(ps.Datadir); err != nil {
 		b.add(g, "datadir", CheckFAIL, ps.Datadir+" sin permisos de escritura: "+err.Error())
 	} else {
@@ -274,7 +274,7 @@ func checkDaemon(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 	case !inventarioOK:
 		// ya reportado arriba (WARN del inventario)
 	case samples == 0:
-		b.add(g, "frescura (C1)", CheckINFO, "el buffer no tiene muestras todavía (corre `agentwatch watch --once` o el daemon)")
+		b.add(g, "frescura (C1)", CheckINFO, "el buffer no tiene muestras todavía (corre `mirlum watch --once` o el daemon)")
 	case sal.Stale():
 		b.add(g, "frescura (C1)", CheckWARN, fmt.Sprintf("la última muestra es más vieja que stale_after (%s): los estados en lectura serán UNKNOWN stale (C1) — corre el daemon para refrescar", humanDur(sal.StaleAfter)))
 	default:
@@ -311,7 +311,7 @@ func checkSupervision(b *checkBuilder, ps paths.PathSet, sal SaludDaemon) {
 	case s.Installed:
 		b.add(g, "estado", CheckWARN, s.Detail)
 	case huboDaemon:
-		b.add(g, "estado", CheckWARN, s.Detail+" — el daemon NO se relanza solo si muere (Encargo 6: lo configura `agentwatch install`)")
+		b.add(g, "estado", CheckWARN, s.Detail+" — el daemon NO se relanza solo si muere (Encargo 6: lo configura `mirlum install`)")
 	default:
 		b.add(g, "estado", CheckINFO, s.Detail)
 	}
@@ -373,7 +373,7 @@ func checkManifests(b *checkBuilder, ps paths.PathSet, st *store.Store) {
 		case !observed && st == nil:
 			b.add(g, name, CheckINFO, "sin buffer: sin observación de schema aún (corre watch para muestrear)")
 		case !observed:
-			b.add(g, name, CheckWARN, "sin observación de schema en el buffer (A1): corre `agentwatch watch --once`")
+			b.add(g, name, CheckWARN, "sin observación de schema en el buffer (A1): corre `mirlum watch --once`")
 		case obs.SchemaHash == "" && obs.SampleUnknown > 0:
 			b.add(g, name, CheckWARN, "shape ilegible registrado (A1): sample_unknown="+fmt.Sprint(obs.SampleUnknown))
 		case daemonHashKnown(obs.SchemaHash):
@@ -586,7 +586,7 @@ func checkNOFILE(b *checkBuilder) {
 func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store.Store, now time.Time, meta map[string]string) {
 	g := "buffer"
 	if st == nil {
-		b.add(g, "salud", CheckINFO, "sin buffer (corre `agentwatch watch` primero): sin salud que reportar")
+		b.add(g, "salud", CheckINFO, "sin buffer (corre `mirlum watch` primero): sin salud que reportar")
 		return
 	}
 	size := bufferSize(ps.Buffer)
@@ -614,7 +614,7 @@ func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 			b.add(g, "identidad (I6)", CheckOK, "contrato de identidad v1 (sin migración: el buffer nació ya en el contrato)")
 		}
 	default:
-		b.add(g, "identidad (I6)", CheckWARN, "meta.identity_version = "+iv+" no reconocido (vigente '1', I6): actualiza agentwatch — los agent_id pueden seguir otra composición")
+		b.add(g, "identidad (I6)", CheckWARN, "meta.identity_version = "+iv+" no reconocido (vigente '1', I6): actualiza mirlum — los agent_id pueden seguir otra composición")
 	}
 	if cap := int64(cfg.Retention.DiskCapMB) * 1024 * 1024; cap > 0 && size > cap {
 		b.add(g, "tope de disco (§5)", CheckWARN, fmt.Sprintf("el buffer (%d bytes) supera el tope configurado (%d MB): la compactación es agresiva y doctor lo reporta (§5)", size, cfg.Retention.DiskCapMB))
@@ -727,7 +727,7 @@ func renderSteps(w *os.File, cmdName string, steps []Check, asJSON, failed bool)
 	case cmdName == "install":
 		if !failed {
 			fmt.Fprintln(w, "→ Cierra y reabre el terminal para que el PATH nuevo surta efecto (si se modificó).")
-			fmt.Fprintln(w, "→ Verifica con: agentwatch doctor   (y `agentwatch status` tras el primer ciclo)")
+			fmt.Fprintln(w, "→ Verifica con: mirlum doctor   (y `mirlum status` tras el primer ciclo)")
 		}
 	case failed:
 		fmt.Fprintln(w, "→ uninstall terminó CON elementos críticos sin resolver (ver [FAIL] arriba): revisa y reintenta.")

@@ -15,14 +15,14 @@ import (
 	"testing"
 )
 
-// buildAgentwatchBin compila el binario REAL (CGO_ENABLED=0, §8.3).
-func buildAgentwatchBin(t *testing.T) string {
+// buildMirlumBin compila el binario REAL (CGO_ENABLED=0, §8.3).
+func buildMirlumBin(t *testing.T) string {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "agentwatch")
+	out := filepath.Join(t.TempDir(), "mirlum")
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}
-	cmd := exec.Command(goTool(), "build", "-trimpath", "-ldflags", "-s -w", "-o", out, "./cmd/agentwatch")
+	cmd := exec.Command(goTool(), "build", "-trimpath", "-ldflags", "-s -w", "-o", out, "./cmd/mirlum")
 	cmd.Dir = filepath.Join("..", "..")
 	cmd.Env = envFilteredFor(map[string]string{"CGO_ENABLED": "0"})
 	if outb, err := cmd.CombinedOutput(); err != nil {
@@ -32,7 +32,7 @@ func buildAgentwatchBin(t *testing.T) string {
 }
 
 func goTool() string {
-	if raw := strings.TrimSpace(os.Getenv("AGENTWATCH_GO")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("MIRLUM_GO")); raw != "" {
 		return raw
 	}
 	return "go"

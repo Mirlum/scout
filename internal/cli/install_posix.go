@@ -245,7 +245,7 @@ func unitPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", "systemd", "user", "agentwatch.service"), nil
+	return filepath.Join(home, ".config", "systemd", "user", "mirlum.service"), nil
 }
 
 // plistPath: ruta del LaunchAgent.
@@ -254,7 +254,7 @@ func plistPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, "Library", "LaunchAgents", "com.agentwatch.plist"), nil
+	return filepath.Join(home, "Library", "LaunchAgents", "com.mirlum.plist"), nil
 }
 
 // processIsElevated: en POSIX la elevación se mira con euid (warnElevation).

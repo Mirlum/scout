@@ -55,7 +55,7 @@ func TestUninstallAutoborradoAparta(t *testing.T) {
 		t.Skip("solo Windows deniega borrar la imagen del proceso en ejecución")
 	}
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "agentwatch.exe")
+	dest := filepath.Join(dir, "mirlum.exe")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestUninstallAutoborradoResiduoDiferido(t *testing.T) {
 		t.Skip("borrado diferido del residuo solo aplica a Windows")
 	}
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "agentwatch.exe")
+	dest := filepath.Join(dir, "mirlum.exe")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestUninstallAutoborradoResiduoBloqueado(t *testing.T) {
 		t.Skip("rename-sobre-existente solo aplica a Windows")
 	}
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "agentwatch.exe")
+	dest := filepath.Join(dir, "mirlum.exe")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestUninstallRenameFallaEsFailHonesto(t *testing.T) {
 		t.Skip("solo Windows deniega borrar la imagen en ejecución")
 	}
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "agentwatch.exe")
+	dest := filepath.Join(dir, "mirlum.exe")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -206,12 +206,12 @@ func TestUninstallRenameFallaEsFailHonesto(t *testing.T) {
 }
 
 // TestUninstallNoBorraCarpetaCompartida (mutación-reversión del bloqueante):
-// el paso borra la carpeta SOLO si es la exclusiva de agentwatch. Una carpeta
+// el paso borra la carpeta SOLO si es la exclusiva de mirlum. Una carpeta
 // vacía que no lo es (p. ej. ~/.local/bin en POSIX, o cualquier otra aquí)
 // debe sobrevivir. Con el borrado incondicional anterior, este test falla.
 func TestUninstallNoBorraCarpetaCompartida(t *testing.T) {
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "agentwatch")
+	dest := filepath.Join(dir, "mirlum")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestUninstallNoBorraCarpetaCompartida(t *testing.T) {
 		t.Fatalf("%s debía borrarse", dest)
 	}
 	if !dirExists(dir) {
-		t.Fatal("la carpeta NO exclusiva de agentwatch no debía borrarse aunque quedara vacía")
+		t.Fatal("la carpeta NO exclusiva de mirlum no debía borrarse aunque quedara vacía")
 	}
 }
 
@@ -235,7 +235,7 @@ func TestUninstallNoBorraCarpetaCompartida(t *testing.T) {
 // proceso NO corre desde dest, el borrado es directo y correcto.
 func TestUninstallBorraDesdeOtraCopia(t *testing.T) {
 	dir := t.TempDir()
-	dest := filepath.Join(dir, "agentwatch.exe")
+	dest := filepath.Join(dir, "mirlum.exe")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {
 		t.Fatal(err)
 	}

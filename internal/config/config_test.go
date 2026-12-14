@@ -10,7 +10,7 @@ import (
 
 func writeCfg(t *testing.T, body string) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "agentwatch.toml")
+	p := filepath.Join(t.TempDir(), "mirlum.toml")
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +210,8 @@ func TestFindFilePrecedencia(t *testing.T) {
 	if ok {
 		t.Fatalf("FindFile encontró config inexistente: %s", p)
 	}
-	if !strings.HasSuffix(p, "agentwatch.toml") {
-		t.Fatalf("ruta primaria = %s, want agentwatch.toml", p)
+	if !strings.HasSuffix(p, "mirlum.toml") {
+		t.Fatalf("ruta primaria = %s, want mirlum.toml", p)
 	}
 	// Solo config.toml (D8) → encontrado.
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[log]\nlevel = \"warn\"\n"), 0o600); err != nil {
@@ -221,12 +221,12 @@ func TestFindFilePrecedencia(t *testing.T) {
 	if !ok || !strings.HasSuffix(p, "config.toml") {
 		t.Fatalf("config.toml (D8) no encontrado: %s ok=%v", p, ok)
 	}
-	// agentwatch.toml tiene precedencia.
-	if err := os.WriteFile(filepath.Join(dir, "agentwatch.toml"), []byte("[log]\nlevel = \"info\"\n"), 0o600); err != nil {
+	// mirlum.toml tiene precedencia.
+	if err := os.WriteFile(filepath.Join(dir, "mirlum.toml"), []byte("[log]\nlevel = \"info\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p, ok = FindFile(dir)
-	if !ok || !strings.HasSuffix(p, "agentwatch.toml") {
+	if !ok || !strings.HasSuffix(p, "mirlum.toml") {
 		t.Fatalf("precedencia rota: %s ok=%v", p, ok)
 	}
 }

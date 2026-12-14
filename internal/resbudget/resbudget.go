@@ -6,7 +6,7 @@ package resbudget
 //     GetProcessMemoryInfo/Toolhelp32 vía gopsutil; macOS: ru_maxrss/sysctl;
 //     Linux: /proc). Sin cgo. Sampler mide el PROPIO proceso (doctor, §7);
 //     ChildSampler mide un SUBPROCESO — el TestResourceBudget mide el
-//     BINARIO REAL `agentwatch` (child) porque el presupuesto del diseño es
+//     BINARIO REAL `mirlum` (child) porque el presupuesto del diseño es
 //     del daemon, no del binario de test que lo invoca.
 //   - Aserción DUAL (R9): el margen RELATIVO contra una línea base medida en
 //     el MISMO runner (el mismo binario real sobre un árbol MINIMAL —
@@ -83,12 +83,12 @@ func CapsFromEnv(base Caps) (Caps, []string) {
 		dst  *float64
 	}
 	for _, p := range []pair{
-		{"AGENTWATCH_RSS_CAP_MB", &out.RSSMaxMB},
-		{"AGENTWATCH_RSS_ONCE_CAP_MB", &out.RSSOnceMaxMB},
-		{"AGENTWATCH_CPU_REST_CAP", &out.CPUIdlePercent},
-		{"AGENTWATCH_CPU_STORM_CAP", &out.CPUStormPercent},
-		{"AGENTWATCH_RSS_MARGIN", &out.RSSMargin},
-		{"AGENTWATCH_CPU_MARGIN_PTS", &out.CPUMarginPoints},
+		{"MIRLUM_RSS_CAP_MB", &out.RSSMaxMB},
+		{"MIRLUM_RSS_ONCE_CAP_MB", &out.RSSOnceMaxMB},
+		{"MIRLUM_CPU_REST_CAP", &out.CPUIdlePercent},
+		{"MIRLUM_CPU_STORM_CAP", &out.CPUStormPercent},
+		{"MIRLUM_RSS_MARGIN", &out.RSSMargin},
+		{"MIRLUM_CPU_MARGIN_PTS", &out.CPUMarginPoints},
 	} {
 		if v, changed := envOverride(p.name, *p.dst); changed {
 			*p.dst = v
@@ -189,10 +189,10 @@ func (s *Sampler) Stop() {
 }
 
 // ---------------------------------------------------------------------------
-// ChildSampler: medición de un SUBPROCESO (el binario real de agentwatch).
+// ChildSampler: medición de un SUBPROCESO (el binario real de mirlum).
 
 // ChildSampler mide RSS pico y CPU acumulada de UN proceso hijo (el binario
-// real `agentwatch`, p. ej. `watch --once` o el daemon residente): el
+// real `mirlum`, p. ej. `watch --once` o el daemon residente): el
 // presupuesto §9.4 es del daemon, no del binario de test que lo invoca.
 type ChildSampler struct {
 	p        *process.Process
@@ -395,13 +395,13 @@ func (a Assertion) Violations() []string {
 		}
 		out = append(out, fmt.Sprintf(
 			"%s — margen RELATIVO EXCEDIDO (R9): %.2f %s > base %.2f %s %s = %.2f %s. "+
-				"Línea base del mismo runner; política: config resbudget.* (env AGENTWATCH_RSS_MARGIN|AGENTWATCH_CPU_MARGIN_PTS)",
+				"Línea base del mismo runner; política: config resbudget.* (env MIRLUM_RSS_MARGIN|MIRLUM_CPU_MARGIN_PTS)",
 			ctx, a.Measured, a.Unit, a.Base, a.Unit, modo, limite, a.Unit))
 	}
 	if a.Cap > 0 && a.Measured >= a.Cap {
 		out = append(out, fmt.Sprintf(
 			"%s — CAP ABSOLUTO EXCEDIDO (red de seguridad, R9): %.2f %s >= %.2f %s. "+
-				"Política: config resbudget.* / env AGENTWATCH_RSS_CAP_MB|AGENTWATCH_CPU_REST_CAP|AGENTWATCH_CPU_STORM_CAP",
+				"Política: config resbudget.* / env MIRLUM_RSS_CAP_MB|MIRLUM_CPU_REST_CAP|MIRLUM_CPU_STORM_CAP",
 			ctx, a.Measured, a.Unit, a.Cap, a.Unit))
 	}
 	if len(out) == 0 && a.Base > 0 {

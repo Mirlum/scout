@@ -17,14 +17,14 @@ import (
 	"strings"
 	"time"
 
-	"agentwatch/internal/agentloc"
-	"agentwatch/internal/config"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/logging"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/redact"
-	"agentwatch/internal/watcher"
+	"github.com/duvango/mirlum/internal/agentloc"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/logging"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/redact"
+	"github.com/duvango/mirlum/internal/watcher"
 )
 
 // ColdOptions parametriza el barrido frío.
@@ -114,7 +114,7 @@ func ColdScan(ctx context.Context, opts ColdOptions) (*ColdResult, error) {
 	}
 
 	// Clave local de hash (§6.2): se crea en el primer uso (estado PROPIO de
-	// agentwatch en SU datadir — jamás en el árbol de un harness, principio 1)
+	// mirlum en SU datadir — jamás en el árbol de un harness, principio 1)
 	// para que los project_hash del camino frío sean ESTABLES entre corridas.
 	// DESVIACIÓN documentada de la regla de §6.2 ("la clave se genera en el
 	// primer arranque del DAEMON"): el camino frío de status también genera

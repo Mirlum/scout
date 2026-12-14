@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"agentwatch/internal/config"
+	"github.com/duvango/mirlum/internal/config"
 	"github.com/spf13/cobra"
 )
 

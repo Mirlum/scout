@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 func mkSample(agentID string, ts int64, in, out int64, cost float64, hasCost bool) model.Sample {

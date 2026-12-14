@@ -120,7 +120,7 @@ func fixtureXMLTarea(mip string) string {
   </Triggers>
   <Actions Context="Author">
     <Exec>
-      <Command>C:\Users\u\agentwatch-bin\agentwatch.exe</Command>
+      <Command>C:\Users\u\mirlum-bin\mirlum.exe</Command>
       <Arguments>watch</Arguments>
     </Exec>
   </Actions>
@@ -188,7 +188,7 @@ func TestCicloReinicioTareaWindows(t *testing.T) {
 	if testing.Short() {
 		t.Skip("espera el repaso de repetición real (≥ 1 min del Programador): corto")
 	}
-	// El "daemon" del ciclo: un sleeper propio (jamás `agentwatch watch`,
+	// El "daemon" del ciclo: un sleeper propio (jamás `mirlum watch`,
 	// que tomaría el lock REAL del host). Escribe PID+exe al arrancar y
 	// vive hasta que taskkill /F lo mata (exit ≠ 0).
 	dir := t.TempDir()

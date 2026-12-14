@@ -12,9 +12,9 @@ import (
 // que viajan al buffer (samples.estado, samples.confidence) y al JSON de attrs
 // (status_reason). Si un golden falla, el cambio es un cambio de CONTRATO
 // (§1.5): debe hacerse a conciencia y regenerando el golden con
-// AGENTWATCH_GOLDEN_UPDATE=1.
+// MIRLUM_GOLDEN_UPDATE=1.
 //
-// Regenerar: AGENTWATCH_GOLDEN_UPDATE=1 go test ./internal/harness/model/
+// Regenerar: MIRLUM_GOLDEN_UPDATE=1 go test ./internal/harness/model/
 
 func TestContratoGolden(t *testing.T) {
 	contrato := map[string]any{
@@ -46,7 +46,7 @@ func TestContratoGolden(t *testing.T) {
 	got = append(got, '\n')
 
 	goldenPath := filepath.Join("testdata", "contrato.golden.json")
-	if os.Getenv("AGENTWATCH_GOLDEN_UPDATE") == "1" {
+	if os.Getenv("MIRLUM_GOLDEN_UPDATE") == "1" {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -56,7 +56,7 @@ func TestContratoGolden(t *testing.T) {
 	}
 	want, err := os.ReadFile(goldenPath)
 	if err != nil {
-		t.Fatalf("golden del contrato ausente (regenéralo con AGENTWATCH_GOLDEN_UPDATE=1): %v", err)
+		t.Fatalf("golden del contrato ausente (regenéralo con MIRLUM_GOLDEN_UPDATE=1): %v", err)
 	}
 	if string(want) != string(got) {
 		t.Fatalf("contrato de estados cambió respecto del golden %s (§1.5):\n--- want ---\n%s\n--- got ---\n%s",

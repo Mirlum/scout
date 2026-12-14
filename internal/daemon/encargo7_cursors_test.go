@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/redact"
-	"agentwatch/internal/store"
-	"agentwatch/internal/winpath"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/redact"
+	"github.com/duvango/mirlum/internal/store"
+	"github.com/duvango/mirlum/internal/winpath"
 )
 
 func TestEncargo7CursorsHeredadosRekey(t *testing.T) {

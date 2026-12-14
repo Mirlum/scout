@@ -1,17 +1,17 @@
 package cli
 
-// Comando `agentwatch watch` (§7): el daemon residente (o `--once` para un
+// Comando `mirlum watch` (§7): el daemon residente (o `--once` para un
 // único ciclo — CI y camino frío). Los comandos status/doctor/export (paso 5)
 // leen el buffer en ModeReadOnly y JAMÁS tocan al daemon (D5).
 import (
 	"github.com/spf13/cobra"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/daemon"
-	"agentwatch/internal/paths"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/daemon"
+	"github.com/duvango/mirlum/internal/paths"
 )
 
-// newWatchCmd construye `agentwatch watch [--once]` (§7). El --config es el
+// newWatchCmd construye `mirlum watch [--once]` (§7). El --config es el
 // flag PERSISTENTE del root (D8), compartido con status/doctor/export.
 func newWatchCmd() *cobra.Command {
 	var once bool

@@ -1,5 +1,5 @@
 {
-  "doc": "Golden opencode (§9.1): muestras esperadas del pipeline parser→redact→aggregate. Regenerable con AGENTWATCH_GOLDEN_UPDATE=1.",
+  "doc": "Golden opencode (§9.1): muestras esperadas del pipeline parser→redact→aggregate. Regenerable con MIRLUM_GOLDEN_UPDATE=1.",
   "fixture_version": "2.4.3",
   "generated": "2026-12-04",
   "now_ms": 1764554400000,

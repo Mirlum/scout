@@ -1,4 +1,4 @@
-# agentwatch — build del hito 1 (§8.3)
+# mirlum — build del hito 1 (§8.3)
 # En Windows sin `make`: usar scripts/build.ps1 (targets equivalentes).
 # CGO_ENABLED=0 SIEMPRE (D1/ADR-0001: driver SQLite puro-Go).
 
@@ -13,7 +13,7 @@ TARGETS := windows/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64
 
 build: ## Compila el binario local (bin/)
 	@mkdir -p bin
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/agentwatch
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/mirlum
 
 matrix: ## Compila la matriz completa de binarios estáticos (§8.3)
 	@mkdir -p bin
@@ -21,7 +21,7 @@ matrix: ## Compila la matriz completa de binarios estáticos (§8.3)
 		os="$${t%/*}"; arch="$${t#*/}"; ext=""; \
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		echo "== $$os/$$arch"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "bin/agentwatch_$${os}_$${arch}$$ext" ./cmd/agentwatch; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "bin/mirlum_$${os}_$${arch}$$ext" ./cmd/mirlum; \
 	done
 	@ls -l bin
 

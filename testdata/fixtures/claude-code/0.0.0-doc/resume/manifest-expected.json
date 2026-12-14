@@ -1,7 +1,7 @@
 {
-  "doc": "Golden claude-code DOCUMENTAL (§9.1/§9.2): muestras esperadas del pipeline parser→redact→aggregate. Fixtures derivados de análisis documental (host sin claude-code, ORD v1.3): el hash registrado valida el MECANISMO; en producción solo se registran hashes de captura real (schema_unverified hasta entonces). REGENERADO con AGENTWATCH_GOLDEN_UPDATE=1.",
+  "doc": "Golden claude-code DOCUMENTAL (§9.1/§9.2): muestras esperadas del pipeline parser→redact→aggregate. Fixtures derivados de análisis documental (host sin claude-code, ORD v1.3): el hash registrado valida el MECANISMO; en producción solo se registran hashes de captura real (schema_unverified hasta entonces). REGENERADO con MIRLUM_GOLDEN_UPDATE=1.",
   "fixture_version": "0.0.0-doc",
-  "generated": "AGENTWATCH_GOLDEN_UPDATE=1",
+  "generated": "MIRLUM_GOLDEN_UPDATE=1",
   "now_ms": 1796090400000,
   "active_after_ms": 90000,
   "schema_hash": "db210045b798d52d5c477418835be2c72ea9a64502c3542cd6a3cf686108c03f",

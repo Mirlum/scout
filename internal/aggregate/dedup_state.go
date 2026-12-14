@@ -110,8 +110,8 @@ import (
 	"sort"
 	"time"
 
-	"agentwatch/internal/harness/parse"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // ConsolidatedKey es la entrada sintética donde se suman las entradas

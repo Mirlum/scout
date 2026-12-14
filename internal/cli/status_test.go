@@ -1,6 +1,6 @@
 package cli
 
-// Tests de `agentwatch status` (paso 5, §7): lectura readonly concurrente
+// Tests de `mirlum status` (paso 5, §7): lectura readonly concurrente
 // (D5), evaluación EN LECTURA C1 (stale vs daemon_not_running, con las dos
 // distinciones), raíces con hijos anidados vs --all (X2/D6), ventana activa
 // (A3), resumen, --json, camino caliente < 1 s (medición básica; el formal es
@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"agentwatch/internal/config"
-	"agentwatch/internal/harness/model"
-	"agentwatch/internal/paths"
-	"agentwatch/internal/store"
+	"github.com/duvango/mirlum/internal/config"
+	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/duvango/mirlum/internal/paths"
+	"github.com/duvango/mirlum/internal/store"
 )
 
 // tmpPathSet resuelve un PathSet sintético (los tests no tocan el datadir real).
@@ -787,7 +787,7 @@ func TestStatusBufferInexistente(t *testing.T) {
 	if exit != 3 {
 		t.Fatalf("exit=%d, want 3 (no instalado, §7)", exit)
 	}
-	if !strings.Contains(out+errw, "no hay buffer") || !strings.Contains(out+errw, "agentwatch watch") {
+	if !strings.Contains(out+errw, "no hay buffer") || !strings.Contains(out+errw, "mirlum watch") {
 		t.Fatalf("sin el mensaje claro de permisos: out=%q err=%q", out, errw)
 	}
 	if fileExists(ps.Buffer) {
@@ -1006,7 +1006,7 @@ func TestStatusTokensEncargo9(t *testing.T) {
 	if exit2 != 3 {
 		t.Fatalf("buffer congelado: exit=%d, want 3 (UNKNOWN stale, C1)", exit2)
 	}
-	if !strings.Contains(tabla2, "corre `agentwatch watch` para refrescar") {
+	if !strings.Contains(tabla2, "corre `mirlum watch` para refrescar") {
 		t.Fatalf("la cabecera no avisa con la sugerencia accionable (Encargo 9 req 3):\n%s", strings.SplitN(tabla2, "\n", 2)[0])
 	}
 	if !strings.Contains(tabla2, "0 (total 41.6M)") {
