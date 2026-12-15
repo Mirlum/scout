@@ -243,8 +243,8 @@ func TestDoctorBDVivaSidecarsOK(t *testing.T) {
 }
 
 // TestDoctorManifestosA1: con observación de schema del fixture REAL del
-// host → OK "verificado"; claude-code lleva la nota HONESTA schema_unverified
-// (ORD); hermes placeholder.
+// host → OK "verificado"; claude-code lleva la nota HONESTA de verificado con
+// captura real (ORD); hermes placeholder.
 func TestDoctorManifestosA1(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
@@ -275,7 +275,7 @@ func TestDoctorManifestosA1(t *testing.T) {
 		if strings.HasPrefix(c.Name, "opencode (") && c.State == CheckOK && strings.Contains(c.Detail, "verificado") {
 			okObs = true
 		}
-		if c.Name == "claude-code nota" && c.State == CheckWARN && strings.Contains(c.Detail, "schema_unverified") {
+		if c.Name == "claude-code nota" && c.State == CheckWARN && strings.Contains(c.Detail, "verificado con captura real 2.1.347") {
 			notaClaude = true
 		}
 		if c.Name == "hermes nota" && c.State == CheckWARN {
@@ -286,7 +286,7 @@ func TestDoctorManifestosA1(t *testing.T) {
 		t.Fatalf("opencode sin check OK de schema verificado (A1): %+v", checks)
 	}
 	if !notaClaude {
-		t.Fatal("sin la nota honesta de claude-code schema_unverified (ORD v1.3)")
+		t.Fatal("sin la nota honesta de claude-code verificado con captura real 2.1.347")
 	}
 	if !notaHermes {
 		t.Fatal("sin la nota de hermes placeholder (§2.3)")

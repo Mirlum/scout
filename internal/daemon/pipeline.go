@@ -31,12 +31,13 @@ import (
 
 // KnownSchemaHashes son los hashes de fixtures REALES validados (A1, §9.5):
 // opencode fue verificado empíricamente en el host (v1.4, O1–O5: fixtures
-// bd-viva/doble-mundo/harness-cerrado). claude-code NO se registra: sus
-// fixtures son documentales (ORD v1.3) — el wiring real pasa SOLO hashes de
-// captura real y doctor reporta schema_unverified hasta entonces. Exportado
-// para doctor (paso 5) y el barrido del camino frío.
+// bd-viva/doble-mundo/harness-cerrado); claude-code se registró con la
+// captura real de 2.1.347 (mock Anthropic, 2026-12-15; el mock no altera el
+// formato de sesión). Exportado para doctor (paso 5) y el barrido del camino
+// frío.
 var KnownSchemaHashes = map[string]struct{}{
 	"57a786e2ae52bf725b0c645a2141a71c151d89bedbad7f0632889ceff8c7c98a": {}, // opencode 2.4.3 (fixture real del host)
+	"3876ed146c55a761a4174c23101482f6745e4107b86ab57275d4ae574fc02881": {}, // claude-code 2.1.347 (captura real vía mock Anthropic, 2026-12-15; el mock no altera el formato de sesión)
 }
 
 // dbFileOf extrae params.db del manifiesto sqlite (§3.3: "opencode.db").

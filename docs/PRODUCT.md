@@ -126,7 +126,7 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 |---|---|---|
 | Daemon por usuario, binario único, sin red ni privilegios elevados | Construido | `[REPORTADO]` |
 | Parser de OpenCode (SQLite) | Verificado con datos reales del equipo de desarrollo | `[REPORTADO]` |
-| Parser de Claude Code (JSONL) | Construido con fixtures documentales; estado `schema_unverified` | `[REPORTADO]` |
+| Parser de Claude Code (JSONL) | Verificado con captura real 2.1.347 (2026-12-15), mock Anthropic; subagents/tool_result/resume documentales | `[REPORTADO]` |
 | Hermes | No existe; pospuesto | `[DECISIÓN]` |
 | Comandos `status`, `status --live`, `doctor`, `export` | Construidos | `[REPORTADO]` |
 | Contrato `--json` con `contract_version` | Implementado en las 6 superficies de salida JSON, independiente del `schema_version` del buffer (2026-12-14) | `[REPORTADO]` |
@@ -344,7 +344,7 @@ Etapa 0 ─► Etapa 1 ─► Etapa 2 ─► Etapa 3 ─► Etapa 4 ─► Etapa
 | `RF-0.10` | Los umbrales de consumo (tokens/costo) son configurables y se evalúan por sesión sobre la ventana de `status.active_window`; desactivados por defecto, con motivos `budget_warning`/`budget_exhausted` | Debe |
 | `RF-0.11` | Todo `--json` declara `contract_version`, independiente de `schema_version` del buffer; un cambio de contrato sube la versión | Debe |
 
-**Criterio de salida:** CI verde en las tres plataformas; Claude Code verificado con captura real; una semana sin caídas en dos máquinas; release publicada; nombre verificado, README honesto y licencia decidida; umbrales y `contract_version` implementados; re-verificados los cinco encargos cerrados.
+**Criterio de salida:** CI verde en las tres plataformas; Claude Code verificado con captura real 2.1.347 (mock Anthropic, 2026-12-15; subagents/tool_result/resume documentales); una semana sin caídas en dos máquinas; release publicada; nombre verificado, README honesto y licencia decidida; umbrales y `contract_version` implementados; re-verificados los cinco encargos cerrados.
 
 **Preguntas guía para criterios:** ¿qué hace el usuario si la verificación de macOS revela un límite? (se documenta y no bloquea el cierre); ¿qué significa “status coincide con la realidad” y con qué dato de comparación?; ¿cómo se prueba la instalación en una máquina limpia?
 

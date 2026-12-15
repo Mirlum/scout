@@ -251,7 +251,7 @@ Un archivo presente con claves desconocidas o valores inválidos es **error clar
 - **Sin comandos al harness**: no ejecuta nada en `claude-code`/`opencode`/`hermes`; solo lee archivos en disco (BD SQLite en modo `ro`, JSONL, JSON) sin escribir jamás en el árbol del harness.
 - Los datos son métricas-only: rutas y slugs de proyecto van hasheados con `hash.key`; el contenido de transcripciones se descarta en la etapa `redact` (§6.2).
 - Un **UNKNOWN con motivo** no es un fallo del binario: significa que no se puede afirmar el estado con confianza (`daemon_not_running`, `stale`, `schema_unverified`, `schema_drift`, `source_unreadable`) — el motivo dice exactamente qué falta.
-- Estado honesto del hito 1: `hermes` está pendiente (se construye en el hito 2) y el parser de `claude-code` sigue `schema_unverified` hasta captura real de una instalación.
+- Estado honesto del hito 1: `hermes` está pendiente (se construye en el hito 2) y el parser de `claude-code` está verificado con captura real 2.1.347 (mock Anthropic, 2026-12-15); `subagents/`/`tool_result`/`resume` siguen documentales.
 
 ## Desinstalar
 

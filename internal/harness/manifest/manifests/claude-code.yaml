@@ -1,11 +1,12 @@
-# Manifiesto DOCUMENTAL de claude-code (v1.5, §3.3; H1–H6 v1.3) — el host de
-# desarrollo NO tiene claude-code instalado (ORD v1.3): derivado de análisis
-# documental/fuentes verificadas (RESEARCH-HARNESSES.md + formatos públicos del
-# transcript JSONL); la `allow` es la lista CANDIDATA del análisis, incertidumbre
-# a cerrar con fixtures → `schema_unverified` hasta captura real (A1/§9.1).
-# Sin `versions` (v1.5, C1): el criterio es el HASH DEL ESQUEMA observado contra
-# los fixtures conocidos (schema_observations) — ~15 tipos de entrada que cambian
-# entre builds; el DDL/las claves de línea NO son contrato.
+# Manifiesto de claude-code (v1.5, §3.3; H1–H6 v1.3) — VERIFICADO con captura
+# real de claude-code 2.1.347 (mock Anthropic, 2026-12-15; el mock solo fija
+# el texto del modelo, el formato de sesión es el que escribe Claude Code).
+# El esquema de línea (tipos assistant/user + 15 bookkeeping) está verificado;
+# siguen DOCUMENTALES (sin captura) los caminos de `subagents/`,
+# `tool_use`/`tool_result` y `resume`. Sin `versions` (v1.5, C1): el criterio es
+# el HASH DEL ESQUEMA observado contra los fixtures conocidos (schema_observations)
+# — ~15 tipos de entrada que cambian entre builds; el DDL/las claves de línea
+# NO son contrato.
 harness: claude-code
 paths:
   linux:   ["~/.claude/projects"]
@@ -22,8 +23,12 @@ params:
       usage: [message.usage, usage]   # C1: candidatos (usage top-level en versiones viejas)
     user: { kind: "doble-semantica" } # H5: prompt humano (content string) vs tool_result (content[0].type + toolUseResult)
     known_discarded: [summary, attachment, ai-title, custom-title, agent-name,
-                      permission-mode, file-history-snapshot]   # H5: bookkeeping → no inflan unknown_lines
-                                      # (~10 documentados en §2.1: estos 7 verificados por fuentes; el resto [A VERIFICAR] hasta captura real)
+                      permission-mode, file-history-snapshot,
+                      api-request-route, queue-operation, atis-latch, last-prompt,
+                      cost-state, api-request-shape, api-request-blob, api-request]
+                                      # H5: bookkeeping → no inflan unknown_lines.
+                                      # Los 7 primeros documentales (2.1.9); los 8 últimos
+                                      # VERIFICADOS con captura real de claude-code 2.1.347 (mock Anthropic, 2026-12-15).
 extra_paths:                          # H2: subagentes del MISMO harness (isSidechain: true; agentId = nombre de archivo)
   - "<session-uuid>/subagents/agent-<agentId>.jsonl"
 allow: [timestamp, uuid, sessionId, type, isSidechain, agentId, message.id, version,
@@ -33,4 +38,6 @@ allow: [timestamp, uuid, sessionId, type, isSidechain, agentId, message.id, vers
 hash: [cwd]                # H4: project_hash desde el CWD de las líneas; NUNCA desde el slug (irreversible/colisionable)
 capabilities: [observe]    # luego: pause, switch_model (§4)
 exec: null                 # reservado para WASM o subproceso (§3.2)
-cost_source: none          # H3: cost/duration NO existen en el transcript (cómputo local por tabla de precios si se quiere)
+cost_source: none          # H3 (2.1.9): cost/duration no se derivaban del transcript. NOTA (captura 2.1.347):
+                            # la línea `cost-state` trae totalCostUSD y modelUsage[*].costUSD — coste REAL disponible;
+                            # pendiente de explotar (feature aparte, no de la verificación de esquema).

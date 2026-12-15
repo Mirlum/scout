@@ -382,10 +382,10 @@ func checkManifests(b *checkBuilder, ps paths.PathSet, st *store.Store) {
 			b.add(g, name, CheckWARN, fmt.Sprintf("schema_unverified: hash %s… sin fixture conocido (A1) — UNKNOWN honesto hasta captura real (§9.5)", shortHash(obs.SchemaHash)))
 		}
 		// Incertidumbres declaradas del diseño (§12 ORD, §2.3): el host no
-		// tiene claude-code (manifiesto DOCUMENTAL) y hermes entra después.
+		// tiene claude-code (manifiesto ya verificado con captura real) y hermes entra después.
 		switch h {
 		case "claude-code":
-			b.add(g, h+" nota", CheckWARN, "manifiesto DOCUMENTAL (ORD v1.3): schema_unverified hasta captura real de una instalación — se cerrará con fixtures reales (§12 paso 7)")
+			b.add(g, h+" nota", CheckWARN, "verificado con captura real 2.1.347 (2026-12-15); subagents/tool_result/resume siguen documentales (§12 paso 7)")
 		case "hermes":
 			b.add(g, h+" nota", CheckWARN, "manifiesto placeholder (§2.3): verify pending — construcción diferida al siguiente hito (§12)")
 		}
