@@ -187,16 +187,16 @@ func BudgetEval(windowTokens int64, windowCost float64, b Budget) (model.EstadoC
 		return model.EstadoConMotivo{}, false
 	}
 	if b.CriticalTokens > 0 && windowTokens >= b.CriticalTokens {
-		return model.CriticalMotivado("presupuesto_agotado"), true
+		return model.CriticalMotivado("budget_exhausted"), true
 	}
 	if b.WarningTokens > 0 && windowTokens >= b.WarningTokens {
-		return model.WarningMotivado("presupuesto_warning"), true
+		return model.WarningMotivado("budget_warning"), true
 	}
 	if b.CriticalCost > 0 && windowCost >= b.CriticalCost {
-		return model.CriticalMotivado("presupuesto_agotado"), true
+		return model.CriticalMotivado("budget_exhausted"), true
 	}
 	if b.WarningCost > 0 && windowCost >= b.WarningCost {
-		return model.WarningMotivado("presupuesto_warning"), true
+		return model.WarningMotivado("budget_warning"), true
 	}
 	return model.EstadoConMotivo{}, false
 }

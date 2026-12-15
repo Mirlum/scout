@@ -124,10 +124,10 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	d.budget = aggregate.Budget{
 		WindowMS:       cfg.Status.ActiveWindow.DurationMs(),
-		WarningTokens:  cfg.Thresholds.WarningTokensWindow,
-		CriticalTokens: cfg.Thresholds.CriticalTokensWindow,
-		WarningCost:    cfg.Thresholds.WarningCostWindow,
-		CriticalCost:   cfg.Thresholds.CriticalCostWindow,
+		WarningTokens:  cfg.Thresholds.TokensWarn,
+		CriticalTokens: cfg.Thresholds.TokensCritical,
+		WarningCost:    cfg.Thresholds.CostWarnUSD,
+		CriticalCost:   cfg.Thresholds.CostCriticalUSD,
 	}
 
 	// Lock a nivel de SO (C2): falla CLARO si otro daemon lo tiene.

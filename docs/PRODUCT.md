@@ -132,6 +132,7 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 | Contrato `--json` con `contract_version` | Implementado en las 6 superficies de salida JSON, independiente del `schema_version` del buffer (2026-12-14) | `[REPORTADO]` |
 | `install` / `uninstall` / supervisión del daemon | Construidos y usados en Windows (el `uninstall` desde el propio binario se corrigió el 2026-12-14) | `[REPORTADO]` |
 | Prueba “canario” de privacidad y prueba de presupuesto de recursos | Definidas; CI **no ejecutada** | `[PENDIENTE]` |
+| Umbrales de consumo (RF-0.10) | Configurables y desactivados por defecto; motivos budget_warning/budget_exhausted; claves tokens_warn/tokens_critical/cost_warn_usd/cost_critical_usd (2026-12-15) | `[REPORTADO]` |
 
 **Limitaciones conocidas del Hito 1:**
 

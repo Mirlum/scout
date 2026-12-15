@@ -222,6 +222,12 @@ Opcional: si no hay archivo, se usan los defaults del diseño. Ruta default `~/.
 ```toml
 [thresholds]
 # stale_after = "15m"          # muestra más vieja que esto → UNKNOWN stale (C1)
+# tokens_warn = 0              # WARNING por consumo en la ventana (0 = off)
+# tokens_critical = 0          # CRITICAL por presupuesto agotado (0 = off)
+# cost_warn_usd = 0.0          # WARNING por costo en la ventana (0 = off)
+# cost_critical_usd = 0.0      # CRITICAL por presupuesto agotado (0 = off)
+# Los motivos son budget_warning (WARNING) y budget_exhausted (CRITICAL);
+# desactivados por defecto (0/ausente). Sin umbral no se emite estado de presupuesto.
 
 [status]
 # active_window = "24h"        # ventana de "agentes activos" en status (A3)

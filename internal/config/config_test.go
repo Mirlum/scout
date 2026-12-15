@@ -65,6 +65,47 @@ func TestDefaultsDelDiseño(t *testing.T) {
 	}
 }
 
+// TestThresholdsClavesNuevas (RF-0.10): las 4 claves de [thresholds] parsean
+// con sus nombres ratificados y, ausentes o en 0, el presupuesto queda
+// DESACTIVADO (default 0).
+func TestThresholdsClavesNuevas(t *testing.T) {
+	p := writeCfg(t, `
+[thresholds]
+tokens_warn = 100
+tokens_critical = 1000
+cost_warn_usd = 1.5
+cost_critical_usd = 15.0
+`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("claves nuevas de [thresholds] rechazadas: %v", err)
+	}
+	if c.Thresholds.TokensWarn != 100 {
+		t.Errorf("tokens_warn = %d, want 100", c.Thresholds.TokensWarn)
+	}
+	if c.Thresholds.TokensCritical != 1000 {
+		t.Errorf("tokens_critical = %d, want 1000", c.Thresholds.TokensCritical)
+	}
+	if c.Thresholds.CostWarnUSD != 1.5 {
+		t.Errorf("cost_warn_usd = %v, want 1.5", c.Thresholds.CostWarnUSD)
+	}
+	if c.Thresholds.CostCriticalUSD != 15.0 {
+		t.Errorf("cost_critical_usd = %v, want 15.0", c.Thresholds.CostCriticalUSD)
+	}
+
+	// Ausentes → default 0 (desactivado).
+	c2, err := Load(writeCfg(t, `[thresholds]
+# sin claves de presupuesto
+`))
+	if err != nil {
+		t.Fatalf("archivo sin claves de presupuesto: %v", err)
+	}
+	if c2.Thresholds.TokensWarn != 0 || c2.Thresholds.TokensCritical != 0 ||
+		c2.Thresholds.CostWarnUSD != 0 || c2.Thresholds.CostCriticalUSD != 0 {
+		t.Errorf("default de umbrales no es 0/desactivado: %+v", c2.Thresholds)
+	}
+}
+
 // TestPathPolicyValidación (v1.6, punto 3): hash|basename|clear; cualquier
 // otro valor → error claro (D8). La política rige SOLO export/push futuro.
 func TestPathPolicyValidación(t *testing.T) {

@@ -105,15 +105,15 @@ type Thresholds struct {
 	// StaleAfter: ventana de "turno reciente" (E1, §1.5/C1) y base de la
 	// evaluación stale EN LECTURA del paso 5 (default 15 m).
 	StaleAfter Duration `toml:"stale_after"`
-	// WarningTokensWindow / CriticalTokensWindow: umbrales de presupuesto de
-	// tokens por agente dentro de status.active_window (§1.5 WARNING/CRITICAL
-	// por consumo). 0 = desactivado (el consumo no eleva el estado).
-	WarningTokensWindow  int64 `toml:"warning_tokens_window"`
-	CriticalTokensWindow int64 `toml:"critical_tokens_window"`
-	// WarningCostWindow / CriticalCostWindow: ídem en USD (cost si la fuente
-	// lo da; D4: opencode lo expone). 0 = desactivado.
-	WarningCostWindow  float64 `toml:"warning_cost_window"`
-	CriticalCostWindow float64 `toml:"critical_cost_window"`
+	// TokensWarn / TokensCritical: umbrales de presupuesto de tokens por
+	// agente dentro de status.active_window (§1.5 WARNING/CRITICAL por
+	// consumo). 0 = desactivado (el consumo no eleva el estado).
+	TokensWarn     int64 `toml:"tokens_warn"`
+	TokensCritical int64 `toml:"tokens_critical"`
+	// CostWarnUSD / CostCriticalUSD: ídem en USD (cost si la fuente lo da;
+	// D4: opencode lo expone). 0 = desactivado.
+	CostWarnUSD     float64 `toml:"cost_warn_usd"`
+	CostCriticalUSD float64 `toml:"cost_critical_usd"`
 }
 
 // StatusConfig (A3/A4): presentación del paso 5; declarada aquí porque

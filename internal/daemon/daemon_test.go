@@ -602,11 +602,100 @@ func TestPresupuestoPorVentanaNoPorAcumulado(t *testing.T) {
 	nueva := mkMuestraAcum("claude-code:s2.jsonl:s2", time.Now().UnixMilli(), 300, 200)
 	muestras2 := []model.Sample{nueva}
 	deltas2, _ := d.deltasDe(context.Background(), muestras2)
-	if muestras2[0].Estado != model.EstadoWarning || muestras2[0].Reason != "presupuesto_warning" {
+	if muestras2[0].Estado != model.EstadoWarning || muestras2[0].Reason != "budget_warning" {
 		t.Fatalf("consumo por ventana 500 ≥ warning(100) no elevó: %s/%s", muestras2[0].Estado, muestras2[0].Reason)
 	}
 	if len(deltas2) != 1 || deltas2[0].MaxEstado != model.EstadoWarning {
 		t.Fatalf("rollup sin la elevación de presupuesto: %+v", deltas2)
+	}
+}
+
+// TestPresupuestoUmbraConfigNuevas (RF-0.10): umbrales desactivados por
+// defecto (0) no emiten estado de presupuesto; con tokens_warn/
+// tokens_critical/cost_warn_usd/cost_critical_usd configurados se eleva a
+// WARNING (budget_warning) o CRITICAL (budget_exhausted) por sesión sobre la
+// ventana. Reutiliza el patrón de deltasDe de
+// TestPresupuestoPorVentanaNoPorAcumulado sin duplicarlo: chequea el elemento
+// del slice pasado a deltasDe (que es quien se muta con la elevación).
+func TestPresupuestoUmbraConfigNuevas(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "buffer.db"), store.ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Default (0): sin presupuesto aunque haya consumo real.
+	d := &Daemon{store: st, baselines: map[string]aggregate.Cumulative{}}
+	d.budget = aggregate.Budget{WindowMS: 24 * 3_600_000} // todos los umbrales 0
+	muestras := []model.Sample{mkMuestraAcum("claude-code:s1.jsonl:s1", time.Now().UnixMilli(), 300, 200)}
+	_, _ = d.deltasDe(context.Background(), muestras)
+	if muestras[0].Estado != model.EstadoOK || muestras[0].Reason != "actividad_reciente" {
+		t.Fatalf("default 0 elevó presupuesto: %s/%s", muestras[0].Estado, muestras[0].Reason)
+	}
+
+	// 2. Warning por tokens (tokens_warn = 100, consumo 500).
+	d2 := &Daemon{store: st, baselines: map[string]aggregate.Cumulative{}}
+	d2.budget = aggregate.Budget{WindowMS: 24 * 3_600_000, WarningTokens: 100}
+	muestras2 := []model.Sample{mkMuestraAcum("claude-code:s2.jsonl:s2", time.Now().UnixMilli(), 300, 200)}
+	_, _ = d2.deltasDe(context.Background(), muestras2)
+	if muestras2[0].Estado != model.EstadoWarning || muestras2[0].Reason != "budget_warning" {
+		t.Fatalf("tokens_warn=100 con 500 no elevó WARNING: %s/%s", muestras2[0].Estado, muestras2[0].Reason)
+	}
+
+	// 3. CRITICAL por tokens (tokens_critical = 100, consumo 500).
+	d3 := &Daemon{store: st, baselines: map[string]aggregate.Cumulative{}}
+	d3.budget = aggregate.Budget{WindowMS: 24 * 3_600_000, CriticalTokens: 100}
+	muestras3 := []model.Sample{mkMuestraAcum("claude-code:s3.jsonl:s3", time.Now().UnixMilli(), 300, 200)}
+	_, _ = d3.deltasDe(context.Background(), muestras3)
+	if muestras3[0].Estado != model.EstadoCritical || muestras3[0].Reason != "budget_exhausted" {
+		t.Fatalf("tokens_critical=100 con 500 no elevó CRITICAL: %s/%s", muestras3[0].Estado, muestras3[0].Reason)
+	}
+
+	// 4. WARNING por costo (cost_warn_usd = 1.0, costo 5.0).
+	d4 := &Daemon{store: st, baselines: map[string]aggregate.Cumulative{}}
+	d4.budget = aggregate.Budget{WindowMS: 24 * 3_600_000, WarningCost: 1.0}
+	tok4 := int64(500)
+	m4 := model.Sample{
+		AgentID:    "claude-code:s4.jsonl:s4",
+		Ts:         time.Now().UnixMilli(),
+		Estado:     model.EstadoOK,
+		Confidence: model.ConfidenceMeasured,
+		Reason:     "actividad_reciente",
+		Tokens:     &tok4,
+		Attrs: map[string]any{
+			"tokens_input":  float64(300),
+			"tokens_output": float64(200),
+			"cost_usd":      5.0,
+		},
+	}
+	muestras4 := []model.Sample{m4}
+	_, _ = d4.deltasDe(context.Background(), muestras4)
+	if muestras4[0].Estado != model.EstadoWarning || muestras4[0].Reason != "budget_warning" {
+		t.Fatalf("cost_warn_usd=1.0 con costo 5 no elevó WARNING: %s/%s", muestras4[0].Estado, muestras4[0].Reason)
+	}
+
+	// 5. CRITICAL por costo (cost_critical_usd = 1.0, costo 5.0).
+	d5 := &Daemon{store: st, baselines: map[string]aggregate.Cumulative{}}
+	d5.budget = aggregate.Budget{WindowMS: 24 * 3_600_000, CriticalCost: 1.0}
+	tok5 := int64(500)
+	m5 := model.Sample{
+		AgentID:    "claude-code:s5.jsonl:s5",
+		Ts:         time.Now().UnixMilli(),
+		Estado:     model.EstadoOK,
+		Confidence: model.ConfidenceMeasured,
+		Reason:     "actividad_reciente",
+		Tokens:     &tok5,
+		Attrs: map[string]any{
+			"tokens_input":  float64(300),
+			"tokens_output": float64(200),
+			"cost_usd":      5.0,
+		},
+	}
+	muestras5 := []model.Sample{m5}
+	_, _ = d5.deltasDe(context.Background(), muestras5)
+	if muestras5[0].Estado != model.EstadoCritical || muestras5[0].Reason != "budget_exhausted" {
+		t.Fatalf("cost_critical_usd=1.0 con costo 5 no elevó CRITICAL: %s/%s", muestras5[0].Estado, muestras5[0].Reason)
 	}
 }
 
@@ -731,8 +820,8 @@ func TestEventoDirAnidadoSinFuenteFantasma(t *testing.T) {
 	// es la vía de detección (R11) y hace el test multiplataforma.
 	cfg.Watcher.ReconcileInterval = config.Duration(300 * time.Millisecond)
 	// Sin presupuesto: el test aísla el fantasma, no el §1.5.
-	cfg.Thresholds.WarningTokensWindow = 0
-	cfg.Thresholds.CriticalTokensWindow = 0
+	cfg.Thresholds.TokensWarn = 0
+	cfg.Thresholds.TokensCritical = 0
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

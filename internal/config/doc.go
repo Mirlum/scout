@@ -10,10 +10,10 @@ package config
 //	[thresholds]
 //	# active_after = "90s"        # §2.1: actividad reciente de la fuente
 //	# stale_after = "15m"         # §1.5/E1: ventana de "turno reciente"
-//	# warning_tokens_window = 0    # §1.5: WARNING por consumo (0 = off)
-//	# critical_tokens_window = 0   # §1.5: CRITICAL por presupuesto agotado
-//	# warning_cost_window = 0.0
-//	# critical_cost_window = 0.0
+//	# tokens_warn = 0            # §1.5: WARNING por consumo (0 = off)
+//	# tokens_critical = 0        # §1.5: CRITICAL por presupuesto agotado
+//	# cost_warn_usd = 0.0        # §1.5: WARNING por costo (0 = off)
+//	# cost_critical_usd = 0.0    # §1.5: CRITICAL por presupuesto agotado
 //
 //	[status]
 //	# active_window = "24h"       # A3: ventana de "agentes activos" en status

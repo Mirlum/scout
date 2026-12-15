@@ -34,7 +34,7 @@ func buildExportBuffer(t *testing.T, ps paths.PathSet) {
 		},
 		[]model.Sample{
 			sampleOf("opencode:aa11:sesA", vieja, model.EstadoOK, "actividad", 500, map[string]any{"directory_hash": "d1", "project_id_hash": "p1", "status_reason": "actividad"}),
-			sampleOf("opencode:aa11:sesAchild", vieja, model.EstadoWarning, "presupuesto_warning", 60, nil),
+			sampleOf("opencode:aa11:sesAchild", vieja, model.EstadoWarning, "budget_warning", 60, nil),
 			sampleOf("claude-code:bb22:uuidB", fresca, model.EstadoOK, "actividad", 7, nil),
 		})
 	// Rollup viejo (la serie larga que sobrevive a la poda del crudo, C5).

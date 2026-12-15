@@ -140,14 +140,14 @@ func TestBudgetEval(t *testing.T) {
 	if par, ok := BudgetEval(50, 0, b); ok {
 		t.Fatalf("50 < warning(100): %s/%s disparó", par.Estado(), par.Motivo())
 	}
-	if par, ok := BudgetEval(900, 0, b); !ok || par.Estado() != model.EstadoWarning || par.Motivo() != "presupuesto_warning" {
+	if par, ok := BudgetEval(900, 0, b); !ok || par.Estado() != model.EstadoWarning || par.Motivo() != "budget_warning" {
 		t.Fatalf("900 en ventana ≥ 100 warning: %s/%s", par.Estado(), par.Motivo())
 	}
-	if par, ok := BudgetEval(1500, 0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "presupuesto_agotado" {
+	if par, ok := BudgetEval(1500, 0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "budget_exhausted" {
 		t.Fatalf("1500 en ventana ≥ 1000 critical: %s/%s", par.Estado(), par.Motivo())
 	}
 	// Por costo.
-	if par, ok := BudgetEval(0, 11.0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "presupuesto_agotado" {
+	if par, ok := BudgetEval(0, 11.0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "budget_exhausted" {
 		t.Fatalf("costo 11 ≥ 10: %s/%s", par.Estado(), par.Motivo())
 	}
 	// Desactivado (WindowMS 0) y sin umbrales.
