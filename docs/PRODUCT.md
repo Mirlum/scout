@@ -140,7 +140,7 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 - La matriz de CI de tres plataformas está escrita pero **no se ha ejecutado contra un repositorio remoto**.
 - **No hay release descargable**: hoy se necesita Go para compilar.
 - El nombre `mirlum` se comprobó libre en GitHub (usuario/org y repo), PyPI y npm el 2026-12-12; no es una búsqueda de marca. Revisar de nuevo antes de publicar (`RF-0.04`).
-- Defectos observados en el uso real (daemon caído sin aviso, sesión duplicada, restos de repintado, sesiones con 0 tokens) se asignaron a encargos de corrección reportados como completados; **deben re-verificarse en el cierre** y esa re-verificación es requisito de salida de la Etapa 0.
+- Defectos observados en el uso real (daemon caído sin aviso, sesión duplicada, restos de repintado, sesiones con 0 tokens) se asignaron a cinco encargos de corrección (5, 6, 7, 8 y 9). **Re-verificados el 2026-12-15**: suite dirigida de los encargos — 90 tests en `daemon`/`aggregate`/`store`/`agentloc`/`winpath` + 22 en `cli` (incluidos `TestCursorAvanzaEnLaMismaTxQueLasMuestras`, los 5+4 de lock/supervisión, los 4 de identidad, el repintado del `--live` y `TestKill9AMitadDeBarridoGrande`), 0 fallos; y la suite completa `go test -p 1 ./... -count=1` verde. Los items externos del cierre (CI en 3 plataformas, captura real de Claude Code, soak de una semana, release) siguen pendientes.
 - `uninstall` corrido desde el binario instalado ya no falla en Windows (antes: "Access is denied"): aparta la imagen en ejecución con rename y borra el residuo en el siguiente `install`/`uninstall` (medido el 2026-12-14, con prueba de mutación).
 
 ---
