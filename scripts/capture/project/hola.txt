@@ -1,0 +1,4 @@
+# Proyecto mínimo para la captura de sesión de Claude Code.
+# El contenido es irrelevante: solo queremos el transcript que Claude Code
+# escribe en ~/.claude/projects/<slug>/<session>.jsonl.
+hola
