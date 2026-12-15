@@ -129,6 +129,7 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 | Parser de Claude Code (JSONL) | Construido con fixtures documentales; estado `schema_unverified` | `[REPORTADO]` |
 | Hermes | No existe; pospuesto | `[DECISIÓN]` |
 | Comandos `status`, `status --live`, `doctor`, `export` | Construidos | `[REPORTADO]` |
+| Contrato `--json` con `contract_version` | Implementado en las 6 superficies de salida JSON, independiente del `schema_version` del buffer (2026-12-14) | `[REPORTADO]` |
 | `install` / `uninstall` / supervisión del daemon | Construidos y usados en Windows (el `uninstall` desde el propio binario se corrigió el 2026-12-14) | `[REPORTADO]` |
 | Prueba “canario” de privacidad y prueba de presupuesto de recursos | Definidas; CI **no ejecutada** | `[PENDIENTE]` |
 

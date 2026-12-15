@@ -166,6 +166,12 @@ type StatusView struct {
 	Daemon        DaemonStatus   `json:"daemon"`
 	Summary       StatusSummary  `json:"summary"`
 	Agents        []*AgentStatus `json:"agents"`
+	// ContractVersion (paso 2, RF-0.11/RNF-08): versión del contrato de
+	// salida --json. SIEMPRE presente (sin omitempty): sale también en el
+	// camino frío. Es independiente del schema_version del buffer — no se
+	// lee del buffer, es la constante del paquete cli.ContractVersion. Se
+	// declara al FINAL para no alterar el orden de las claves existentes.
+	ContractVersion string `json:"contract_version"`
 }
 
 // anyUnknown informa si algún agente MOSTRADO quedó UNKNOWN (exit 3, §7):
@@ -369,9 +375,10 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 	}
 
 	view := &StatusView{
-		GeneratedAtMS: now.UnixMilli(),
-		WindowMS:      window.Milliseconds(),
-		Daemon:        daemonSt,
+		ContractVersion: ContractVersion,
+		GeneratedAtMS:   now.UnixMilli(),
+		WindowMS:        window.Milliseconds(),
+		Daemon:          daemonSt,
 	}
 	view.Summary.ByEstado = map[string]int{}
 
@@ -548,10 +555,11 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 	}
 
 	view := &StatusView{
-		GeneratedAtMS: now.UnixMilli(),
-		ColdPath:      true,
-		WindowMS:      window.Milliseconds(),
-		Daemon:        daemonSt,
+		ContractVersion: ContractVersion,
+		GeneratedAtMS:   now.UnixMilli(),
+		ColdPath:        true,
+		WindowMS:        window.Milliseconds(),
+		Daemon:          daemonSt,
 	}
 	view.Summary.ByEstado = map[string]int{}
 

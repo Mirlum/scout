@@ -715,7 +715,9 @@ func renderSteps(w *os.File, cmdName string, steps []Check, asJSON, failed bool)
 	if asJSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(map[string]any{"command": cmdName, "steps": steps})
+		// contract_version (paso 2): el contrato de salida --json declara su
+		// propia versión, independiente del schema_version del buffer.
+		_ = enc.Encode(map[string]any{"contract_version": ContractVersion, "command": cmdName, "steps": steps})
 		return
 	}
 	fmt.Fprintf(w, "\n== %s ==\n", cmdName)
@@ -740,7 +742,9 @@ func renderDoctor(w *os.File, checks []Check, opts DoctorOptions) {
 	if opts.JSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(map[string]any{"checks": checks})
+		// contract_version (paso 2): el contrato de salida --json declara su
+		// propia versión, independiente del schema_version del buffer.
+		_ = enc.Encode(map[string]any{"contract_version": ContractVersion, "checks": checks})
 		return
 	}
 	group := ""

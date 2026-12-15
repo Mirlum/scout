@@ -144,11 +144,12 @@ func TestServiceStatusRegistrado(t *testing.T) {
 // con una vista CONSTRUIDA (el sondeo real del host no se fija en test).
 func TestServiceStatusRender(t *testing.T) {
 	v := ServiceStatusView{
-		GeneratedAtMS: time.Now().UnixMilli(),
-		Supervision:   SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: "tarea con reinicio"},
-		Daemon:        DaemonStatus{Running: false, Reason: "lock huérfano: el PID 999999 del lock está muerto → daemon_not_running (C1)"},
-		DownSinceMS:   time.Now().UnixMilli() - 60_000,
-		NowMS:         time.Now().UnixMilli(),
+		GeneratedAtMS:   time.Now().UnixMilli(),
+		Supervision:     SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: "tarea con reinicio"},
+		Daemon:          DaemonStatus{Running: false, Reason: "lock huérfano: el PID 999999 del lock está muerto → daemon_not_running (C1)"},
+		DownSinceMS:     time.Now().UnixMilli() - 60_000,
+		NowMS:           time.Now().UnixMilli(),
+		ContractVersion: ContractVersion,
 	}
 	f, err := os.CreateTemp(t.TempDir(), "out")
 	if err != nil {

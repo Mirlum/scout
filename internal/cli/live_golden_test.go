@@ -69,10 +69,11 @@ func vistaGolden(base time.Time) (*StatusView, []eventoVivo) {
 		LastSampleMS: baseMS - 20*int64(time.Hour.Milliseconds()), LastSeenMS: baseMS - 20*int64(time.Hour.Milliseconds()),
 	}
 	view := &StatusView{
-		GeneratedAtMS: baseMS,
-		WindowMS:      (24 * time.Hour).Milliseconds(),
-		LastSampleMS:  baseMS - 40_000,
-		Agents:        []*AgentStatus{okSes, terapp, stale},
+		GeneratedAtMS:   baseMS,
+		WindowMS:        (24 * time.Hour).Milliseconds(),
+		LastSampleMS:    baseMS - 40_000,
+		Agents:          []*AgentStatus{okSes, terapp, stale},
+		ContractVersion: ContractVersion,
 	}
 	view.Summary.ByEstado = map[string]int{"OK": 2, "WARNING": 1, "UNKNOWN": 1, "CRITICAL": 0}
 	view.Summary.Agents = 3
@@ -81,7 +82,8 @@ func vistaGolden(base time.Time) (*StatusView, []eventoVivo) {
 	view.Summary.Cost = 0.0123
 	view.Summary.HasCost = true
 	evts := []eventoVivo{{
-		AtMS: baseMS - 4_000, Tipo: "estado",
+		ContractVersion: ContractVersion,
+		AtMS:            baseMS - 4_000, Tipo: "estado",
 		AgenteID: terapp.AgentID, Harness: "opencode", DisplayName: "terapp 15gxl",
 		De: "OK", A: "WARNING", Motivo: "sin procesos vivos",
 	}}

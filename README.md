@@ -172,6 +172,8 @@ mirlum status --live              # vista en vivo (v1.6): refresco local cada 2s
 mirlum status --live --interval 1s --estado WARNING # mínimo 500ms (valores menores se recalcan con aviso)
 ```
 
+Toda salida `--json` (status, service status, doctor, install/uninstall, export y --live) incluye `contract_version` ("1.0"), independiente del `schema_version` del buffer: declara la versión del contrato de salida de la CLI, no la del almacenamiento (véase §7 de [`docs/DESIGN.md`](docs/DESIGN.md)).
+
 **Vista en vivo (`--live`, v1.6):** refresca la MISMA vista de `status` cada `--interval` (default 2 s, mínimo 500 ms) leyendo el buffer en local — sin red, sin teclado (solo lectura + Ctrl+C). Cada ciclo abre, lee y CIERRA la conexión readonly del buffer: los checkpoints del WAL del daemon nunca quedan bloqueados. Con terminal usa la pantalla alterna y restaura la terminal al salir (Ctrl+C incluido) en Windows/macOS/Linux; sin terminal (pipe) o con `--json` emite UNA línea por CAMBIO (delta del contrato §1.5 y de la salud del daemon; JSONL con `--json`). En pantalla, las filas que cambiaron quedan resaltadas y debajo va el registro de eventos (máx 8, más reciente arriba: `hace 4 s: ses_db… pasó a WARNING`); la cabecera lleva la salud del daemon sondeada fresca por ciclo — si el daemon cae, el ciclo siguiente lo anuncia. Es lectora pura: sin buffer pide correr `mirlum watch` (nunca ejecuta el barrido frío).
 Filtros: `--harness`, `--estado`, `--agent` (substring), `--window` (override de la config, p. ej. `2h`), `--all`. Sin buffer, `status` ejecuta un barrido frío en-proceso (no persiste nada; todos los estados salen `UNKNOWN daemon_not_running`, C1).
 

@@ -77,6 +77,15 @@ type exportRecord struct {
 	// ruta completa); JAMÁS sale la ruta sin pedirlo explícitamente.
 	WorkingDirectory string `json:"working_directory,omitempty"`
 	DisplayName      string `json:"display_name,omitempty"`
+	// ContractVersion (paso 2, RF-0.11/RNF-08): versión del contrato de
+	// salida --json. SOLO la cabecera kind="export" la lleva (valor
+	// ContractVersion); los registros de datos (agent/sample/rollup) NO la
+	// repiten: es JSONL y el contrato lo declara la cabecera. Por eso lleva
+	// omitempty — es la EXCEPCIÓN a la regla "siempre presente" del resto
+	// de superficies --json: un registro de datos la deja vacía y se omite
+	// de la línea. Al FINAL para no alterar el orden de las claves
+	// existentes.
+	ContractVersion string `json:"contract_version,omitempty"`
 }
 
 // csvColumns es la unión de columnas del CSV (§7/A3: una fila por registro,
@@ -261,10 +270,11 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 		return enc.Encode(r)
 	}
 	header := exportRecord{
-		Kind:          "export",
-		GeneratedAtMS: now.UnixMilli(),
-		SinceMS:       f.SinceMS,
-		UntilMS:       f.UntilMS,
+		Kind:            "export",
+		ContractVersion: ContractVersion,
+		GeneratedAtMS:   now.UnixMilli(),
+		SinceMS:         f.SinceMS,
+		UntilMS:         f.UntilMS,
 	}
 	if f.Harness != "" || f.AgentSub != "" {
 		header.Filters = map[string]any{"harness": f.Harness, "agent": f.AgentSub}

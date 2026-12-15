@@ -67,6 +67,11 @@ type ServiceStatusView struct {
 	Daemon        DaemonStatus    `json:"daemon"`
 	DownSinceMS   int64           `json:"down_since_ms,omitempty"` // última escritura del buffer (est. de la caída)
 	NowMS         int64           `json:"now_ms"`
+	// ContractVersion (paso 2, RF-0.11/RNF-08): versión del contrato de
+	// salida --json. SIEMPRE presente (sin omitempty), independiente del
+	// schema_version del buffer. Al FINAL para no alterar el orden de las
+	// claves existentes.
+	ContractVersion string `json:"contract_version"`
 }
 
 // runServiceStatus sondea supervisión + daemon (lectura pura; nunca toca el
@@ -78,11 +83,12 @@ func runServiceStatus(ps paths.PathSet, cfg config.Config) ServiceStatusView {
 	now := time.Now()
 	sal, perr := sondearSaludDaemon(ps, cfg, now, 0, sondearSupervision())
 	return ServiceStatusView{
-		GeneratedAtMS: now.UnixMilli(),
-		Supervision:   *sal.Supervision,
-		Daemon:        daemonStatusDe(sal, perr),
-		DownSinceMS:   sal.DownSinceMS,
-		NowMS:         now.UnixMilli(),
+		ContractVersion: ContractVersion,
+		GeneratedAtMS:   now.UnixMilli(),
+		Supervision:     *sal.Supervision,
+		Daemon:          daemonStatusDe(sal, perr),
+		DownSinceMS:     sal.DownSinceMS,
+		NowMS:           now.UnixMilli(),
 	}
 }
 

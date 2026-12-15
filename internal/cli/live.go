@@ -110,6 +110,11 @@ type eventoVivo struct {
 	De          string `json:"from,omitempty"`
 	A           string `json:"to"`
 	Motivo      string `json:"reason,omitempty"`
+	// ContractVersion (paso 2, RF-0.11/RNF-08): versión del contrato de
+	// salida --json. Cada evento de --live --json la lleva para que cada
+	// línea del stream quede autodescriptiva. Al FINAL para no alterar el
+	// orden de las claves existentes.
+	ContractVersion string `json:"contract_version"`
 }
 
 // texto redacta el evento ('hace 4 s: ses_db… pasó a WARNING', req 5) — el
@@ -157,14 +162,15 @@ func difEstados(prev, cur *StatusView) []eventoVivo {
 		}
 		if b.Estado != a.Estado || b.Reason != a.Reason {
 			out = append(out, eventoVivo{
-				AtMS:        cur.GeneratedAtMS,
-				Tipo:        "estado",
-				AgenteID:    a.AgentID,
-				Harness:     a.Harness,
-				DisplayName: a.DisplayName,
-				De:          b.Estado,
-				A:           a.Estado,
-				Motivo:      a.Reason,
+				ContractVersion: ContractVersion,
+				AtMS:            cur.GeneratedAtMS,
+				Tipo:            "estado",
+				AgenteID:        a.AgentID,
+				Harness:         a.Harness,
+				DisplayName:     a.DisplayName,
+				De:              b.Estado,
+				A:               a.Estado,
+				Motivo:          a.Reason,
 			})
 		}
 	}
@@ -178,7 +184,7 @@ func difEstados(prev, cur *StatusView) []eventoVivo {
 func difSalud(prev string, sal SaludDaemon) (eventoVivo, bool) {
 	cur := sal.lockResumen()
 	if prev != "" && prev != cur {
-		return eventoVivo{AtMS: sal.NowMS, Tipo: "daemon", De: prev, A: cur}, true
+		return eventoVivo{ContractVersion: ContractVersion, AtMS: sal.NowMS, Tipo: "daemon", De: prev, A: cur}, true
 	}
 	return eventoVivo{}, false
 }

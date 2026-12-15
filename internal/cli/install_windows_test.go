@@ -375,3 +375,21 @@ func killHolderIfMirlum(t *testing.T, lockPath string) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// TestContractVersionInstallRealPathWindows: la RUTA REAL del comando
+// `install --json` (RunE → runInstall → renderSteps) declara
+// contract_version. Usa binario de origen FALSO y PATH en memoria (nunca el
+// registro real) y no crea tarea (--no-task), así que no toca el sistema.
+func TestContractVersionInstallRealPathWindows(t *testing.T) {
+	isolateInstallEnv(t)
+	fakeUserPathStore(t)
+	fakeSourceBinary(t)
+	root := NewRootCmd()
+	root.SetArgs([]string{"install", "--json", "--no-task", "--task-name", testTaskName(t)})
+	out := captureStdout(t, func() {
+		if err := root.Execute(); err != nil {
+			t.Fatalf("install --json: %v", err)
+		}
+	})
+	cvExige(t, "install --json (ruta real)", out)
+}

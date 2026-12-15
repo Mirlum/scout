@@ -514,9 +514,10 @@ func TestDiagnosticoResiduoPieMasAnchoQueTerminal(t *testing.T) {
 			// 26 raíces: la tabla llena el presupuesto a 36×24 (filasDisp
 			// 15 → el contador entra y el frame ocupa las 23 filas útiles).
 			view := &StatusView{
-				GeneratedAtMS: base.UnixMilli(),
-				WindowMS:      (24 * time.Hour).Milliseconds(),
-				LastSampleMS:  base.UnixMilli() - 40_000,
+				GeneratedAtMS:   base.UnixMilli(),
+				WindowMS:        (24 * time.Hour).Milliseconds(),
+				LastSampleMS:    base.UnixMilli() - 40_000,
+				ContractVersion: ContractVersion,
 			}
 			view.Summary.ByEstado = map[string]int{"OK": 26}
 			view.Summary.Agents = 26
