@@ -30,7 +30,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/mirlum/scout/internal/harness/model"
 )
 
 // Cumulative es el acumulado por sesión que interesa al rollup (§5):

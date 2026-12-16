@@ -1,7 +1,7 @@
-# Captura de sesión de Claude Code (para verificar el parser de Mirlum)
+# Captura de sesión de Claude Code (para verificar el parser de Scout)
 
 Herramienta reproducible para capturar una sesión **real** de Claude Code y
-verificar el parser `jsonl_line_schema` de Mirlum contra el formato que
+verificar el parser `jsonl_line_schema` de Scout contra el formato que
 Claude Code escribe en `~/.claude/projects/<slug>/<session>.jsonl`.
 
 El contenedor NO incluye ninguna clave. La clave entra por variable de entorno
@@ -27,7 +27,7 @@ parser consume.
 ## Construir
 
 ```powershell
-docker build -t mirlum-claude-capture:latest .
+docker build -t scout-claude-capture:latest .
 ```
 
 ## Captura con mock (sin clave)
@@ -38,7 +38,7 @@ docker run --rm `
   -e PROMPT="Crea un archivo hola.txt con el texto hola mundo" `
   -v "$env:TEMP\claude-capture-home:/root/.claude" `
   -v "$PWD\project:/work/project" `
-  mirlum-claude-capture:latest
+  scout-claude-capture:latest
 ```
 
 La sesión queda en `$env:TEMP\claude-capture-home\projects\<slug>\<session>.jsonl`.
@@ -53,7 +53,7 @@ docker run --rm `
   -e PROMPT="Lista los archivos del directorio actual" `
   -v "$env:TEMP\claude-capture-home:/root/.claude" `
   -v "$PWD\project:/work/project" `
-  mirlum-claude-capture:latest
+  scout-claude-capture:latest
 ```
 
 Notas:
@@ -73,7 +73,7 @@ La verificación queda cubierta por dos vías:
   `internal/harness/parse/jsonl_captura_real_test.go`) escanea el fixture
   commiteado y aserta `schema_hash`, `SchemaKnown`, `UnknownLines == 0` y
   `ParseErrors == 0`.
-- Con el hash registrado en `daemon.KnownSchemaHashes`, `mirlum doctor`
+- Con el hash registrado en `daemon.KnownSchemaHashes`, `scout doctor`
   reporta "schema verificado" para una sesión real que coincida.
 
 Para una captura NUEVA (otra versión de claude-code), calcula el hash del

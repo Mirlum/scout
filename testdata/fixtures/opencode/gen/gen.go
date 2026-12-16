@@ -45,9 +45,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/duvango/mirlum/internal/harness/manifest"
-	"github.com/duvango/mirlum/internal/harness/parse"
-	"github.com/duvango/mirlum/internal/redact"
+	"github.com/scout/scout/internal/harness/manifest"
+	"github.com/scout/scout/internal/harness/parse"
+	"github.com/scout/scout/internal/redact"
 )
 
 const (
@@ -738,7 +738,7 @@ type expectedFile struct {
 
 func writeExpected(dir, schemaHash string, world []sesSpec, src expectedSource) error {
 	ef := expectedFile{
-		Doc:            "Golden opencode (§9.1): muestras esperadas del pipeline parser→redact→aggregate. Regenerable con MIRLUM_GOLDEN_UPDATE=1.",
+		Doc:            "Golden opencode (§9.1): muestras esperadas del pipeline parser→redact→aggregate. Regenerable con SCOUT_GOLDEN_UPDATE=1.",
 		FixtureVersion: fixtureVersion,
 		Generated:      "2026-12-04",
 		NowMS:          nowMs,
@@ -867,7 +867,7 @@ func writeReadme(dir, name, desc string) error {
   forzado).
 - **Regeneración:** `+"`go run testdata/fixtures/opencode/gen/gen.go`"+` (sintético,
   determinista; no requiere la BD del host).
-- **Golden:** manifest-expected.json (regenerable con MIRLUM_GOLDEN_UPDATE=1).
+- **Golden:** manifest-expected.json (regenerable con SCOUT_GOLDEN_UPDATE=1).
 `, name, fixtureVersion, desc, fixtureVersion)
 	return os.WriteFile(filepath.Join(dir, "README.md"), []byte(md), 0o644)
 }
@@ -891,7 +891,7 @@ func scanSchemaHash(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key, err := redact.LoadOrCreate(filepath.Join(os.TempDir(), "mirlum-gen-hash.key"))
+	key, err := redact.LoadOrCreate(filepath.Join(os.TempDir(), "scout-gen-hash.key"))
 	if err != nil {
 		return "", err
 	}

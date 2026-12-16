@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duvango/mirlum/internal/paths"
+	"github.com/mirlum/scout/internal/paths"
 )
 
 // TestInstallUninstallIdempotentePOSIX: install ×2 → uninstall ×2 con HOME
@@ -153,9 +153,9 @@ func TestInstallPATHSesionYaContiene(t *testing.T) {
 	}
 }
 
-// TestUninstallRcSoloLineasMirlum (mutación-reversión): uninstall borra
+// TestUninstallRcSoloLineasScout (mutación-reversión): uninstall borra
 // SOLO las líneas del entry; el resto del rc queda EXACTO.
-func TestUninstallRcSoloLineasMirlum(t *testing.T) {
+func TestUninstallRcSoloLineasScout(t *testing.T) {
 	home := isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	taskName := testTaskName(t)
@@ -166,7 +166,7 @@ func TestUninstallRcSoloLineasMirlum(t *testing.T) {
 	dir := dirOf(dest)
 
 	rc := filepath.Join(home, ".profile")
-	original := "# mi rc\nexport EDITOR=vim\nexport PATH=\"" + dir + ":$PATH\"  # mirlum (install)\n"
+	original := "# mi rc\nexport EDITOR=vim\nexport PATH=\"" + dir + ":$PATH\"  # scout (install)\n"
 	if err := os.WriteFile(rc, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}

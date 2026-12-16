@@ -1,6 +1,6 @@
 // ReportPanic (Encargo 6, req 3): recover de main — el daemon no muere en
 // silencio. Un pánico no recuperado se escribe AL LOG del sink
-// (<datadir>/mirlum.log) y a stderr, y el proceso termina con exit 70
+// (<datadir>/scout.log) y a stderr, y el proceso termina con exit 70
 // (BSD sysexits EX_SOFTWARE), distinto de los exit codes semánticos 0/1/2/3
 // del §7.
 //
@@ -12,7 +12,7 @@
 // vivir aquí sin ciclo de import).
 package cli
 
-import "github.com/duvango/mirlum/internal/paniclog"
+import "github.com/mirlum/scout/internal/paniclog"
 
 // ReportPanic escribe el pánico al sink del datadir (mejor esfuerzo) y a
 // stderr, y devuelve el exit code (paniclog.ExitCode = 70). DELEGA en

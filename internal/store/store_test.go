@@ -34,7 +34,7 @@ func TestOpenVerificaSchemaVersion(t *testing.T) {
 }
 
 // TestSchemaGolden fija el DDL EXACTO de §5: si alguien toca el DDL sin tocar
-// el diseño, el golden salta. Regenerar: MIRLUM_GOLDEN_UPDATE=1.
+// el diseño, el golden salta. Regenerar: SCOUT_GOLDEN_UPDATE=1.
 func TestSchemaGolden(t *testing.T) {
 	s := openWriter(t)
 	rows, err := s.DB().Query(`SELECT name, sql FROM sqlite_master WHERE name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','schema_observations','agent_locations','idx_agents_harness','idx_samples_agent_ts','idx_samples_estado') ORDER BY name`)
@@ -56,7 +56,7 @@ func TestSchemaGolden(t *testing.T) {
 	got := b.String()
 
 	goldenPath := filepath.Join("testdata", "ddl.golden.sql")
-	if os.Getenv("MIRLUM_GOLDEN_UPDATE") == "1" {
+	if os.Getenv("SCOUT_GOLDEN_UPDATE") == "1" {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestSchemaGolden(t *testing.T) {
 	}
 	want, err := os.ReadFile(goldenPath)
 	if err != nil {
-		t.Fatalf("golden del DDL ausente (regenéralo con MIRLUM_GOLDEN_UPDATE=1): %v", err)
+		t.Fatalf("golden del DDL ausente (regenéralo con SCOUT_GOLDEN_UPDATE=1): %v", err)
 	}
 	if string(want) != got {
 		t.Fatalf("DDL desviado del §5 (golden %s):\n--- want ---\n%s\n--- got ---\n%s", goldenPath, want, got)

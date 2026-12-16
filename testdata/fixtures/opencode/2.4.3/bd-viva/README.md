@@ -25,4 +25,4 @@ BD viva en WAL con los datos SOLO en -wal (nunca checkpointeada: wal_autocheckpo
   regeneración), NO a nivel de BYTES del `-wal` — el header del WAL lleva un
   salt aleatorio que SQLite escribe al crearlo, así que dos regeneraciones
   producen WALs que difieren byte a byte (comparar por contenido, no por hash).
-- **Golden:** manifest-expected.json (regenerable con MIRLUM_GOLDEN_UPDATE=1).
+- **Golden:** manifest-expected.json (regenerable con SCOUT_GOLDEN_UPDATE=1).

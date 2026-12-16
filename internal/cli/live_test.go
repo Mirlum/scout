@@ -1,6 +1,6 @@
 package cli
 
-// Tests del `mirlum status --live` (v1.6, punto 4 del encargo):
+// Tests del `scout status --live` (v1.6, punto 4 del encargo):
 //
 //   - delta en pipe (req 4/aceptación): dos ciclos idénticos → 0 líneas;
 //     un cambio de estado → exactamente 1 línea; con --json, JSONL.
@@ -32,8 +32,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // agenteDe prueba y su fila (helpers de status_test.go: tmpPathSet,
@@ -503,7 +503,7 @@ func TestLiveFrameResaltaCambiosYEventos(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame1 := buf.String()
-	if !strings.Contains(frame1, "mirlum status --live") {
+	if !strings.Contains(frame1, "scout status --live") {
 		t.Fatalf("sin título del --live: %q", frame1)
 	}
 	// El holder del fixture escribe su PID PROPIO (Encargo 6: la validación
@@ -694,14 +694,14 @@ func TestLivePrimerCicloFallidoCabeceraFresca(t *testing.T) {
 // ---------------------------------------------------------------- arranque
 
 // El --live es LECTOR puro: sin buffer NO dispara el barrido frío del
-// one-shot — error claro pidiendo `mirlum watch` y NADA escrito.
+// one-shot — error claro pidiendo `scout watch` y NADA escrito.
 func TestLiveSinBufferNoEscanear(t *testing.T) {
 	ps := tmpPathSet(t) // sin buffer, sin nada
 	_, _, err := runStatusLive(context.Background(), ps, defaultCfg(), StatusOptions{}, 2*time.Second, os.Stdout, io.Discard)
 	if err == nil {
 		t.Fatal("sin buffer el --live debe fallar con mensaje claro")
 	}
-	if !strings.Contains(err.Error(), "mirlum watch") {
+	if !strings.Contains(err.Error(), "scout watch") {
 		t.Fatalf("el error no sugiere arrancar el daemon: %v", err)
 	}
 	if _, serr := os.Stat(ps.Buffer); serr == nil {

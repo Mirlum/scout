@@ -21,12 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/aggregate"
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/harness/manifest"
-	"github.com/duvango/mirlum/internal/harness/parse"
-	"github.com/duvango/mirlum/internal/redact"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/aggregate"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/harness/manifest"
+	"github.com/mirlum/scout/internal/harness/parse"
+	"github.com/mirlum/scout/internal/redact"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // escribirTranscript escribe un transcript claude-code sintético: UNA línea

@@ -12,4 +12,4 @@ contenido 100 % sintético; secretos falsos sembrados para el canario (§9.2).
 
 **Regenerar los .jsonl:** `go run testdata/fixtures/claude-code/0.0.0-doc/gen/gen.go`
 (no toca READMEs ni `manifest-expected.json`; el golden lo regenera el test
-con `MIRLUM_GOLDEN_UPDATE=1`).
+con `SCOUT_GOLDEN_UPDATE=1`).

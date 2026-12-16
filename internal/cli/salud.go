@@ -18,9 +18,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/daemon"
-	"github.com/duvango/mirlum/internal/paths"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/daemon"
+	"github.com/mirlum/scout/internal/paths"
 )
 
 // SaludDaemon es el diagnóstico compartido del daemon (C1/C2).
@@ -130,7 +130,7 @@ func (s SaludDaemon) lockResumen() string {
 // Encargo 6 (req 5): con el daemon caído añade CUÁNTO lleva caído (est. por
 // la última escritura del buffer, fuente documentada en downSinceMS) y el
 // estado de la SUPERVISIÓN (instalada con reinicio automático / no
-// instalada → corre `mirlum install`). Compartido por `status` one-shot
+// instalada → corre `scout install`). Compartido por `status` one-shot
 // y el frame de cada ciclo del --live.
 func (s SaludDaemon) TextoCabecera() string {
 	txt := "daemon: " + s.lockResumen()
@@ -142,7 +142,7 @@ func (s SaludDaemon) TextoCabecera() string {
 		txt += " · última muestra " + humanAgo(s.LastSampleMS, s.NowMS)
 	}
 	if s.Stale() {
-		txt += " — buffer sin refrescar (más vieja que stale_after): corre `mirlum watch` para refrescar"
+		txt += " — buffer sin refrescar (más vieja que stale_after): corre `scout watch` para refrescar"
 	}
 	if s.Supervision != nil {
 		txt += " · supervisión: " + s.Supervision.Header()

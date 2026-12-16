@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/redact"
-	"github.com/duvango/mirlum/internal/store"
-	"github.com/duvango/mirlum/internal/winpath"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/redact"
+	"github.com/mirlum/scout/internal/store"
+	"github.com/mirlum/scout/internal/winpath"
 )
 
 func TestEncargo7CursorsHeredadosRekey(t *testing.T) {

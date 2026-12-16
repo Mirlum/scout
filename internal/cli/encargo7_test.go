@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/store"
 )
 
 func TestEncargo7CabeceraIgualFilasRaizArbolReal(t *testing.T) {
@@ -155,7 +155,7 @@ func dirDe(raiz string, raices []struct{ id, dir string }) string {
 // alinea a izquierda con relleno y separa columnas con "  ").
 func columnaAgente(line string) string {
 	line = strings.TrimRight(line, " ")
-	if line == "" || strings.HasPrefix(line, "mirlum status") || strings.HasSuffix(line, "—") {
+	if line == "" || strings.HasPrefix(line, "scout status") || strings.HasSuffix(line, "—") {
 		return ""
 	}
 	// La primera columna termina en el doble espacio que separa de HARNESS.

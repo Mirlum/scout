@@ -26,7 +26,7 @@ Casos en `0.0.0-doc/` (§9.1/§9.2):
 | `resume/` | El MISMO session-uuid con timestamps a días de distancia (H5: el resume REABRE el archivo; sin registro terminal). |
 
 - **Golden:** `manifest-expected.json` por caso (estado + confidence + flags);
-  regenerable con `MIRLUM_GOLDEN_UPDATE=1`.
+  regenerable con `SCOUT_GOLDEN_UPDATE=1`.
 - **Generador:** `gen/gen.go` — `go run
   testdata/fixtures/claude-code/0.0.0-doc/gen/gen.go` (sintético,
   determinista, sin acceso al host; los READMEs NO los toca).

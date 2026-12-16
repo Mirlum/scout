@@ -1,6 +1,6 @@
 package cli
 
-// Tests de `mirlum doctor` (paso 5, §7 + riesgos): cada check con caso
+// Tests de `scout doctor` (paso 5, §7 + riesgos): cada check con caso
 // OK/WARN/FAIL — hash_key_id alterado → FAIL R8, -wal sin -shm → WARN (G2),
 // claude-code schema_unverified (ORD), DACL/permisos, exit 3 con FAILs y
 // estructura --json.
@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/redact"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/redact"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // findCheck busca el primer check de group+name (prefijo).

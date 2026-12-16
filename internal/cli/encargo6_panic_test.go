@@ -1,7 +1,7 @@
 package cli
 
 // Encargo 6 (req 3), extremo a extremo en las tres plataformas: un pánico
-// FORZADO del binario real (gancho MIRLUM_FORCE_PANIC — sin comando
+// FORZADO del binario real (gancho SCOUT_FORCE_PANIC — sin comando
 // nuevo, no se duplica nada) escribe al log del sink y termina con exit 70.
 // Antes del cambio: stderr + exit 2 (medido empíricamente antes de tocar
 // código; el sink no recibía nada).
@@ -20,13 +20,13 @@ func TestPanicoForzadoLogYExit70(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compila el binario real: corto")
 	}
-	bin := buildMirlumBin(t)
+	bin := buildScoutBin(t)
 
 	// Datadir sintético (paths responde al env del binario heredado).
 	tmp := t.TempDir()
 	env := envFilteredFor(map[string]string{
-		"CGO_ENABLED":        "0",
-		"MIRLUM_FORCE_PANIC": "1",
+		"CGO_ENABLED":       "0",
+		"SCOUT_FORCE_PANIC": "1",
 	})
 	if runtime.GOOS == "windows" {
 		env = append(env, "LOCALAPPDATA="+tmp, "USERPROFILE="+tmp)
@@ -44,12 +44,12 @@ func TestPanicoForzadoLogYExit70(t *testing.T) {
 	if exitCode != 70 {
 		t.Fatalf("exit del pánico forzado = %d (want 70):\n%s", exitCode, out)
 	}
-	if !strings.Contains(string(out), "panic: MIRLUM_FORCE_PANIC") {
+	if !strings.Contains(string(out), "panic: SCOUT_FORCE_PANIC") {
 		t.Fatalf("stderr sin el pánico:\n%s", out)
 	}
 
-	// El sink recibió el pánico (log JSON en <datadir>/mirlum.log).
-	logPath := filepath.Join(tmp, "mirlum", "mirlum.log")
+	// El sink recibió el pánico (log JSON en <datadir>/scout.log).
+	logPath := filepath.Join(tmp, "scout", "scout.log")
 	b, rerr := os.ReadFile(logPath)
 	if rerr != nil {
 		t.Fatalf("el log del sink no existe (%v): el pánico murió en silencio", rerr)
@@ -58,7 +58,7 @@ func TestPanicoForzadoLogYExit70(t *testing.T) {
 	for _, want := range []string{
 		`"level":"ERROR"`,
 		"pánico no recuperado",
-		"MIRLUM_FORCE_PANIC",
+		"SCOUT_FORCE_PANIC",
 		"main.main",
 	} {
 		if !strings.Contains(linea, want) {
@@ -76,13 +76,13 @@ func TestPanicoForzadoLogYExit70(t *testing.T) {
 // los deferred de main (panic en goroutine B), así que sin wrapper el
 // proceso muere con exit 2 stderr-only. Con el wrapper (conRecover →
 // panicDeGoroutine): mensaje REDACTADO (§6.2) a stderr + al log del sink del
-// daemon y exit 70. Gancho de test: MIRLUM_TEST_PANIC_GOROUTINE (mismo
-// patrón que MIRLUM_FORCE_PANIC de main).
+// daemon y exit 70. Gancho de test: SCOUT_TEST_PANIC_GOROUTINE (mismo
+// patrón que SCOUT_FORCE_PANIC de main).
 func TestPanicoGoroutineDaemonLogYExit70(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compila el binario real: corto")
 	}
-	bin := buildMirlumBin(t)
+	bin := buildScoutBin(t)
 
 	// Datadir sintético (paths responde al env del binario heredado).
 	tmp := t.TempDir()
@@ -90,8 +90,8 @@ func TestPanicoGoroutineDaemonLogYExit70(t *testing.T) {
 	// test + ruta de OTRO usuario — no el home, que el home→~ ya cubre).
 	panicMsg := "pánico de test con sk-abcdefgh123456 y C:\\Users\\otrouser\\proyecto\\sec.md"
 	env := envFilteredFor(map[string]string{
-		"CGO_ENABLED":                 "0",
-		"MIRLUM_TEST_PANIC_GOROUTINE": panicMsg,
+		"CGO_ENABLED":                "0",
+		"SCOUT_TEST_PANIC_GOROUTINE": panicMsg,
 	})
 	if runtime.GOOS == "windows" {
 		env = append(env, "LOCALAPPDATA="+tmp, "USERPROFILE="+tmp)
@@ -114,9 +114,9 @@ func TestPanicoGoroutineDaemonLogYExit70(t *testing.T) {
 		t.Fatalf("stderr sin el mensaje del pánico redactado:\n%s", out)
 	}
 
-	// El sink del daemon (ya abierto en <datadir>/mirlum.log) recibió el
+	// El sink del daemon (ya abierto en <datadir>/scout.log) recibió el
 	// pánico CON el nombre del goroutine y el stack.
-	logPath := filepath.Join(tmp, "mirlum", "mirlum.log")
+	logPath := filepath.Join(tmp, "scout", "scout.log")
 	b, rerr := os.ReadFile(logPath)
 	if rerr != nil {
 		t.Fatalf("el log del sink no existe (%v): el pánico del goroutine murió en silencio", rerr)

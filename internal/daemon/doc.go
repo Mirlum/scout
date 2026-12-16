@@ -1,4 +1,4 @@
-// Package daemon orquesta el ciclo residente `mirlum watch` (§1.4, §7):
+// Package daemon orquesta el ciclo residente `scout watch` (§1.4, §7):
 // daemon por usuario headless, lock a nivel de SO sobre <datadir>/daemon.lock
 // con PID y fecha (flock/LockFileEx — JAMÁS bloquea el SQLite, C2; el kernel
 // libera al morir), fila de respaldo meta.daemon_pid consultable sin lock,

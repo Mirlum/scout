@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/agentloc"
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/agentloc"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // TestAgentLocationsOpencodeFixture: fixture REAL del host (bd-viva 2.4.3,

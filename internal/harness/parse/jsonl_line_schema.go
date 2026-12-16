@@ -56,9 +56,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/duvango/mirlum/internal/harness/manifest"
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/redact"
+	"github.com/mirlum/scout/internal/harness/manifest"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/redact"
 )
 
 // AgentRecord es lo que el paso 4 persistirá en agents (§5) — el mismo

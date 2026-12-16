@@ -1,4 +1,4 @@
-// `mirlum uninstall` (Opción A: el binario ES el instalador — y también
+// `scout uninstall` (Opción A: el binario ES el instalador — y también
 // su desinstalador). Revierte exactamente lo que `install` hizo, en orden:
 // daemon (ProbeLock C2 SIN tomar el lock; validación del poseedor — jamás
 // matar un PID arbitrario) → autostart del usuario → PATH del usuario (SOLO
@@ -19,13 +19,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/daemon"
-	"github.com/duvango/mirlum/internal/paths"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/daemon"
+	"github.com/mirlum/scout/internal/paths"
 	"github.com/spf13/cobra"
 )
 
-// UninstallOptions parametriza `mirlum uninstall`.
+// UninstallOptions parametriza `scout uninstall`.
 type UninstallOptions struct {
 	PurgeData bool   // borrar datadir+config (hash.key incluido) — exige confirmación o --yes
 	Yes       bool   // confirmación para scripts (no interactiva)
@@ -37,15 +37,15 @@ func newUninstallCmd() *cobra.Command {
 	var opts UninstallOptions
 	cmd := &cobra.Command{
 		Use:   "uninstall",
-		Short: "Desinstala mirlum: detiene el daemon, quita autostart/PATH/binario; datos conservados salvo --purge-data",
-		Long: `Desinstala mirlum en orden (idempotente: sin instalación previa → mensaje claro, exit 0):
+		Short: "Desinstala scout: detiene el daemon, quita autostart/PATH/binario; datos conservados salvo --purge-data",
+		Long: `Desinstala scout en orden (idempotente: sin instalación previa → mensaje claro, exit 0):
 
   1. Detiene el daemon si corre (ProbeLock C2 SIN tomar el lock; valida que el
-     poseedor es un proceso de mirlum antes de señalizar — jamás mata un
+     poseedor es un proceso de scout antes de señalizar — jamás mata un
      PID arbitrario).
   2. Quita el arranque automático del usuario (tarea / unidad systemd / LaunchAgent).
   3. Quita del PATH del usuario SOLO la carpeta del binario.
-  4. Borra el binario copiado (carpeta mirlum-bin / ~/.local/bin/mirlum).
+  4. Borra el binario copiado (carpeta scout-bin / ~/.local/bin/scout).
      Si el uninstall corre DESDE ese mismo binario en Windows, lo aparta a
      <binario>.old (Windows no permite borrar la imagen en ejecución); el
      residuo queda desbloqueado al terminar el proceso y lo borra el siguiente
@@ -66,7 +66,7 @@ func newUninstallCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&opts.PurgeData, "purge-data", false, "borra también datadir+config (hash.key incluido — advertencia R8; exige confirmación o --yes)")
 	cmd.Flags().BoolVar(&opts.Yes, "yes", false, "confirma --purge-data sin prompt (para scripts)")
-	cmd.Flags().StringVar(&opts.TaskName, "task-name", "mirlum", "nombre de la tarea programada (oculto; para tests)")
+	cmd.Flags().StringVar(&opts.TaskName, "task-name", "scout", "nombre de la tarea programada (oculto; para tests)")
 	_ = cmd.Flags().MarkHidden("task-name")
 	return cmd
 }
@@ -95,7 +95,7 @@ func runUninstall(opts UninstallOptions, in io.Reader, out io.Writer) ([]Check, 
 
 	// Idempotente: sin instalación previa → mensaje claro, exit 0 (no error).
 	if nothingInstalled(ps, dest, dir, opts.TaskName) {
-		b.add(g, "instalación", CheckINFO, "no hay instalación de mirlum para este usuario: nada que desinstalar (exit 0)")
+		b.add(g, "instalación", CheckINFO, "no hay instalación de scout para este usuario: nada que desinstalar (exit 0)")
 		b.add(g, "datos", CheckINFO, fmt.Sprintf("datadir %s y config %s sin borrar (usa --purge-data si quieres limpiarlos)", ps.Datadir, ps.ConfigDir))
 		return b.checks, nil
 	}
@@ -133,7 +133,7 @@ func runUninstall(opts UninstallOptions, in io.Reader, out io.Writer) ([]Check, 
 	return b.checks, nil
 }
 
-// nothingInstalled informa si NO hay nada de mirlum instalado para este
+// nothingInstalled informa si NO hay nada de scout instalado para este
 // usuario (lock, autostart, PATH, binario, datos) — uninstall idempotente.
 func nothingInstalled(ps paths.PathSet, dest, dir, taskName string) bool {
 	if fileExists(dest) || dirExists(ps.Datadir) || dirExists(ps.ConfigDir) {
@@ -160,7 +160,7 @@ func stopDaemonStep(b *checkBuilder, ps paths.PathSet, dest string) {
 	g := "uninstall"
 	probe, err := daemon.ProbeLock(ps.DaemonLock)
 	if err != nil {
-		b.add(g, "daemon (C2)", CheckWARN, "sondeo del lock no disponible: "+err.Error()+" — verifica a mano con `mirlum status`")
+		b.add(g, "daemon (C2)", CheckWARN, "sondeo del lock no disponible: "+err.Error()+" — verifica a mano con `scout status`")
 		return
 	}
 	if !probe.Running() {
@@ -172,9 +172,9 @@ func stopDaemonStep(b *checkBuilder, ps paths.PathSet, dest string) {
 		return
 	}
 	pid := probe.HolderPID
-	if pid <= 0 || !holderIsMirlum(pid, probe.HolderCreateMS, dest) {
+	if pid <= 0 || !holderIsScout(pid, probe.HolderCreateMS, dest) {
 		b.add(g, "daemon (C2)", CheckFAIL, fmt.Sprintf(
-			"el PID %d posee el lock pero NO se pudo validar como proceso de mirlum: NO se señaliza (jamás un PID arbitrario) — deténlo manualmente y reintenta", pid))
+			"el PID %d posee el lock pero NO se pudo validar como proceso de scout: NO se señaliza (jamás un PID arbitrario) — deténlo manualmente y reintenta", pid))
 		return
 	}
 	// Shutdown elegante primero; la fuerza solo si no soltó el lock.
@@ -210,12 +210,12 @@ func pollLockReleased(path string, timeout time.Duration) bool {
 	}
 }
 
-// holderIsMirlum valida que el poseedor del lock ES un proceso de
-// mirlum — Encargo 6 (req 2): nombre/exe del poseedor + create_time del
+// holderIsScout valida que el poseedor del lock ES un proceso de
+// scout — Encargo 6 (req 2): nombre/exe del poseedor + create_time del
 // lock (un PID reutilizado por otro programa NO pasa la comparación de hora
 // de creación) — sin verificación positiva NO se señala nunca (jamás matar
 // un PID arbitrario). dest es el exe instalado ("" = solo nombre + exe actual).
-func holderIsMirlum(pid int, createMS int64, dest string) bool {
+func holderIsScout(pid int, createMS int64, dest string) bool {
 	if dest != "" {
 		if ok, _ := daemon.HolderMatches(pid, createMS, dest); ok {
 			return true
@@ -267,7 +267,7 @@ func selfRunningFrom(dest string) bool {
 }
 
 // removeBinaryStep borra el binario copiado (y su carpeta si quedó vacía y es
-// EXCLUSIVA de mirlum — JAMÁS una carpeta compartida como ~/.local/bin con
+// EXCLUSIVA de scout — JAMÁS una carpeta compartida como ~/.local/bin con
 // otras herramientas). Si el uninstall corre DESDE ese mismo binario en
 // Windows, lo aparta con rename y deja el borrado diferido (ver
 // removeRunningBinaryWindows).
@@ -306,7 +306,7 @@ func removeRunningBinaryWindows(b *checkBuilder, dest string) {
 		stale = fmt.Sprintf("%s%s-%d", dest, staleSelfSuffix, os.Getpid())
 	}
 	if err := renameBinaryFile(dest, stale); err != nil {
-		b.add(g, "binario", CheckFAIL, fmt.Sprintf("no se pudo apartar el binario en ejecución %s: %v — ejecuta `mirlum uninstall` desde OTRA copia del binario", dest, err))
+		b.add(g, "binario", CheckFAIL, fmt.Sprintf("no se pudo apartar el binario en ejecución %s: %v — ejecuta `scout uninstall` desde OTRA copia del binario", dest, err))
 		return
 	}
 	if err := removeBinaryFile(stale); err == nil {
@@ -318,7 +318,7 @@ func removeRunningBinaryWindows(b *checkBuilder, dest string) {
 }
 
 // removeEmptyOwnedInstallDir elimina la carpeta del binario SOLO si quedó
-// vacía Y es la carpeta EXCLUSIVA de mirlum: %LOCALAPPDATA%\mirlum-bin
+// vacía Y es la carpeta EXCLUSIVA de scout: %LOCALAPPDATA%\scout-bin
 // en Windows. En POSIX dest vive en ~/.local/bin, compartida con otras
 // herramientas: jamás se borra (§1.4).
 func removeEmptyOwnedInstallDir(dest string) string {

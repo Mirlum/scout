@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/paths"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/paths"
 )
 
 // TestServiceStatusProbeNoDisponible (revisión del Encargo 6): con un lock

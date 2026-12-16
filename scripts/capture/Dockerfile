@@ -1,4 +1,4 @@
-# Contenedor de captura de Claude Code (para verificar el parser de Mirlum).
+# Contenedor de captura de Claude Code (para verificar el parser de Scout).
 # NO incluye ninguna clave. La clave entra por variable de entorno en `docker run`.
 # Sin apt-get (evita desfase de reloj de la VM de Docker Desktop): la imagen
 # node:20-bookworm-slim ya trae ca-certificates para npm.

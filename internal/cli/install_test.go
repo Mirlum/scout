@@ -18,7 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duvango/mirlum/internal/paths"
+	"github.com/mirlum/scout/internal/paths"
 )
 
 // ---------------------------------------------------------------- helpers compartidos
@@ -26,11 +26,11 @@ import (
 var testTaskSeq int
 
 // testTaskName: nombre ÚNICO de tarea para tests (flag --task-name oculto) —
-// jamás toca la tarea real `mirlum` del host.
+// jamás toca la tarea real `scout` del host.
 func testTaskName(t *testing.T) string {
 	t.Helper()
 	testTaskSeq++
-	return fmt.Sprintf("mirlum-test-%d-%d", os.Getpid(), testTaskSeq)
+	return fmt.Sprintf("scout-test-%d-%d", os.Getpid(), testTaskSeq)
 }
 
 // isolateInstallEnv aísla el entorno del test: el datadir/configdir/bin-dir de
@@ -55,8 +55,8 @@ func isolateInstallEnv(t *testing.T) string {
 // test de integración de Windows).
 func fakeSourceBinary(t *testing.T) string {
 	t.Helper()
-	src := filepath.Join(t.TempDir(), "mirlum-fake-src")
-	if err := os.WriteFile(src, []byte("mirlum fake binary \x00\x01 test"), 0o755); err != nil {
+	src := filepath.Join(t.TempDir(), "scout-fake-src")
+	if err := os.WriteFile(src, []byte("scout fake binary \x00\x01 test"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	prev := selfExePath
@@ -80,8 +80,8 @@ func stepNamed(steps []Check, name string) *Check {
 // comando ENTRE COMILLAS + ` watch`, ONLOGON + RL LIMITED, y JAMÁS /RU SYSTEM
 // (§1.4: la tarea es del USUARIO, sin elevación).
 func TestSchtasksArgsContrato(t *testing.T) {
-	exe := `C:\Users\un usuario con espacios\mirlum-bin\mirlum.exe`
-	create := schtasksCreateArgs("mirlum", exe)
+	exe := `C:\Users\un usuario con espacios\scout-bin\scout.exe`
+	create := schtasksCreateArgs("scout", exe)
 	if create[0] != "schtasks" {
 		t.Fatalf("argv debe empezar por el ejecutable puro (sin shell): %q", create[0])
 	}
@@ -105,7 +105,7 @@ func TestSchtasksArgsContrato(t *testing.T) {
 	if !strings.Contains(strings.Join(schtasksCreateArgs("t", exe), " "), "/F") {
 		t.Fatal("la creación debe ser idempotente (/F)")
 	}
-	del := schtasksDeleteArgs("mirlum")
+	del := schtasksDeleteArgs("scout")
 	if !strings.Contains(strings.Join(del, " "), "/Delete") || !strings.Contains(strings.Join(del, " "), "/F") {
 		t.Fatalf("delete args: %v", del)
 	}
@@ -118,9 +118,9 @@ func TestSchtasksArgsContrato(t *testing.T) {
 // entero). Con %VAR% expandible (semántica del registro EXPAND_SZ).
 func TestUserPathEntryAddRemove(t *testing.T) {
 	tmp := isolateInstallEnv(t)
-	dir := filepath.Join(tmp, "mirlum-bin")
+	dir := filepath.Join(tmp, "scout-bin")
 
-	raw := `C:\Windows;C:\Otra Carpeta;%LOCALAPPDATA%\mirlum-bin;C:\Queda`
+	raw := `C:\Windows;C:\Otra Carpeta;%LOCALAPPDATA%\scout-bin;C:\Queda`
 	if !userPathHasEntry(raw, dir) {
 		t.Fatal("el entry con %LOCALAPPDATA% debería matchear tras expandir")
 	}
@@ -142,7 +142,7 @@ func TestUserPathEntryAddRemove(t *testing.T) {
 		t.Fatalf("append sobre vacío: %q", got)
 	}
 	// Otros entries con el mismo prefijo NO se tocan.
-	raw2 := `C:\Windows;C:\mirlum-bin-otra;` + dir
+	raw2 := `C:\Windows;C:\scout-bin-otra;` + dir
 	if _, removed := userPathWithoutEntry(raw2, dir); !removed {
 		t.Fatal("debió quitar el entry exacto")
 	}
@@ -153,7 +153,7 @@ func TestUserPathEntryAddRemove(t *testing.T) {
 
 // TestPathContainsDir: separador del OS y comparación limpia.
 func TestPathContainsDir(t *testing.T) {
-	dir := filepath.Join("opt", "mirlum", "bin")
+	dir := filepath.Join("opt", "scout", "bin")
 	pathEnv := strings.Join([]string{filepath.Join("usr", "bin"), dir, filepath.Join("x", "y")}, string(os.PathListSeparator))
 	if !pathContainsDir(pathEnv, dir) {
 		t.Fatalf("pathContainsDir(%q) = false", pathEnv)
@@ -168,12 +168,12 @@ func TestPathContainsDir(t *testing.T) {
 // TestSystemdUnitGolden: la unidad del README, con %h cuando el binario vive
 // bajo home (portable al home real del usuario).
 func TestSystemdUnitGolden(t *testing.T) {
-	got := systemdUnitContent("/home/u/.local/bin/mirlum", "/home/u")
+	got := systemdUnitContent("/home/u/.local/bin/scout", "/home/u")
 	want := `[Unit]
-Description=Observador local de agentes de IA (mirlum)
+Description=Observador local de agentes de IA (scout)
 
 [Service]
-ExecStart=%h/.local/bin/mirlum watch
+ExecStart=%h/.local/bin/scout watch
 Restart=on-failure
 RestartSec=5s
 
@@ -184,20 +184,20 @@ WantedBy=default.target
 		t.Fatalf("unit golden:\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}
 	// Ruta fuera de home → literal (sin %h inventado).
-	if got := systemdUnitContent("/opt/aw/mirlum", "/home/u"); !strings.Contains(got, "ExecStart=/opt/aw/mirlum watch") {
+	if got := systemdUnitContent("/opt/aw/scout", "/home/u"); !strings.Contains(got, "ExecStart=/opt/aw/scout watch") {
 		t.Fatalf("ExecStart literal: %s", got)
 	}
 }
 
 // TestLaunchdPlistGolden: esqueleto del README (RunAtLoad + KeepAlive con la
 // semántica de reinicio al fallar, Encargo 6) con el exe del usuario y Label
-// com.mirlum.
+// com.scout.
 func TestLaunchdPlistGolden(t *testing.T) {
-	exe := "/Users/u/.local/bin/mirlum"
+	exe := "/Users/u/.local/bin/scout"
 	got := launchdPlistContent(exe)
 	for _, want := range []string{
 		`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
-		"<key>Label</key><string>com.mirlum</string>",
+		"<key>Label</key><string>com.scout</string>",
 		"<string>" + exe + "</string>",
 		"<string>watch</string>",
 		"<key>RunAtLoad</key><true/>",
@@ -220,7 +220,7 @@ func TestLaunchdPlistGolden(t *testing.T) {
 // ---------------------------------------------------------------- rc POSIX (puro)
 
 // TestRcLinePure: la línea anotada es idempotente y el uninstall borra SOLO
-// las líneas de mirlum (mutación-reversión sobre el rc).
+// las líneas de scout (mutación-reversión sobre el rc).
 func TestRcLinePure(t *testing.T) {
 	dir := "/home/u/.local/bin"
 	lines := []string{"# mi rc", "export EDITOR=vim"}
@@ -241,7 +241,7 @@ func TestRcLinePure(t *testing.T) {
 		t.Fatal("debió quitar las líneas del dir")
 	}
 	if len(out) != 2 || out[0] != "# mi rc" || out[1] != "export EDITOR=vim" {
-		t.Fatalf("quitar SOLO las líneas de mirlum: %q", out)
+		t.Fatalf("quitar SOLO las líneas de scout: %q", out)
 	}
 	// La línea anotada exporta el PATH con el dir primero.
 	l := rcLineFor(dir)
@@ -251,8 +251,8 @@ func TestRcLinePure(t *testing.T) {
 }
 
 // TestRcSoloMarcadorMutacionReversion (mutación-reversión): el borrado y la
-// detección matchean por MARCADOR "# mirlum (install)" + dir — jamás por
-// mera contención del dir. Fixture: (a) la línea anotada de mirlum,
+// detección matchean por MARCADOR "# scout (install)" + dir — jamás por
+// mera contención del dir. Fixture: (a) la línea anotada de scout,
 // (b) una línea del USUARIO que menciona el dir sin marcador (otro export
 // PATH) y (c) líneas ajenas. Contra el código previo (rcHasDir/rcWithoutDir
 // por CONTENCIÓN del dir) este test FALLA en este host: el uninstall borraba
@@ -261,7 +261,7 @@ func TestRcLinePure(t *testing.T) {
 func TestRcSoloMarcadorMutacionReversion(t *testing.T) {
 	dir := "/home/u/.local/bin"
 	// (b) línea del USUARIO que menciona el dir SIN el marcador.
-	userLine := `export PATH="` + dir + `/extra:$PATH"  # mío, sin mirlum`
+	userLine := `export PATH="` + dir + `/extra:$PATH"  # mío, sin scout`
 	// (c) líneas ajenas.
 	lines := []string{"# mi rc", "export EDITOR=vim", userLine}
 
@@ -417,7 +417,7 @@ func TestInstallUninstallHelp(t *testing.T) {
 			t.Fatalf("Execute(%v): %v", args, err)
 		}
 		got := out.String()
-		want := []string{"mirlum", "usuario"}
+		want := []string{"scout", "usuario"}
 		if args[0] == "install" {
 			want = append(want, "--no-task", "--run-now")
 		} else {

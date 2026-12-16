@@ -35,9 +35,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/duvango/mirlum/internal/logging"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/redact"
+	"github.com/mirlum/scout/internal/logging"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/redact"
 )
 
 // ExitCode es el exit code de un pánico no recuperado (BSD sysexits
@@ -58,7 +58,7 @@ func Report(rec any, stack []byte) int {
 	stk := Stack(stack)
 	Write(os.Stderr, msg, stk)
 	if ps, err := paths.Default(); err == nil {
-		if sink, lerr := logging.Open(filepath.Join(ps.Datadir, "mirlum.log"),
+		if sink, lerr := logging.Open(filepath.Join(ps.Datadir, "scout.log"),
 			logging.Options{Stderr: false, Level: "error"}); lerr == nil {
 			sink.Logger().Error("panic: pánico no recuperado — el daemon murió de forma abrupta (Encargo 6: no en silencio)",
 				"panic", msg, "stack", stk, "pid", os.Getpid())

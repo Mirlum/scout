@@ -19,8 +19,8 @@ func TestVersionPlaceholder(t *testing.T) {
 		if err := root.Execute(); err != nil {
 			t.Fatalf("Execute(%v): %v", args, err)
 		}
-		if got := out.String(); !strings.Contains(got, "mirlum version scaffold-test") {
-			t.Errorf("Execute(%v) = %q, quiero 'mirlum version scaffold-test'", args, got)
+		if got := out.String(); !strings.Contains(got, "scout version scaffold-test") {
+			t.Errorf("Execute(%v) = %q, quiero 'scout version scaffold-test'", args, got)
 		}
 	}
 }

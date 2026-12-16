@@ -2,7 +2,7 @@ package resbudget
 
 // TestResourceBudget (§9.4, R9, §12 paso 6): presupuesto de recursos como
 // test automático en las tres plataformas, medido sobre el BINARIO REAL
-// `mirlum` como subproceso (el presupuesto del diseño es del daemon,
+// `scout` como subproceso (el presupuesto del diseño es del daemon,
 // §1.1.5 — el binario de test que lo invoca NO es la carga medida).
 //
 //   - Línea base del MISMO runner (R9): el binario real corre sobre
@@ -37,7 +37,7 @@ package resbudget
 //     cursores persistidos, que ocultaban el escaneo).
 //
 // Duraciones: defaults CI-friendly (las ventanas 60/120 s de §9.4 se activan
-// con MIRLUM_RESBUDGET_FULL=1; ajustables por env).
+// con SCOUT_RESBUDGET_FULL=1; ajustables por env).
 
 import (
 	"bytes"
@@ -51,15 +51,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // TestMain enruta el modo storm-writer (escritor de tormenta en subproceso
 // separado: su coste NO es parte del presupuesto — es el generador de carga).
 func TestMain(m *testing.M) {
-	switch os.Getenv("MIRLUM_RESBUDGET_MODE") {
+	switch os.Getenv("SCOUT_RESBUDGET_MODE") {
 	case "storm-writer":
 		os.Exit(runStormWriterMode())
 	}
@@ -71,9 +71,9 @@ func TestMain(m *testing.M) {
 // que el parser re-parsea, R13d).
 
 func runStormWriterMode() int {
-	root := os.Getenv("MIRLUM_RESBUDGET_STORM_DIR")
-	secs := durEnv("MIRLUM_RESBUDGET_STORM", 15*time.Second)
-	rate := durEnv("MIRLUM_RESBUDGET_STORM_RATE", 20*time.Millisecond)
+	root := os.Getenv("SCOUT_RESBUDGET_STORM_DIR")
+	secs := durEnv("SCOUT_RESBUDGET_STORM", 15*time.Second)
+	rate := durEnv("SCOUT_RESBUDGET_STORM_RATE", 20*time.Millisecond)
 	if root == "" {
 		return 2
 	}
@@ -142,27 +142,27 @@ func intEnv(name string, def int) int {
 }
 
 // runDirs resuelve home + datadir de UNA corrida del binario real siguiendo
-// las MISMAS reglas de paths (§1.1): Windows → LOCALAPPDATA\mirlum;
-// POSIX → XDG_DATA_HOME/mirlum; macOS → HOME/Library/Application
+// las MISMAS reglas de paths (§1.1): Windows → LOCALAPPDATA\scout;
+// POSIX → XDG_DATA_HOME/scout; macOS → HOME/Library/Application
 // Support. Todo bajo el home sintético (principio 1: nada fuera del tmp).
 func runDirs(t *testing.T) (home, datadir string, ps paths.PathSet) {
 	t.Helper()
 	home = t.TempDir()
 	switch runtime.GOOS {
 	case "windows":
-		datadir = filepath.Join(home, "aw-xdg", "mirlum") // LOCALAPPDATA=home\aw-xdg
+		datadir = filepath.Join(home, "aw-xdg", "scout") // LOCALAPPDATA=home\aw-xdg
 	case "darwin":
-		datadir = filepath.Join(home, "Library", "Application Support", "mirlum") // HOME
+		datadir = filepath.Join(home, "Library", "Application Support", "scout") // HOME
 	default:
-		datadir = filepath.Join(home, "aw-xdg", "mirlum") // XDG_DATA_HOME=home\aw-xdg
+		datadir = filepath.Join(home, "aw-xdg", "scout") // XDG_DATA_HOME=home\aw-xdg
 	}
 	ps = paths.PathSet{
 		Datadir:    datadir,
-		ConfigDir:  filepath.Join(home, ".config", "mirlum"), // D8 (todas las OS)
+		ConfigDir:  filepath.Join(home, ".config", "scout"), // D8 (todas las OS)
 		Buffer:     filepath.Join(datadir, "buffer.db"),
 		HashKey:    filepath.Join(datadir, "hash.key"),
 		DaemonLock: filepath.Join(datadir, "daemon.lock"),
-		ManifestsD: filepath.Join(home, ".config", "mirlum", "manifests.d"),
+		ManifestsD: filepath.Join(home, ".config", "scout", "manifests.d"),
 	}
 	return home, datadir, ps
 }
@@ -188,7 +188,7 @@ func envFiltered(overrides map[string]string) []string {
 }
 
 // childEnv resuelve el env del binario real para un home sintético: los
-// harnesses ven ~ y el datadir de mirlum cae bajo el tmp (runDirs es su
+// harnesses ven ~ y el datadir de scout cae bajo el tmp (runDirs es su
 // espejo exacto).
 func childEnv(home string) map[string]string {
 	env := map[string]string{
@@ -198,7 +198,7 @@ func childEnv(home string) map[string]string {
 	}
 	switch runtime.GOOS {
 	case "windows":
-		env["LOCALAPPDATA"] = filepath.Join(home, "aw-xdg") // datadir = ...\mirlum
+		env["LOCALAPPDATA"] = filepath.Join(home, "aw-xdg") // datadir = ...\scout
 	case "darwin":
 		// datadir por HOME: nada extra (runDirs lo replica).
 	default:
@@ -211,12 +211,12 @@ func childEnv(home string) map[string]string {
 // limpias de reposo/tormenta), log a error, debounce P4 con su default.
 func writeTestConfig(t *testing.T, home string) {
 	t.Helper()
-	cfgDir := filepath.Join(home, ".config", "mirlum")
+	cfgDir := filepath.Join(home, ".config", "scout")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	toml := "[watcher]\nreconcile_enabled = false\n[log]\nlevel = \"error\"\n"
-	if err := os.WriteFile(filepath.Join(cfgDir, "mirlum.toml"), []byte(toml), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "scout.toml"), []byte(toml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -235,15 +235,15 @@ func writeCyclesConfig(t *testing.T, path string, interval time.Duration) {
 // ruta. En CI el cache de build del paso previo lo hace instantáneo.
 func buildBinario(t *testing.T) string {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "mirlum")
+	out := filepath.Join(t.TempDir(), "scout")
 	if runtime.GOOS == "windows" {
 		out += ".exe"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, goTool(), "build", "-trimpath", "-ldflags", "-s -w", "-o", out, "./cmd/mirlum")
+	cmd := exec.CommandContext(ctx, goTool(), "build", "-trimpath", "-ldflags", "-s -w", "-o", out, "./cmd/scout")
 	// El cwd del test binario es el dir del paquete: el build corre en la
-	// raíz del módulo (./cmd/mirlum es una ruta del repo).
+	// raíz del módulo (./cmd/scout es una ruta del repo).
 	cmd.Dir = filepath.Join("..", "..")
 	cmd.Env = envFiltered(map[string]string{"CGO_ENABLED": "0"})
 	if outb, err := cmd.CombinedOutput(); err != nil {
@@ -253,7 +253,7 @@ func buildBinario(t *testing.T) string {
 }
 
 func goTool() string {
-	if raw := strings.TrimSpace(os.Getenv("MIRLUM_GO")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("SCOUT_GO")); raw != "" {
 		return raw
 	}
 	return "go"
@@ -512,26 +512,26 @@ func TestResourceBudget(t *testing.T) {
 	}
 
 	// Duraciones (defaults CI-friendly; §9.4 completo: FULL=1 → 60/120 s).
-	idleDur := durEnv("MIRLUM_RESBUDGET_IDLE", 15*time.Second)
-	stormDur := durEnv("MIRLUM_RESBUDGET_STORM", 15*time.Second)
+	idleDur := durEnv("SCOUT_RESBUDGET_IDLE", 15*time.Second)
+	stormDur := durEnv("SCOUT_RESBUDGET_STORM", 15*time.Second)
 	// N ventanas del escenario D. DEFAULT 3: la PRIMERA ventana se DESCARTA
 	// del delta (ver escenario D: con el residente arrancando mide el
 	// arranque, no el estado estacionario); quedan ≥2 ventanas comparables.
-	// Auditoría más larga con MIRLUM_RESBUDGET_CYCLES=10. (El ratchet del
+	// Auditoría más larga con SCOUT_RESBUDGET_CYCLES=10. (El ratchet del
 	// working set de Windows ~1.8 MB/ciclo que motivaba un default bajo era
 	// el pico del Save con marshalIndent + los buckets históricos del estado
 	// de dedup: corregidos en v1.5 — Save en streaming + rebuild de mapas
 	// tras consolidación.)
-	ciclos := intEnv("MIRLUM_RESBUDGET_CYCLES", 3)
-	onceLimit := durEnv("MIRLUM_RESBUDGET_ONCE_LIMIT", 5*time.Minute)
-	if os.Getenv("MIRLUM_RESBUDGET_FULL") != "" {
+	ciclos := intEnv("SCOUT_RESBUDGET_CYCLES", 3)
+	onceLimit := durEnv("SCOUT_RESBUDGET_ONCE_LIMIT", 5*time.Minute)
+	if os.Getenv("SCOUT_RESBUDGET_FULL") != "" {
 		idleDur, stormDur = 60*time.Second, 120*time.Second
 	}
 
 	// Binario REAL + generador §9.4 (50 proyectos × 20 sesiones × 2000 líneas
 	// = 1000 sesiones, ~594 MB). ESCALA POR DEFECTO DEL TEST: 1/10 (100
 	// sesiones, corridas locales rápidas). La CI corre la ESCALA COMPLETA
-	// del diseño (MIRLUM_RESBUDGET_SCALE=1/1 en ci.yml): con la
+	// del diseño (SCOUT_RESBUDGET_SCALE=1/1 en ci.yml): con la
 	// optimización del estado de dedup H1 (v1.5: Save en streaming + cap
 	// global a escala Store + rebuild de mapas — ver README) el presupuesto
 	// RSS < 50 MB SÍ se sostiene a escala completa (medido 40.1 MB en v1.5;
@@ -541,7 +541,7 @@ func TestResourceBudget(t *testing.T) {
 	// Aserción DUAL intacta (R9): margen relativo ×1.25 + cap absoluto.
 	const designSlugs, designLineas = 50, 2000
 	slugs, lineas := designSlugs/10, designLineas/10
-	if scale := strings.TrimSpace(os.Getenv("MIRLUM_RESBUDGET_SCALE")); scale != "" {
+	if scale := strings.TrimSpace(os.Getenv("SCOUT_RESBUDGET_SCALE")); scale != "" {
 		var num, den int
 		if _, err := fmt.Sscanf(scale, "%d/%d", &num, &den); err == nil && num > 0 && den > 0 {
 			slugs, lineas = designSlugs*num/den, designLineas*num/den
@@ -648,9 +648,9 @@ func TestResourceBudget(t *testing.T) {
 	defer writerCancel()
 	writer := exec.CommandContext(writerCtx, os.Args[0])
 	writer.Env = envFiltered(map[string]string{
-		"MIRLUM_RESBUDGET_MODE":      "storm-writer",
-		"MIRLUM_RESBUDGET_STORM_DIR": filepath.Join(home, ".claude", "projects"),
-		"MIRLUM_RESBUDGET_STORM":     stormDur.String(),
+		"SCOUT_RESBUDGET_MODE":      "storm-writer",
+		"SCOUT_RESBUDGET_STORM_DIR": filepath.Join(home, ".claude", "projects"),
+		"SCOUT_RESBUDGET_STORM":     stormDur.String(),
 	})
 	var writerOut bytes.Buffer
 	writer.Stdout = &writerOut
@@ -737,7 +737,7 @@ func TestResourceBudget(t *testing.T) {
 		ventanas = ventanas[1:] // descartar el arranque (ver arriba)
 	}
 	if len(ventanas) < 2 {
-		t.Fatalf("escenario D: %d ventana(s) medidas (%v) — tras descartar la primera hacen falta ≥2 para medir un delta real; con MIRLUM_RESBUDGET_CYCLES=2 el delta sería 0.00 y el gate pasaría en vacío. Sube CYCLES (≥3) o el intervalo de reconciliación",
+		t.Fatalf("escenario D: %d ventana(s) medidas (%v) — tras descartar la primera hacen falta ≥2 para medir un delta real; con SCOUT_RESBUDGET_CYCLES=2 el delta sería 0.00 y el gate pasaría en vacío. Sube CYCLES (≥3) o el intervalo de reconciliación",
 			len(minPorCiclo), minPorCiclo)
 	}
 	fMin, lMin := ventanas[0], ventanas[len(ventanas)-1]

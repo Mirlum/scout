@@ -23,7 +23,7 @@ import (
 func systemdUnitContent(exe, home string) string {
 	ref := exeRefForUnit(exe, home)
 	return fmt.Sprintf(`[Unit]
-Description=Observador local de agentes de IA (mirlum)
+Description=Observador local de agentes de IA (scout)
 
 [Service]
 ExecStart=%s watch
@@ -49,7 +49,7 @@ func exeRefForUnit(exe, home string) string {
 }
 
 // launchdPlistContent genera el LaunchAgent (esqueleto del README; Label
-// com.mirlum — el plist vive en ~/Library/LaunchAgents/com.mirlum.plist).
+// com.scout — el plist vive en ~/Library/LaunchAgents/com.scout.plist).
 // Encargo 6 (req 4, semántica verificada y AJUSTADA): el scaffold llevaba
 // KeepAlive=<true/> — ESO repite el job SIEMPRE (incluso tras una salida
 // LIMPIA: shutdown por SIGTERM), que no es reinicio al fallar. La semántica
@@ -62,7 +62,7 @@ func launchdPlistContent(exe string) string {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.mirlum</string>
+  <key>Label</key><string>com.scout</string>
   <key>ProgramArguments</key>
   <array>
     <string>` + xmlEscape(exe) + `</string>
@@ -87,17 +87,17 @@ func xmlEscape(s string) string {
 // ---------------------------------------------------------------- rc del shell (POSIX)
 
 // rcLineFor: la línea que `install` anota en el rc del shell (POSIX) para el
-// PATH del usuario. Lleva el directorio LITERAL y un marcador "# mirlum"
+// PATH del usuario. Lleva el directorio LITERAL y un marcador "# scout"
 // para que uninstall borre SOLO esa línea (jamás limpiar el rc entero).
 func rcLineFor(dir string) string {
-	return fmt.Sprintf("export PATH=\"%s:$PATH\"  # mirlum (install)", dir)
+	return fmt.Sprintf("export PATH=\"%s:$PATH\"  # scout (install)", dir)
 }
 
 // Marcador que acompaña TODA línea anotada por install (y solo ellas): el
 // borrado y la detección matchean por MARCADOR + dir, jamás por mera
 // contención del dir (una línea del usuario que mencione el dir — alias,
 // comentario, otro export PATH — JAMÁS matchea).
-const rcMarker = "# mirlum (install)"
+const rcMarker = "# scout (install)"
 
 // rcLineAnnotated: ¿l es UNA línea anotada por install para dir? Debe llevar
 // el marcador Y el dir.
@@ -118,7 +118,7 @@ func rcHasDir(lines []string, dir string) bool {
 }
 
 // rcWithLine añade la línea del PATH si no está (devuelve el slice y si cambió).
-// Una SOLA línea con el dir + marcador "# mirlum": así uninstall la
+// Una SOLA línea con el dir + marcador "# scout": así uninstall la
 // encuentra y la revierte exacta (mutación-reversión).
 func rcWithLine(lines []string, dir string) ([]string, bool) {
 	if rcHasDir(lines, dir) {
@@ -131,7 +131,7 @@ func rcWithLine(lines []string, dir string) ([]string, bool) {
 }
 
 // rcWithoutDir quita SOLO las líneas anotadas por install (marcador
-// "# mirlum (install)" + dir; jamás el resto del rc — una línea del
+// "# scout (install)" + dir; jamás el resto del rc — una línea del
 // usuario que mencione el dir sin marcador no se borra jamás); devuelve el
 // slice resultante y si cambió.
 func rcWithoutDir(lines []string, dir string) ([]string, bool) {

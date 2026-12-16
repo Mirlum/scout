@@ -43,7 +43,7 @@ func acquireLock(path string) (*daemonLock, error) {
 	if err := lockExclusive(f); err != nil {
 		holder := readHolder(path)
 		f.Close()
-		return nil, fmt.Errorf("%w: %s está tomado por el PID %s — consulta `mirlum status` o detén ese proceso (C2: el lock es del archivo, JAMÁS del SQLite)",
+		return nil, fmt.Errorf("%w: %s está tomado por el PID %s — consulta `scout status` o detén ese proceso (C2: el lock es del archivo, JAMÁS del SQLite)",
 			ErrDaemonEnUso, path, holder)
 	}
 	if err := writeHolder(f); err != nil {

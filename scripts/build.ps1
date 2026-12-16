@@ -20,7 +20,7 @@ switch ($Target) {
     'build' {
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
         $env:CGO_ENABLED = '0'
-        go build -trimpath -ldflags $ldflags -o (Join-Path $bin 'mirlum.exe') ./cmd/mirlum
+        go build -trimpath -ldflags $ldflags -o (Join-Path $bin 'scout.exe') ./cmd/scout
     }
     'matrix' {
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
@@ -31,7 +31,7 @@ switch ($Target) {
             $env:CGO_ENABLED = '0'
             $env:GOOS = $os
             $env:GOARCH = $arch
-            go build -trimpath -ldflags $ldflags -o (Join-Path $bin "mirlum_${os}_${arch}${ext}") ./cmd/mirlum
+            go build -trimpath -ldflags $ldflags -o (Join-Path $bin "scout_${os}_${arch}${ext}") ./cmd/scout
             if ($LASTEXITCODE -ne 0) { throw "build falló: $os/$arch" }
         }
         Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue

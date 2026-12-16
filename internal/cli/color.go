@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/duvango/mirlum/internal/config"
+	"github.com/mirlum/scout/internal/config"
 	"github.com/spf13/cobra"
 )
 

@@ -6,7 +6,7 @@ package resbudget
 //     GetProcessMemoryInfo/Toolhelp32 vía gopsutil; macOS: ru_maxrss/sysctl;
 //     Linux: /proc). Sin cgo. Sampler mide el PROPIO proceso (doctor, §7);
 //     ChildSampler mide un SUBPROCESO — el TestResourceBudget mide el
-//     BINARIO REAL `mirlum` (child) porque el presupuesto del diseño es
+//     BINARIO REAL `scout` (child) porque el presupuesto del diseño es
 //     del daemon, no del binario de test que lo invoca.
 //   - Aserción DUAL (R9): el margen RELATIVO contra una línea base medida en
 //     el MISMO runner (el mismo binario real sobre un árbol MINIMAL —
@@ -83,12 +83,12 @@ func CapsFromEnv(base Caps) (Caps, []string) {
 		dst  *float64
 	}
 	for _, p := range []pair{
-		{"MIRLUM_RSS_CAP_MB", &out.RSSMaxMB},
-		{"MIRLUM_RSS_ONCE_CAP_MB", &out.RSSOnceMaxMB},
-		{"MIRLUM_CPU_REST_CAP", &out.CPUIdlePercent},
-		{"MIRLUM_CPU_STORM_CAP", &out.CPUStormPercent},
-		{"MIRLUM_RSS_MARGIN", &out.RSSMargin},
-		{"MIRLUM_CPU_MARGIN_PTS", &out.CPUMarginPoints},
+		{"SCOUT_RSS_CAP_MB", &out.RSSMaxMB},
+		{"SCOUT_RSS_ONCE_CAP_MB", &out.RSSOnceMaxMB},
+		{"SCOUT_CPU_REST_CAP", &out.CPUIdlePercent},
+		{"SCOUT_CPU_STORM_CAP", &out.CPUStormPercent},
+		{"SCOUT_RSS_MARGIN", &out.RSSMargin},
+		{"SCOUT_CPU_MARGIN_PTS", &out.CPUMarginPoints},
 	} {
 		if v, changed := envOverride(p.name, *p.dst); changed {
 			*p.dst = v
@@ -189,10 +189,10 @@ func (s *Sampler) Stop() {
 }
 
 // ---------------------------------------------------------------------------
-// ChildSampler: medición de un SUBPROCESO (el binario real de mirlum).
+// ChildSampler: medición de un SUBPROCESO (el binario real de scout).
 
 // ChildSampler mide RSS pico y CPU acumulada de UN proceso hijo (el binario
-// real `mirlum`, p. ej. `watch --once` o el daemon residente): el
+// real `scout`, p. ej. `watch --once` o el daemon residente): el
 // presupuesto §9.4 es del daemon, no del binario de test que lo invoca.
 type ChildSampler struct {
 	p        *process.Process
@@ -395,13 +395,13 @@ func (a Assertion) Violations() []string {
 		}
 		out = append(out, fmt.Sprintf(
 			"%s — margen RELATIVO EXCEDIDO (R9): %.2f %s > base %.2f %s %s = %.2f %s. "+
-				"Línea base del mismo runner; política: config resbudget.* (env MIRLUM_RSS_MARGIN|MIRLUM_CPU_MARGIN_PTS)",
+				"Línea base del mismo runner; política: config resbudget.* (env SCOUT_RSS_MARGIN|SCOUT_CPU_MARGIN_PTS)",
 			ctx, a.Measured, a.Unit, a.Base, a.Unit, modo, limite, a.Unit))
 	}
 	if a.Cap > 0 && a.Measured >= a.Cap {
 		out = append(out, fmt.Sprintf(
 			"%s — CAP ABSOLUTO EXCEDIDO (red de seguridad, R9): %.2f %s >= %.2f %s. "+
-				"Política: config resbudget.* / env MIRLUM_RSS_CAP_MB|MIRLUM_CPU_REST_CAP|MIRLUM_CPU_STORM_CAP",
+				"Política: config resbudget.* / env SCOUT_RSS_CAP_MB|SCOUT_CPU_REST_CAP|SCOUT_CPU_STORM_CAP",
 			ctx, a.Measured, a.Unit, a.Cap, a.Unit))
 	}
 	if len(out) == 0 && a.Base > 0 {

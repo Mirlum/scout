@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // cvLeido decodifica cualquier objeto JSON y devuelve el valor de
@@ -156,7 +156,7 @@ func TestContractVersionInstallUninstallJSON(t *testing.T) {
 	t.Run("uninstall ruta real", func(t *testing.T) {
 		isolateInstallEnv(t)
 		root := NewRootCmd()
-		root.SetArgs([]string{"uninstall", "--json", "--task-name", "mirlum-cv-inexistente"})
+		root.SetArgs([]string{"uninstall", "--json", "--task-name", "scout-cv-inexistente"})
 		out := captureStdout(t, func() {
 			if err := root.Execute(); err != nil {
 				t.Fatalf("uninstall --json: %v", err)

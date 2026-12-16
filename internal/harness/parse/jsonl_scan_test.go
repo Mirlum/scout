@@ -5,7 +5,7 @@ package parse
 // el host NO tiene claude-code) → `schema_unverified` hasta captura real:
 //
 //   - Golden tests por fixture (estado + confidence + flags), regenerables
-//     con MIRLUM_GOLDEN_UPDATE=1 (patrón del repo, §9.1).
+//     con SCOUT_GOLDEN_UPDATE=1 (patrón del repo, §9.1).
 //   - H1 (CRÍTICO): dedup de usage por message.id — el aserción estrella:
 //     N líneas del mismo turno → tokens contados UNA vez, ÚLTIMO valor gana.
 //   - R13a/R13: streaming por offset con cursor que continúa (archivo grande
@@ -28,10 +28,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/harness/manifest"
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/redact"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/harness/manifest"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/redact"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // fxDocDir: fixtures documentales de claude-code desde este paquete.
@@ -149,7 +149,7 @@ func TestGoldenClaudeCode(t *testing.T) {
 				t.Fatalf("muestras = %d, golden espera %d", len(res.Samples), len(exp.Sources))
 			}
 			if res.SchemaHash != exp.SchemaHash {
-				t.Fatalf("schema_hash = %q, golden %q (el shape del fixture cambió: regenerar con MIRLUM_GOLDEN_UPDATE=1)", res.SchemaHash, exp.SchemaHash)
+				t.Fatalf("schema_hash = %q, golden %q (el shape del fixture cambió: regenerar con SCOUT_GOLDEN_UPDATE=1)", res.SchemaHash, exp.SchemaHash)
 			}
 			if !res.SchemaKnown || res.SchemaIssue != "" {
 				t.Fatalf("schema_known=%v issue=%v (hash del fixture registrado: debe validar)", res.SchemaKnown, res.SchemaIssue)
@@ -231,10 +231,10 @@ func TestGoldenClaudeCode(t *testing.T) {
 	}
 }
 
-// TestGoldenRegenerableJSONL regenera los goldens con MIRLUM_GOLDEN_UPDATE=1.
+// TestGoldenRegenerableJSONL regenera los goldens con SCOUT_GOLDEN_UPDATE=1.
 func TestGoldenRegenerableJSONL(t *testing.T) {
-	if os.Getenv("MIRLUM_GOLDEN_UPDATE") != "1" {
-		t.Skip("regeneración manual: MIRLUM_GOLDEN_UPDATE=1")
+	if os.Getenv("SCOUT_GOLDEN_UPDATE") != "1" {
+		t.Skip("regeneración manual: SCOUT_GOLDEN_UPDATE=1")
 	}
 	for _, casename := range []string{"base", "h1-dedup", "h2-subagents", "h2-sessionid-ajeno", "r13-robustez", "resume"} {
 		dir := filepath.Join(fxDocDir, casename)
@@ -245,9 +245,9 @@ func TestGoldenRegenerableJSONL(t *testing.T) {
 		known := map[string]struct{}{first.SchemaHash: {}}
 		_, res := jsonlScanDir(t, dir, JSONLScanOptions{KnownSchemaHashes: known}, goldenNowMS)
 		out := ccExpectedFile{
-			Doc:            "Golden claude-code DOCUMENTAL (§9.1/§9.2): muestras esperadas del pipeline parser→redact→aggregate. Fixtures derivados de análisis documental (host sin claude-code, ORD v1.3): el hash registrado valida el MECANISMO; en producción solo se registran hashes de captura real (schema_unverified hasta entonces). REGENERADO con MIRLUM_GOLDEN_UPDATE=1.",
+			Doc:            "Golden claude-code DOCUMENTAL (§9.1/§9.2): muestras esperadas del pipeline parser→redact→aggregate. Fixtures derivados de análisis documental (host sin claude-code, ORD v1.3): el hash registrado valida el MECANISMO; en producción solo se registran hashes de captura real (schema_unverified hasta entonces). REGENERADO con SCOUT_GOLDEN_UPDATE=1.",
 			FixtureVersion: "0.0.0-doc",
-			Generated:      "MIRLUM_GOLDEN_UPDATE=1",
+			Generated:      "SCOUT_GOLDEN_UPDATE=1",
 			NowMS:          goldenNowMS,
 			ActiveAfterMS:  goldenActiveAfterMS,
 			SchemaHash:     res.SchemaHash,

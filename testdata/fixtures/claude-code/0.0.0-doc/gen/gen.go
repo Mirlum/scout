@@ -10,7 +10,7 @@ package main
 // Los fixtures quedan marcados `schema_unverified` hasta captura real:
 // `doctor` lo reporta (§9.3, nota honesta). El golden
 // (manifest-expected.json) NO lo escribe este generador: lo genera el test
-// con MIRLUM_GOLDEN_UPDATE=1 (patrón del repo).
+// con SCOUT_GOLDEN_UPDATE=1 (patrón del repo).
 //
 // Casos (§9.1/§9.2):
 //   base          transcript completo: assistant/user/system + bookkeeping

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/store"
 )
 
 func idsAgentsDelBuffer(t *testing.T, ps paths.PathSet) (total, raices int, ids map[string]bool) {

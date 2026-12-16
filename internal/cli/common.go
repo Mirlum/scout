@@ -12,13 +12,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/redact"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/redact"
 	"github.com/spf13/cobra"
 )
 
-// ErrExit3 es el sentinela de exit code 3 (§7): lo maneja cmd/mirlum
+// ErrExit3 es el sentinela de exit code 3 (§7): lo maneja cmd/scout
 // (main) — el reporte ya fue impreso por el comando; el error NO se imprime
 // de nuevo. Lo devuelven status/doctor cuando hay UNKNOWN persistente o
 // pendientes críticos, y status en un host sin nada instalado.
@@ -94,7 +94,7 @@ func readableDir(path string) error {
 }
 
 // probeWritableFile: un archivo temporal DENTRO de dir (el datadir es del
-// propio mirlum, principio 1 — jamás se escribe fuera) para verificar
+// propio scout, principio 1 — jamás se escribe fuera) para verificar
 // permisos de escritura reales.
 func probeWritableFile(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {

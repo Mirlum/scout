@@ -1,4 +1,4 @@
-// `mirlum export` (§7/A3, paso 5 §12): volcado local del histórico
+// `scout export` (§7/A3, paso 5 §12): volcado local del histórico
 // completo (fuera de la ventana activa) a JSONL o CSV, para consumo externo o
 // como base del push futuro a la central (post-hito). Sin red: escribe al
 // stdout o al archivo indicado, nada más.
@@ -24,10 +24,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/duvango/mirlum/internal/agentloc"
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/agentloc"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -169,7 +169,7 @@ func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Ex
 	if !fileExists(ps.Buffer) {
 		// Mensaje claro (nunca stacktrace): export NO escanea (solo status
 		// tiene camino frío); sin buffer no hay histórico.
-		return fmt.Errorf("no hay buffer en %s: corre `mirlum watch` primero para generar histórico", ps.Buffer)
+		return fmt.Errorf("no hay buffer en %s: corre `scout watch` primero para generar histórico", ps.Buffer)
 	}
 	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
 	if err != nil {

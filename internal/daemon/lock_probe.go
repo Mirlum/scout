@@ -6,11 +6,11 @@
 // "PID muerto o lock huérfano" (daemon_not_running).
 //
 // Encargo 6 (req 1/2): la validación del poseedor compara PID + create_time
-// + identidad (nombre/exe de mirlum):
+// + identidad (nombre/exe de scout):
 //   - PID muerto → lock huérfano; el kernel YA liberó el lock, así que el
 //     arranque del daemon lo RECLAMA sin intervención (acquireLock solo
 //     falla si un proceso VIVO lo posee — lock_windows.go/lock_posix.go).
-//   - PID vivo que NO es mirlum (reutilizado por otro programa, con la
+//   - PID vivo que NO es scout (reutilizado por otro programa, con la
 //     hora de creación del lock como árbitro) → NO se trata como daemon
 //     activo: daemon_not_running honesto (C1). Jamás se reclama un lock con
 //     poseedor vivo: acquireLock fallaría con ErrDaemonEnUso.
@@ -45,9 +45,9 @@ type LockProbe struct {
 
 	// Encargo 6 (req 2): create_time del poseedor DENTRO del archivo
 	// (0 = formato antiguo PID+fecha) y la validación de identidad del
-	// poseedor vivo (mirlum + hora de creación coincidente).
+	// poseedor vivo (scout + hora de creación coincidente).
 	HolderCreateMS int64
-	// HolderIdentity: el poseedor vivo corresponde a mirlum Y su hora de
+	// HolderIdentity: el poseedor vivo corresponde a scout Y su hora de
 	// creación coincide con la del lock. holderIndeterminado cubre el caso
 	// "vivo pero ni nombre ni exe legibles": el lock del kernel sigue siendo
 	// la verdad (C2) y Running() NO niega al daemon por un sondeo a ciegas.
@@ -79,7 +79,7 @@ func (p LockProbe) ReasonText() string {
 	case p.Held && !p.PIDAlive:
 		return fmt.Sprintf("lock tomado por un proceso vivo pero el PID %d del archivo está muerto: el poseedor no corresponde al lock → daemon_not_running (C1)", p.HolderPID)
 	case p.Held && p.PIDAlive:
-		return fmt.Sprintf("lock tomado pero el PID %d del archivo NO es un daemon de mirlum (%s) → daemon_not_running (C1)", p.HolderPID, p.IdentityNote)
+		return fmt.Sprintf("lock tomado pero el PID %d del archivo NO es un daemon de scout (%s) → daemon_not_running (C1)", p.HolderPID, p.IdentityNote)
 	case !p.Exists:
 		return "sin archivo de lock: el daemon no está corriendo (nunca arrancó o limpiado)"
 	case p.HolderPID > 0 && !p.PIDAlive:
@@ -135,7 +135,7 @@ func ProbeLock(path string) (LockProbe, error) {
 }
 
 // validaIdentidad corrobora que el proceso vivo del PID del archivo ES un
-// daemon de mirlum y que su hora de creación coincide con la registrada
+// daemon de scout y que su hora de creación coincide con la registrada
 // en el lock (Encargo 6 req 2). Mutuamente excluyentes: HolderIdentity,
 // HolderIndeterminado o nota de rechazo.
 func (p *LockProbe) validaIdentidad() {
@@ -144,7 +144,7 @@ func (p *LockProbe) validaIdentidad() {
 
 // HolderMatches valida (EXPORTADO para cli/uninstall: la señalización exige
 // la MISMA validación que el sondeo, Encargo 6 req 2) que el proceso del PID
-// corresponde a mirlum y que su create_time coincide con la del lock.
+// corresponde a scout y que su create_time coincide con la del lock.
 // Devuelve false con nota para el caso indeterminado: sin verificación
 // positiva JAMÁS se señaliza un PID (uninstall, jamás matar un PID arbitrario).
 func HolderMatches(pid int, createMS int64, self string) (bool, string) {
@@ -155,7 +155,7 @@ func HolderMatches(pid int, createMS int64, self string) (bool, string) {
 	return ok, nota
 }
 
-// validaHolder valida que el proceso del PID corresponde a un mirlum
+// validaHolder valida que el proceso del PID corresponde a un scout
 // (nombre de proceso o exe) y, si el lock lleva create_time, que la hora de
 // creación del proceso coincide (un PID reutilizado por otro programa NO
 // pasa). self es el exe contra el que se compara además del nombre ("" = solo
@@ -182,7 +182,7 @@ func validaHolder(pid int, createMS int64, self string) (identityOK, indetermina
 	}
 	if name, nerr := proc.Name(); nerr == nil && strings.TrimSpace(name) != "" {
 		n := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), ".exe"))
-		if n == "mirlum" || n == filepath.Base(strings.TrimSuffix(selfExe, ".exe")) {
+		if n == "scout" || n == filepath.Base(strings.TrimSuffix(selfExe, ".exe")) {
 			return true, false, ""
 		}
 	}

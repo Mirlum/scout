@@ -35,7 +35,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/store"
 )
 
 const (
@@ -60,18 +60,18 @@ func homeKill9(t *testing.T) (home, datadir string, env []string) {
 	switch runtime.GOOS {
 	case "windows":
 		overrides["LOCALAPPDATA"] = filepath.Join(home, "aw-xdg")
-		datadir = filepath.Join(home, "aw-xdg", "mirlum")
+		datadir = filepath.Join(home, "aw-xdg", "scout")
 	case "darwin":
-		datadir = filepath.Join(home, "Library", "Application Support", "mirlum")
+		datadir = filepath.Join(home, "Library", "Application Support", "scout")
 	default:
 		overrides["XDG_DATA_HOME"] = filepath.Join(home, "aw-xdg")
-		datadir = filepath.Join(home, "aw-xdg", "mirlum")
+		datadir = filepath.Join(home, "aw-xdg", "scout")
 	}
-	cfgDir := filepath.Join(home, ".config", "mirlum")
+	cfgDir := filepath.Join(home, ".config", "scout")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "mirlum.toml"),
+	if err := os.WriteFile(filepath.Join(cfgDir, "scout.toml"),
 		[]byte("[watcher]\nreconcile_enabled = false\n[log]\nlevel = \"error\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestKill9AMitadDeBarridoGrande(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compila el binario real y hace dos barridos de escala media: corto")
 	}
-	bin := buildMirlumBin(t)
+	bin := buildScoutBin(t)
 
 	// ---- Referencia: ejecución SIN interrupción ----
 	homeRef, datadirRef, envRef := homeKill9(t)

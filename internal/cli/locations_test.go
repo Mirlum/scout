@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/agentloc"
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/agentloc"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // writeBufferConLocation: buffer con UN agente + SU fila de agent_locations.

@@ -1,4 +1,4 @@
-# CI de mirlum — matriz SIEMPRE de 3 plataformas (§9.3):
+# CI de scout — matriz SIEMPRE de 3 plataformas (§9.3):
 # windows-latest / macos-latest / ubuntu-latest con build + vet + gofmt + test
 # completos en cada una, MÁS las verificaciones obligatorias por plataforma del
 # paso 6 (§12): resbudget (§9.4/R9), JSON1 probe R16 + G2, eventos del FS
@@ -66,8 +66,8 @@ jobs:
         # el árbol de 594 MB y la línea base del runner dominan). 3 ventanas
         # del escenario D: la primera se descarta (arranque vs estacionario).
         env:
-          MIRLUM_RESBUDGET_SCALE: "1/1"
-          MIRLUM_RESBUDGET_CYCLES: "3"
+          SCOUT_RESBUDGET_SCALE: "1/1"
+          SCOUT_RESBUDGET_CYCLES: "3"
         run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v
       - name: Escalado del pico — TestEscaladoPicoAcotado (§9.4, T5)
         # Por qué el pico debe ser acotado/sublineal: duplicar el árbol (1/10 → 1/5) NO
@@ -118,7 +118,7 @@ jobs:
             echo "== $os/$arch"
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
               go build -trimpath -ldflags "-s -w -X main.version=ci-${GITHUB_SHA::7}" \
-              -o "bin/mirlum_${os}_${arch}${ext}" ./cmd/mirlum
+              -o "bin/scout_${os}_${arch}${ext}" ./cmd/scout
           done
           ls -l bin
       # TODO(M1.x): subir los binarios como artifact (actions/upload-artifact,

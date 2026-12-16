@@ -21,4 +21,4 @@ Canario de privacidad opencode (§9.2 v1.5, C3): secretos FALSOS sembrados exact
   forzado).
 - **Regeneración:** `go run testdata/fixtures/opencode/gen/gen.go` (sintético,
   determinista; no requiere la BD del host).
-- **Golden:** manifest-expected.json (regenerable con MIRLUM_GOLDEN_UPDATE=1).
+- **Golden:** manifest-expected.json (regenerable con SCOUT_GOLDEN_UPDATE=1).

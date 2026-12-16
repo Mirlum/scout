@@ -1,4 +1,4 @@
-module github.com/duvango/mirlum
+module github.com/mirlum/scout
 
 go 1.27.4
 

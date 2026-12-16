@@ -1,5 +1,5 @@
 // Package config implementa la configuración del usuario (D8, §7): TOML en
-// <configdir> (~/.config/mirlum), con los umbrales y defaults del diseño.
+// <configdir> (~/.config/scout), con los umbrales y defaults del diseño.
 //
 // Reglas del diseño:
 //   - defaults = los valores del diseño (§1.5/§2.1/§5/§7/§2.5); un archivo
@@ -46,9 +46,9 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 func (d Duration) DurationMs() int64 { return time.Duration(d).Milliseconds() }
 
 // FileNames son los nombres de archivo de config que se buscan en el
-// configdir, en orden de precedencia: mirlum.toml (primario) y
+// configdir, en orden de precedencia: scout.toml (primario) y
 // config.toml (D8, §7: el nombre original del diseño se sigue aceptando).
-var FileNames = []string{"mirlum.toml", "config.toml"}
+var FileNames = []string{"scout.toml", "config.toml"}
 
 // Config es la configuración del usuario con los defaults del diseño.
 type Config struct {

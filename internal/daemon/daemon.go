@@ -29,14 +29,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/duvango/mirlum/internal/aggregate"
-	"github.com/duvango/mirlum/internal/config"
-	"github.com/duvango/mirlum/internal/harness/parse"
-	"github.com/duvango/mirlum/internal/logging"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/redact"
-	"github.com/duvango/mirlum/internal/store"
-	"github.com/duvango/mirlum/internal/watcher"
+	"github.com/mirlum/scout/internal/aggregate"
+	"github.com/mirlum/scout/internal/config"
+	"github.com/mirlum/scout/internal/harness/parse"
+	"github.com/mirlum/scout/internal/logging"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/redact"
+	"github.com/mirlum/scout/internal/store"
+	"github.com/mirlum/scout/internal/watcher"
 )
 
 // Daemon es el ciclo residente.
@@ -81,7 +81,7 @@ type Options struct {
 	Once   bool           // `watch --once`: un ciclo y sale (§7)
 	Config *config.Config // nil = defaults del diseño
 	Paths  *paths.PathSet // nil = resolución real del entorno
-	Log    *logging.Sink  // nil = sink propio en <datadir>/mirlum.log
+	Log    *logging.Sink  // nil = sink propio en <datadir>/scout.log
 }
 
 // Run corre el daemon (residente u one-shot). El error de doble arranque es
@@ -107,7 +107,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	sink := opts.Log
 	if sink == nil {
-		l, err := logging.Open(filepath.Join(ps.Datadir, "mirlum.log"), logging.Options{
+		l, err := logging.Open(filepath.Join(ps.Datadir, "scout.log"), logging.Options{
 			Stderr: cfg.Log.Stderr, Level: cfg.Log.Level,
 		})
 		if err != nil {
@@ -399,10 +399,10 @@ func (d *Daemon) consumeEvents(ctx context.Context) {
 		})
 	}
 	// Gancho de TEST (Encargo 6, revisión — mismo patrón que
-	// MIRLUM_FORCE_PANIC en main): fuerza un pánico DENTRO de este
+	// SCOUT_FORCE_PANIC en main): fuerza un pánico DENTRO de este
 	// goroutine para verificar el recover del goroutine (el defer de main NO
 	// lo cubre). Jamás se documenta como uso general.
-	if msg := os.Getenv("MIRLUM_TEST_PANIC_GOROUTINE"); msg != "" {
+	if msg := os.Getenv("SCOUT_TEST_PANIC_GOROUTINE"); msg != "" {
 		panic(msg)
 	}
 	for {

@@ -11,10 +11,10 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/duvango/mirlum/internal/harness/manifest"
-	"github.com/duvango/mirlum/internal/harness/parse"
-	"github.com/duvango/mirlum/internal/paths"
-	"github.com/duvango/mirlum/internal/redact"
+	"github.com/mirlum/scout/internal/harness/manifest"
+	"github.com/mirlum/scout/internal/harness/parse"
+	"github.com/mirlum/scout/internal/paths"
+	"github.com/mirlum/scout/internal/redact"
 )
 
 // harnessPipeline es un harness listo para escanear: manifiesto + estrategia

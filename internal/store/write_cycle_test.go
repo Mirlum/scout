@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/harness/model"
+	"github.com/mirlum/scout/internal/harness/model"
 )
 
 func sample(agentID string, ts int64, tokens int64, estado model.Estado, reason string, attrs map[string]any) model.Sample {
@@ -241,7 +241,7 @@ func TestRollupAcumulaDeltasYMaxEstado(t *testing.T) {
 }
 
 // TestRollupGoldenContraSQL: golden del estado SQL de samples_rollup tras un
-// ciclo con dos agentes y dos buckets (regen: MIRLUM_GOLDEN_UPDATE=1).
+// ciclo con dos agentes y dos buckets (regen: SCOUT_GOLDEN_UPDATE=1).
 func TestRollupGoldenContraSQL(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()

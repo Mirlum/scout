@@ -1,14 +1,14 @@
-# mirlum — goreleaser (§8.3): binario único estático, CGO_ENABLED=0, sin
+# scout — goreleaser (§8.3): binario único estático, CGO_ENABLED=0, sin
 # empaquetado instalador en hito 1 (MSI/PKG/deb post-hito).
 # macOS sin firmar en hito 1 (Gatekeeper advertirá al primer run, R6; firma/
 # notarización post-hito).
 version: 2
 
-project_name: mirlum
+project_name: scout
 
 builds:
-  - id: mirlum
-    main: ./cmd/mirlum
+  - id: scout
+    main: ./cmd/scout
     env:
       - CGO_ENABLED=0
     goos:
@@ -23,7 +23,7 @@ builds:
         goarch: arm64 # opcional en hito 1 (§8.3)
     ldflags:
       - -s -w -X main.version={{.Version}}
-    binary: mirlum
+    binary: scout
 
 checksum:
   name_template: checksums.txt # checksums por release (reproducibilidad §8.3)

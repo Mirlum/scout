@@ -16,7 +16,7 @@ Casos en `2.4.3/` (§9.1/§9.2):
 | `canario/` | Secretos falsos en `credential.value`, `account.*_token`, `session_share.secret`, `kv` (JSON grande), content de messages/parts y `service.json` password (C3 ampliado §9.2) — el barrido buffer+logs no debe encontrar NADA. |
 
 - **Golden:** `manifest-expected.json` por caso (estado + confidence incluidos);
-  regenerable con `MIRLUM_GOLDEN_UPDATE=1`.
+  regenerable con `SCOUT_GOLDEN_UPDATE=1`.
 - **Generador:** `gen/gen.go` — `go run testdata/fixtures/opencode/gen/gen.go`
   (sintético, determinista, sin acceso al host).
 - El manifiesto `opencode.yaml` (REAL v1.5, §3.3) valida la extracción contra

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/harness/manifest"
-	"github.com/duvango/mirlum/internal/harness/model"
-	"github.com/duvango/mirlum/internal/redact"
+	"github.com/mirlum/scout/internal/harness/manifest"
+	"github.com/mirlum/scout/internal/harness/model"
+	"github.com/mirlum/scout/internal/redact"
 )
 
 // TestCapturaRealClaudeCodeVerificada valida la captura REAL de claude-code

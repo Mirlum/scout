@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/duvango/mirlum/internal/paniclog"
-	"github.com/duvango/mirlum/internal/paths"
+	"github.com/mirlum/scout/internal/paniclog"
+	"github.com/mirlum/scout/internal/paths"
 )
 
 // TestRedactStackPolitica62: el stack reducido cumple la política §6.2 —
@@ -49,7 +49,7 @@ func TestRedactStackPolitica62(t *testing.T) {
 // TestRedactStackHomeRealRedactado: el home REAL del usuario (donde vive el
 // datadir) NO sale en claro.
 func TestRedactStackHomeRealRedactado(t *testing.T) {
-	stack := debugStackCon(t, "github.com/duvango/mirlum/internal/daemon/lock.go:99")
+	stack := debugStackCon(t, "github.com/mirlum/scout/internal/daemon/lock.go:99")
 	got := paniclog.Stack(stack)
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.Contains(got, home) {
 		t.Fatalf("política §6.2: el home real del usuario quedó en claro:\n%s", got)
@@ -134,7 +134,7 @@ func TestReportPanicMensajeRedactadoEnLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(ps.Datadir, "mirlum.log"))
+	b, err := os.ReadFile(filepath.Join(ps.Datadir, "scout.log"))
 	if err != nil {
 		t.Fatalf("el pánico NO quedó en el log del sink: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestReportPanicLogYExit70(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(ps.Datadir, "mirlum.log"))
+	b, err := os.ReadFile(filepath.Join(ps.Datadir, "scout.log"))
 	if err != nil {
 		t.Fatalf("el pánico NO quedó en el log del sink: %v", err)
 	}

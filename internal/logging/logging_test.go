@@ -12,7 +12,7 @@ import (
 // del datadir (§7) con permisos de solo-usuario y nivel configurable.
 func TestSinkArchivoEstructurado(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "mirlum.log")
+	path := filepath.Join(dir, "scout.log")
 	sink, err := Open(path, Options{Level: "info", Stderr: false})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestSinkArchivoEstructurado(t *testing.T) {
 // TestSinkAppendYPermisos: append sobre el archivo existente (0600 en POSIX).
 func TestSinkAppendYPermisos(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "mirlum.log")
+	path := filepath.Join(dir, "scout.log")
 	sink, _ := Open(path, Options{})
 	sink.Logger().Info("primera")
 	sink.Close()
@@ -69,7 +69,7 @@ func TestSinkAppendYPermisos(t *testing.T) {
 // TestNivelFiltrado: level warn filtra info (config [log] level, §7).
 func TestNivelFiltrado(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "mirlum.log")
+	path := filepath.Join(dir, "scout.log")
 	sink, err := Open(path, Options{Level: "warn"})
 	if err != nil {
 		t.Fatal(err)

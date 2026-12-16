@@ -38,11 +38,11 @@ func probeSystemdUnit() SupervisionInfo {
 	}
 	b, rerr := os.ReadFile(unit)
 	if rerr != nil {
-		return SupervisionInfo{Sondeada: true, Detail: "sin unidad systemd --user en " + unit + ": sin arranque automático ni reinicio (corre `mirlum install`)"}
+		return SupervisionInfo{Sondeada: true, Detail: "sin unidad systemd --user en " + unit + ": sin arranque automático ni reinicio (corre `scout install`)"}
 	}
 	content := string(b)
 	if !unitHasRestartOnFailure(content) {
-		return SupervisionInfo{Sondeada: true, Installed: true, Detail: "unidad " + unit + " SIN Restart=on-failure: reinstala con `mirlum install` para que el daemon se relanze solo"}
+		return SupervisionInfo{Sondeada: true, Installed: true, Detail: "unidad " + unit + " SIN Restart=on-failure: reinstala con `scout install` para que el daemon se relanze solo"}
 	}
 	detail := "unidad " + unit + " con Restart=on-failure"
 	if sec := unitRestartSec(content); sec != "" {
@@ -87,7 +87,7 @@ func unitRestartSec(content string) string {
 // execSystemctlIsEnabled consulta el estado enabled de la unidad (mejor
 // esfuerzo: un fallo de systemctl no cambia el veredicto del archivo).
 func execSystemctlIsEnabled() (string, error) {
-	out, err := exec.Command("systemctl", "--user", "is-enabled", "mirlum").CombinedOutput()
+	out, err := exec.Command("systemctl", "--user", "is-enabled", "scout").CombinedOutput()
 	return string(out), err
 }
 
@@ -99,7 +99,7 @@ func probeLaunchAgent() SupervisionInfo {
 		return SupervisionInfo{Err: err.Error()}
 	}
 	if _, rerr := os.Stat(plist); rerr != nil {
-		return SupervisionInfo{Sondeada: true, Detail: "sin LaunchAgent en " + filepath.Dir(plist) + ": sin arranque automático ni reinicio (corre `mirlum install`)"}
+		return SupervisionInfo{Sondeada: true, Detail: "sin LaunchAgent en " + filepath.Dir(plist) + ": sin arranque automático ni reinicio (corre `scout install`)"}
 	}
 	b, rerr := os.ReadFile(plist)
 	if rerr != nil {
@@ -107,10 +107,10 @@ func probeLaunchAgent() SupervisionInfo {
 	}
 	content := string(b)
 	if !strings.Contains(content, "<key>KeepAlive</key>") {
-		return SupervisionInfo{Sondeada: true, Installed: true, Detail: "plist " + plist + " SIN KeepAlive: reinstala con `mirlum install` para que el daemon se relanze solo"}
+		return SupervisionInfo{Sondeada: true, Installed: true, Detail: "plist " + plist + " SIN KeepAlive: reinstala con `scout install` para que el daemon se relanze solo"}
 	}
 	if !strings.Contains(content, "<key>SuccessfulExit</key><false/>") {
-		return SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: "plist " + plist + " con KeepAlive total (repite también salidas limpias) — reinstala con `mirlum install` para la semántica de reinicio al fallar"}
+		return SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: "plist " + plist + " con KeepAlive total (repite también salidas limpias) — reinstala con `scout install` para la semántica de reinicio al fallar"}
 	}
 	return SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: "plist " + plist + " con KeepAlive (SuccessfulExit=false: si el daemon muere, launchd lo relanza)"}
 }

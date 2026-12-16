@@ -1,4 +1,4 @@
-# Mirlum — Guía de producto y plan estratégico
+# Scout — Guía de producto y plan estratégico
 
 | | |
 |---|---|
@@ -65,11 +65,11 @@ Si dos artefactos se contradicen, el conflicto se resuelve **en la guía** antes
 
 ### 1.1 Definición
 
-> **Mirlum es el espacio de trabajo para crear, descubrir y administrar agentes de IA, sin importar el harness, el modelo o la máquina donde se ejecuten.**
+> **Scout es el espacio de trabajo para crear, descubrir y administrar agentes de IA, sin importar el harness, el modelo o la máquina donde se ejecuten.**
 
 Un **harness** es el entorno que ejecuta el bucle de un agente (por ejemplo Claude Code, OpenCode, Codex, Hermes).
 
-**Alcance de la promesa:** la neutralidad se demuestra adaptador por adaptador. Mirlum solo afirma compatibilidad con lo que tiene capacidades verificadas (sección 7). La portabilidad universal no es una promesa del producto ni de su comunicación comercial (`RN-14`).
+**Alcance de la promesa:** la neutralidad se demuestra adaptador por adaptador. Scout solo afirma compatibilidad con lo que tiene capacidades verificadas (sección 7). La portabilidad universal no es una promesa del producto ni de su comunicación comercial (`RN-14`).
 
 ### 1.2 El problema
 
@@ -77,7 +77,7 @@ Una persona que trabaja con agentes de IA tiene hoy sus agentes, skills, herrami
 
 ### 1.3 Qué es y qué no es
 
-| Mirlum es | Mirlum no es |
+| Scout es | Scout no es |
 |---|---|
 | Un inventario único de agentes, skills, herramientas y modelos, con sus relaciones | Otro panel de trazas o de tokens (ese mercado está ocupado) |
 | Un lugar desde el que se crea, ejecuta, mueve y retira un agente | Un framework para programar agentes |
@@ -139,7 +139,7 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 - Todas las mediciones de rendimiento se tomaron en **Windows**. Linux y macOS no están medidos.
 - La matriz de CI de tres plataformas está escrita pero **no se ha ejecutado contra un repositorio remoto**.
 - **No hay release descargable**: hoy se necesita Go para compilar.
-- El nombre `mirlum` se comprobó libre en GitHub (usuario/org y repo), PyPI y npm el 2026-12-12; no es una búsqueda de marca. Revisar de nuevo antes de publicar (`RF-0.04`).
+- El nombre `scout` se comprobó libre en GitHub (usuario/org y repo), PyPI y npm el 2026-12-12; no es una búsqueda de marca. Revisar de nuevo antes de publicar (`RF-0.04`).
 - Defectos observados en el uso real (daemon caído sin aviso, sesión duplicada, restos de repintado, sesiones con 0 tokens) se asignaron a cinco encargos de corrección (5, 6, 7, 8 y 9). **Re-verificados el 2026-12-15**: suite dirigida de los encargos — 90 tests en `daemon`/`aggregate`/`store`/`agentloc`/`winpath` + 22 en `cli` (incluidos `TestCursorAvanzaEnLaMismaTxQueLasMuestras`, los 5+4 de lock/supervisión, los 4 de identidad, el repintado del `--live` y `TestKill9AMitadDeBarridoGrande`), 0 fallos; y la suite completa `go test -p 1 ./... -count=1` verde. Los items externos del cierre (CI en 3 plataformas, captura real de Claude Code, soak de una semana, release) siguen pendientes.
 - `uninstall` corrido desde el binario instalado ya no falla en Windows (antes: "Access is denied"): aparta la imagen en ejecución con rename y borra el residuo en el siguiente `install`/`uninstall` (medido el 2026-12-14, con prueba de mutación).
 
@@ -217,13 +217,13 @@ Se implementan primero **Descubierto** y **Creado aquí**. “Registrado” y �
 | Origen | Cómo entra | Confianza de identificación |
 |---|---|---|
 | **Descubierto** | El daemon lo encuentra en un harness conocido | Alta |
-| **Creado aquí** | Nace en Mirlum; aparece “detenido” antes de ejecutarse | Total |
+| **Creado aquí** | Nace en Scout; aparece “detenido” antes de ejecutarse | Total |
 | **Registrado** *(diferido)* | El usuario declara un agente de cualquier lenguaje o framework | Declarada |
 | **Detectado** *(diferido)* | Señales pasivas (dependencias, procesos) | Baja: siempre “candidato” o “probable”, nunca “confirmado” |
 
 ### 5.4 Regla de identidad (`RN-09`)
 
-La identidad de un agente se deriva solo de datos estables (harness + identificador nativo, o identificador asignado por Mirlum). Nunca de la ruta, la versión del harness o el hash del proyecto. Cambiar la composición de la identidad exige una migración documentada.
+La identidad de un agente se deriva solo de datos estables (harness + identificador nativo, o identificador asignado por Scout). Nunca de la ruta, la versión del harness o el hash del proyecto. Cambiar la composición de la identidad exige una migración documentada.
 
 ### 5.5 Agente frente a sesión
 
@@ -365,7 +365,7 @@ Ver sección 11. Requisitos de actividad:
 
 ### Etapa 1 — Creación de agentes
 
-**Objetivo:** convertir Mirlum de algo que observa agentes en algo desde lo que se crean.
+**Objetivo:** convertir Scout de algo que observa agentes en algo desde lo que se crean.
 
 **Decisión pendiente:** el harness de esta etapa lo decide la cohorte. Candidato interno: OpenCode (mejores datos y modelos gratuitos para pruebas).
 
@@ -498,7 +498,7 @@ Ver sección 11. Requisitos de actividad:
 
 **Niveles de compromiso de un agente externo:**
 
-| Nivel | El agente entrega | Mirlum obtiene |
+| Nivel | El agente entrega | Scout obtiene |
 |---|---|---|
 | 0 Declarado | Nada; el usuario lo registra | Presencia y si el proceso vive |
 | 1 Latido | Archivo con estado cada N segundos | Salud real |
@@ -521,7 +521,7 @@ Las cifras son tomadas del Hito 1 y están `[REPORTADO]`; todas se midieron en W
 | `RNF-06` | Privacidad: prueba canario en CI (secretos falsos que no deben aparecer en almacenamiento, registros ni salidas); la salida de `doctor` es segura para pegar en un reporte público | |
 | `RNF-07` | Resiliencia: una muerte abrupta del proceso no duplica ni pierde datos; el daemon reclama un bloqueo huérfano y está supervisado | |
 | `RNF-08` | Contratos de salida estables: `--json` con `contract_version` (independiente de `schema_version` del buffer); cambios de contrato exigen subir la versión | |
-| `RNF-09` | Distribución: binario único, sin dependencias de runtime ni de compilación nativa, con licencias permisivas (MIT para Mirlum, ratificada 2026-12-14) | |
+| `RNF-09` | Distribución: binario único, sin dependencias de runtime ni de compilación nativa, con licencias permisivas (MIT para Scout, ratificada 2026-12-14) | |
 | `RNF-10` | Una vista en vivo no altera el funcionamiento del daemon ni hace crecer el almacenamiento | |
 
 ---
@@ -678,7 +678,7 @@ No se compite construyendo otro panel de trazas ni otro framework.
 | Precios | No se fijan hasta validar disposición a pagar |
 | Formato de skills | Estándar abierto Agent Skills |
 | Observar y actuar | Componentes separados (`RN-02`) |
-| Nombre del producto | **Mirlum** (producto y repo), ratificado 2026-12-14 |
+| Nombre del producto | **Scout** (producto y repo), ratificado 2026-12-14 |
 | Licencia | **MIT**, copyright **Mirlum Tools** |
 | Umbrales de consumo | Configurables, **desactivados por defecto** (`RF-0.10`) |
 | Versión de contrato CLI | **`contract_version`**, independiente del `schema_version` del buffer (`RF-0.11`) |
@@ -796,12 +796,12 @@ Un requisito está terminado cuando: sus criterios están redactados y aprobados
 | **Sesión** | Una ejecución observada de un agente |
 | **Harness** | Entorno de ejecución que envuelve al modelo (por ejemplo Claude Code, OpenCode) |
 | **Daemon** | Proceso residente de observación, por usuario, sin privilegios |
-| **Adaptador** | Pieza que traduce entre Mirlum y un harness; declara sus capacidades |
+| **Adaptador** | Pieza que traduce entre Scout y un harness; declara sus capacidades |
 | **Skill** | Carpeta con instrucciones, scripts y recursos que un agente carga cuando la necesita |
 | **MCP** | Model Context Protocol: estándar para conectar herramientas y datos a un agente |
 | **Plantilla** | Definición de agente reutilizable, sin instalar |
 | **Despliegue** | Un agente instalado en un harness de un host |
-| **Manifiesto de instalación** | Registro de cada archivo que Mirlum creó, usado para retirar sin residuos |
+| **Manifiesto de instalación** | Registro de cada archivo que Scout creó, usado para retirar sin residuos |
 | **Migration Report** | Informe previo a una migración que clasifica cada componente por portabilidad |
 | **Canario** | Prueba automática que siembra secretos falsos y verifica que nunca se almacenan |
 | **UNKNOWN** | Estado que significa “no se puede saber”, siempre con motivo |

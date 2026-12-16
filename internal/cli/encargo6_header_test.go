@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/daemon"
-	"github.com/duvango/mirlum/internal/paths"
+	"github.com/mirlum/scout/internal/daemon"
+	"github.com/mirlum/scout/internal/paths"
 )
 
 // TestTextoCabeceraEncargo6 (req 5): la cabecera de status añade cuánto lleva
@@ -40,7 +40,7 @@ func TestTextoCabeceraEncargo6(t *testing.T) {
 	if !strings.Contains(txt, "supervisión: no instalada") {
 		t.Fatalf("cabecera sin la supervisión: %s", txt)
 	}
-	if !strings.Contains(txt, "corre `mirlum install`") {
+	if !strings.Contains(txt, "corre `scout install`") {
 		t.Fatalf("el aviso de supervisión debe ser accionable: %s", txt)
 	}
 
@@ -84,7 +84,7 @@ func TestDoctorCheckSupervision(t *testing.T) {
 	sal2 := SaludDaemon{Supervision: &SupervisionInfo{Sondeada: true, Detail: "sin tarea"}}
 	checkSupervision(b2, ps, sal2)
 	c2 := b2.checks[0]
-	if c2.State != CheckWARN || !strings.Contains(c2.Detail, "mirlum install") {
+	if c2.State != CheckWARN || !strings.Contains(c2.Detail, "scout install") {
 		t.Fatalf("sin supervisión y con daemon previo → %+v (want WARN accionable)", c2)
 	}
 
@@ -133,7 +133,7 @@ func TestServiceStatusRegistrado(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	for _, want := range []string{"service status", "supervisión", "mirlum install"} {
+	for _, want := range []string{"service status", "supervisión", "scout install"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("help de service status sin %q:\n%s", want, got)
 		}

@@ -110,8 +110,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/duvango/mirlum/internal/harness/parse"
-	"github.com/duvango/mirlum/internal/store"
+	"github.com/mirlum/scout/internal/harness/parse"
+	"github.com/mirlum/scout/internal/store"
 )
 
 // ConsolidatedKey es la entrada sintética donde se suman las entradas

@@ -9,7 +9,7 @@ package aggregate
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/duvango/mirlum/internal/harness/parse"
+	"github.com/mirlum/scout/internal/harness/parse"
 )
 
 type persistedJSONLState struct {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/duvango/mirlum/internal/daemon"
+	"github.com/mirlum/scout/internal/daemon"
 )
 
 // salGolden es el SaludDaemon de los tests de render (el mismo del golden).
