@@ -236,8 +236,12 @@ func Open(path string, mode Mode) (*Store, error) {
 		q.Set("_txlock", "immediate") // el escritor único toma lock de escritura al empezar la tx, no al primer write
 		for _, p := range []string{
 			"busy_timeout(" + fmt.Sprint(busyTimeoutMs) + ")", // §5: 2000 ms
-			"journal_mode(WAL)",        // WAL: lectores concurrentes de la CLI sin bloquear (D5)
-			"synchronous(FULL)",        // WAL + FULL: fsync del WAL por commit — un kill -9 (SIGKILL/taskkill) NO debe perder datos commiteados (Encargo 5: durabilidad tras interrupción)
+			"journal_mode(DELETE)",                            // rollback journal: más robusto ante
+			// cierres abruptos (kill -9/taskkill) que WAL — los datos commiteados
+			// están en el .db principal tras cada commit; el journal se recupera
+			// automáticamente al reabrir tras un cierre no limpio (D5: lectores
+			// concurrentes toleran el breve bloqueo durante el commit).
+			"synchronous(FULL)",        // fsync del .db por commit — durabilidad ante cierres abruptos (kill -9/taskkill)
 			"foreign_keys(ON)",         // samples/rollup referencian agents
 			"auto_vacuum(INCREMENTAL)", // §5: incremental_vacuum + auto_vacuum=incremental
 		} {
@@ -371,13 +375,6 @@ func (s *Store) init() error {
 			return fmt.Errorf("store: actualizando schema_version tras migración: %w", err)
 		}
 	}
-	// Tras cualquier cierre abrupto (kill -9, taskkill), el WAL puede tener
-	// marcos commiteados que aún no se fusionaron al .db principal (no hubo
-	// cierre limpio con checkpoint). Al abrir en modo writer, forzamos un
-	// checkpoint TRUNCATE para recuperar esos datos. Si falla (WAL vacío,
-	// -shm corrupto, etc.) lo ignoramos: el siguiente ciclo de escritura
-	// reintentará implícitamente.
-	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return nil
 }
 

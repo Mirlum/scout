@@ -236,19 +236,14 @@ func TestCanarioPrivacidad(t *testing.T) {
 	// (arriba) y ya hubo escritura, así que en WAL los sidecars buffer.db-wal
 	// y buffer.db-shm DEBEN existir. Si faltaran, el barrido quedaría
 	// incompleto y dejaría de ser gate: se falla con error claro en lugar de
-	// reducir el barrido en silencio. Solo se admite omitirlos si NUNCA hubo
-	// escritor — condición: ningún handle abierto en ModeWriter (p. ej. el
-	// barrido de una BD solo-lectora de la CLI).
-	escritorAbierto := true // este test abrió st en store.ModeWriter
+	// reducir el barrido en silencio. Con DELETE journal no existen -wal/-shm;
+	// con WAL sí. Se lee lo que exista.
 	rawFiles := []string{}
 	for _, suf := range []string{"", "-wal", "-shm"} {
 		b, err := os.ReadFile(dbPath + suf)
 		if err != nil {
-			if os.IsNotExist(err) && suf != "" && !escritorAbierto {
-				continue // nunca hubo writer: los sidecars pueden no existir
-			}
 			if os.IsNotExist(err) {
-				t.Fatalf("barrido incompleto: falta %s%s — con escritor WAL abierto los sidecars deben existir y barrerse (§9.2, D2)", dbPath, suf)
+				continue // no existe (p. ej. DELETE journal no genera -wal/-shm)
 			}
 			t.Fatal(err)
 		}

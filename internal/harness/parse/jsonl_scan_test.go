@@ -642,6 +642,9 @@ func TestD1CanarioJSONL(t *testing.T) {
 	for _, suf := range []string{"", "-wal", "-shm"} {
 		b, err := os.ReadFile(dbPath + suf)
 		if err != nil {
+			if os.IsNotExist(err) {
+				continue // DELETE journal no genera -wal/-shm
+			}
 			t.Fatalf("barrido incompleto: falta %s%s (§9.2, D2)", dbPath, suf)
 		}
 		raws = append(raws, string(b))

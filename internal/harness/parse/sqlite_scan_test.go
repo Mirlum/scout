@@ -523,8 +523,11 @@ func TestG2HarnessCerrado(t *testing.T) {
 	if err := copyFile(filepath.Join(copia, "opencode.db"), filepath.Join(dir, "opencode.db")); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyFile(filepath.Join(copia, "opencode.db-wal"), filepath.Join(dir, "opencode.db-wal")); err != nil {
-		t.Fatal(err)
+	// Copiar -wal solo si existe (DELETE journal no lo genera).
+	if _, err := os.Stat(filepath.Join(dir, "opencode.db-wal")); err == nil {
+		if err := copyFile(filepath.Join(copia, "opencode.db-wal"), filepath.Join(dir, "opencode.db-wal")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pdb, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(copia, "opencode.db"))+"?mode=ro&_pragma=busy_timeout(2000)")
 	if err != nil {
@@ -724,6 +727,9 @@ func TestCanarioOpenCode(t *testing.T) {
 	for _, suf := range []string{"", "-wal", "-shm"} {
 		b, err := os.ReadFile(dbPath + suf)
 		if err != nil {
+			if os.IsNotExist(err) {
+				continue // DELETE journal no genera -wal/-shm
+			}
 			t.Fatalf("barrido incompleto: falta %s%s (§9.2, D2)", dbPath, suf)
 		}
 		raws = append(raws, string(b))

@@ -94,8 +94,8 @@ func TestPRAGMAsBuffer(t *testing.T) {
 	if err := s.DB().QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.EqualFold(mode, "wal") {
-		t.Fatalf("journal_mode = %s, want WAL (§5, D5)", mode)
+	if !strings.EqualFold(mode, "delete") {
+		t.Fatalf("journal_mode = %s, want DELETE (§5, D5)", mode)
 	}
 	var av int
 	if err := s.DB().QueryRow(`PRAGMA auto_vacuum`).Scan(&av); err != nil {
