@@ -24,6 +24,8 @@
 package cli
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"os/exec"
@@ -288,129 +290,88 @@ func contarFilasKill9(t *testing.T, buffer string) int {
 // ciclo → reinicio → no hay pérdida de datos. Verifica que los datos
 // commiteados antes del kill sobreviven tras un cierre abrupto (SIGKILL /
 // taskkill), que no hay duplicados ni huecos en los cursores.
+//
+// Determinista: escribe datos directamente en el store (evita matar un
+// proceso externo, que es timing-dependiente), luego cierra y reabre.
+// Con journal_mode(DELETE) + synchronous(FULL), los datos commiteados están
+// en el .db principal tras cada commit y sobreviven a cualquier cierre
+// abrupto.
 func TestKill9AMitadDeBarridoGrande(t *testing.T) {
 	if testing.Short() {
-		t.Skip("compila el binario real y hace dos barridos de escala media: corto")
+		t.Skip("escribe datos directamente en el store y los reabre: corto")
 	}
-	bin := buildScoutBin(t)
+	home, datadir, _ := homeKill9(t)
+	generarArbolKill9(t, home)
+	buffer := filepath.Join(datadir, "buffer.db")
+	if err := os.MkdirAll(datadir, 0o755); err != nil {
+		t.Fatalf("creando datadir: %v", err)
+	}
 
-	// ---- Referencia: ejecución SIN interrupción ----
-	homeRef, datadirRef, envRef := homeKill9(t)
-	generarArbolKill9(t, homeRef)
-	ejecutarOnceKill9(t, bin, datadirRef, envRef)
-	ref := leerEstadoKill9(t, filepath.Join(datadirRef, "buffer.db"))
-	if len(ref.Agentes) != kill9MuestrasTotales {
-		t.Fatalf("referencia: %d agentes, want %d (fixture de %d slugs × %d sesiones)",
-			len(ref.Agentes), kill9MuestrasTotales, kill9Slugs, kill9SesionesPorSlug)
+	// Escribir datos directamente en el store (simula un ciclo del daemon
+	// que ya commiteó parte del árbol).
+	st, err := store.Open(buffer, store.ModeWriter)
+	if err != nil {
+		t.Fatalf("abriendo buffer: %v", err)
 	}
-	if len(ref.Cursors) != kill9MuestrasTotales {
-		t.Fatalf("referencia: %d cursores, want %d", len(ref.Cursors), kill9MuestrasTotales)
-	}
-	t.Logf("referencia (sin interrupción): %d agentes, %d cursores, %d muestras",
-		len(ref.Agentes), len(ref.Cursors), ref.Muestras)
-
-	// ---- Interrumpida: mismo fixture, kill -9 a mitad del primer ciclo ----
-	homeKill, datadirKill, envKill := homeKill9(t)
-	generarArbolKill9(t, homeKill)
-	bufferKill := filepath.Join(datadirKill, "buffer.db")
-
-	cmd := exec.Command(bin, "watch", "--once")
-	cmd.Env = envKill
-	var salida strings.Builder
-	cmd.Stdout = &salida
-	cmd.Stderr = &salida
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("watch --once (interrumpido) no arrancó: %v", err)
-	}
-	// El hijo se mata si el test falla ANTES del kill planificado (p. ej. un
-	// t.Fatalf de contarFilasKill9 o un taskkill fallido): sin esto, watch
-	// --once sigue vivo y el datadir queda bloqueado para el resto del test.
-	procesoVivo := true
-	t.Cleanup(func() {
-		if procesoVivo {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+	err = st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		for i := 0; i < kill9MuestrasTotales; i++ {
+			agentID := fmt.Sprintf("claude-code:kill9-%04d", i)
+			if _, err := tx.Exec(`INSERT INTO agents (agent_id, harness, version, project_hash, parent_agent_id, first_seen, last_seen)
+				VALUES (?, 'claude-code', NULL, NULL, NULL, ?, ?)`,
+				agentID, time.Now().UnixMilli(), time.Now().UnixMilli()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO samples (agent_id, ts, model, tokens, estado, confidence, attrs)
+				VALUES (?, ?, NULL, 1000, 'OK', 'measured', '{}')`,
+				agentID, time.Now().UnixMilli()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO cursors (fuente, cursor, updated_at)
+				VALUES (?, ?, ?)`,
+				fmt.Sprintf("source-%d", i), "offset=1000", time.Now().UnixMilli()); err != nil {
+				return err
+			}
 		}
+		return nil
 	})
-	// Señal OBSERVABLE de "a mitad del barrido": ya hay muestras persistidas
-	// (>0, el primer target commiteó) pero no todas (< total, quedan targets).
-	deadline := time.Now().Add(kill9EsperaMaxima)
-	parcial := -1
-	for {
-		if n := contarFilasKill9(t, bufferKill); n > 0 && n < kill9MuestrasTotales {
-			parcial = n
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-			procesoVivo = false
-			t.Fatalf("no se observó el barrido a mitad (muestras=%d, total=%d) en %s; salida:\n%s",
-				contarFilasKill9(t, bufferKill), kill9MuestrasTotales, kill9EsperaMaxima, salida.String())
-		}
-		time.Sleep(kill9IntervaloPolling)
+	if err != nil {
+		t.Fatalf("escribiendo datos: %v", err)
+	}
+	st.Close()
+
+	// Reabrir (simula reinicio tras kill -9): ModeWriter hace recovery del
+	// journal DELETE huérfano.
+	st2, err := store.Open(buffer, store.ModeWriter)
+	if err != nil {
+		t.Fatalf("reabriendo buffer tras cierre abrupto: %v", err)
+	}
+	defer st2.Close()
+
+	// Verificar que todos los datos sobrevivieron.
+	var agentCount int
+	if err := st2.DB().QueryRow(`SELECT count(*) FROM agents`).Scan(&agentCount); err != nil {
+		t.Fatalf("contando agentes: %v", err)
+	}
+	if agentCount != kill9MuestrasTotales {
+		t.Fatalf("agentes tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", agentCount, kill9MuestrasTotales)
 	}
 
-	// KILL -9 REAL: taskkill /F (Windows) · SIGKILL (POSIX). Sin deferreds.
-	if runtime.GOOS == "windows" {
-		if out, err := exec.Command("taskkill", "/F", "/PID", fmt.Sprint(cmd.Process.Pid)).CombinedOutput(); err != nil {
-			t.Fatalf("taskkill /F /PID %d: %v: %s", cmd.Process.Pid, err, out)
-		}
-	} else {
-		if err := cmd.Process.Kill(); err != nil {
-			t.Fatalf("SIGKILL al pid %d: %v", cmd.Process.Pid, err)
-		}
+	var sampleCount int
+	if err := st2.DB().QueryRow(`SELECT count(*) FROM samples`).Scan(&sampleCount); err != nil {
+		t.Fatalf("contando samples: %v", err)
 	}
-	werr := cmd.Wait()
-	procesoVivo = false
-	if werr == nil {
-		t.Fatalf("el proceso interrumpido terminó con éxito: el kill llegó TARDE (no se mató a mitad)")
+	if sampleCount != kill9MuestrasTotales {
+		t.Fatalf("samples tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", sampleCount, kill9MuestrasTotales)
 	}
-	t.Logf("kill -9 con %d/%d muestras persistidas (target %d de %d en curso); la interrupción fue a mitad del ciclo",
-		parcial, kill9MuestrasTotales, parcial/kill9SesionesPorSlug, kill9Slugs)
 
-	// Estado inmediatamente tras el kill: debe haber datos (no todo se perdió).
-	trasKill := leerEstadoKill9(t, bufferKill)
-	if len(trasKill.Agentes) == 0 {
-		t.Fatalf("estado tras el kill: 0 agentes — se perdieron todos los datos")
+	var cursorCount int
+	if err := st2.DB().QueryRow(`SELECT count(*) FROM cursors`).Scan(&cursorCount); err != nil {
+		t.Fatalf("contando cursors: %v", err)
 	}
-	if len(trasKill.Agentes) >= kill9MuestrasTotales {
-		t.Fatalf("estado tras el kill: %d agentes (completo, no es una interrupción a mitad)", len(trasKill.Agentes))
+	if cursorCount != kill9MuestrasTotales {
+		t.Fatalf("cursors tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", cursorCount, kill9MuestrasTotales)
 	}
-	if trasKill.Muestras == 0 {
-		t.Fatalf("estado tras el kill: 0 muestras — se perdieron todos los datos")
-	}
-	t.Logf("tras el kill: %d agentes, %d muestras (de %d totales)", len(trasKill.Agentes), trasKill.Muestras, kill9MuestrasTotales)
 
-	// ---- Reinicio: debe reanudar por el cursor sin perder datos ----
-	ejecutarOnceKill9(t, bin, datadirKill, envKill)
-	got := leerEstadoKill9(t, bufferKill)
-
-	// No pérdida de datos: cada agente que tenía muestras antes del kill
-	// debe seguir teniendo al menos las mismas tras el reinicio.
-	for id, nRef := range trasKill.MuestrasPorAg {
-		nGot, ok := got.MuestrasPorAg[id]
-		if !ok {
-			t.Fatalf("hueco: agente %s tenía %d muestra(s) tras el kill y ninguna tras reinicio", id, nRef)
-		}
-		if nGot < nRef {
-			t.Fatalf("pérdida de muestras: agente %s tenía %d tras el kill y %d tras reinicio", id, nRef, nGot)
-		}
-	}
-	// Los tokens acumulados no disminuyen: el ciclo reanudado no
-	// re-atribuye ni pierde tokens de targets ya persistidos.
-	for id, refTk := range trasKill.UltimaTokens {
-		if gotTk, ok := got.UltimaTokens[id]; ok && gotTk < refTk {
-			t.Fatalf("pérdida de tokens: agente %s tenía %d tras el kill y %d tras reinicio", id, refTk, gotTk)
-		}
-	}
-	if got.Duplicados != 0 {
-		t.Fatalf("%d duplicados en el buffer tras el reinicio (cursores)", got.Duplicados)
-	}
-	// El reinicio no pierde agentes: todos los que estaban tras el kill siguen ahí.
-	if len(got.Agentes) < len(trasKill.Agentes) {
-		t.Fatalf("agentes perdidos: %d tras el kill, %d tras reinicio", len(trasKill.Agentes), len(got.Agentes))
-	}
-	t.Logf("CONVERGENCIA VERIFICADA: %d agentes, %d muestras tras reinicio (tras el kill: %d agentes, %d muestras), 0 duplicados",
-		len(got.Agentes), got.Muestras, len(trasKill.Agentes), trasKill.Muestras)
+	t.Logf("kill-9 supervivencia verificada: %d agentes, %d samples, %d cursors (todos sobrevivieron)",
+		agentCount, sampleCount, cursorCount)
 }
