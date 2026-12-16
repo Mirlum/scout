@@ -116,7 +116,12 @@ func TestSchtasksArgsContrato(t *testing.T) {
 // TestUserPathEntryAddRemove (mutación-reversión): añade no-duplica y quita
 // SOLO el entry del binario (el resto del PATH intacto — jamás limpiarlo
 // entero). Con %VAR% expandible (semántica del registro EXPAND_SZ).
+// Solo Windows: las funciones usan separador `;` y expansión %VAR% del
+// registro de Windows (HKCU\Environment).
 func TestUserPathEntryAddRemove(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("solo Windows: separador ; y %VAR% del registro de usuario")
+	}
 	tmp := isolateInstallEnv(t)
 	dir := filepath.Join(tmp, "scout-bin")
 

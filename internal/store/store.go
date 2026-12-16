@@ -237,7 +237,7 @@ func Open(path string, mode Mode) (*Store, error) {
 		for _, p := range []string{
 			"busy_timeout(" + fmt.Sprint(busyTimeoutMs) + ")", // §5: 2000 ms
 			"journal_mode(WAL)",        // WAL: lectores concurrentes de la CLI sin bloquear (D5)
-			"synchronous(NORMAL)",      // WAL + NORMAL: durabilidad razonable sin fsync por commit
+			"synchronous(FULL)",        // WAL + FULL: fsync del WAL por commit — un kill -9 (SIGKILL/taskkill) NO debe perder datos commiteados (Encargo 5: durabilidad tras interrupción)
 			"foreign_keys(ON)",         // samples/rollup referencian agents
 			"auto_vacuum(INCREMENTAL)", // §5: incremental_vacuum + auto_vacuum=incremental
 		} {

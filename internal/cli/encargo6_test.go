@@ -21,7 +21,7 @@ import (
 // home → ~, SIN valores de argumentos (se descartan), file:line conservado,
 // tope de tramas.
 func TestRedactStackPolitica62(t *testing.T) {
-	home := t.TempDir() // en test, el home REAL se redacta: usamos el que os.UserHomeDir dé
+	home, _ := os.UserHomeDir() // el home REAL: paniclog.Stack redacts os.UserHomeDir()
 	sintetico := []byte("goroutine 1 [running]:\n" +
 		"main.boom(0xc000123456)\n" +
 		"\t" + home + "/secreto/main.go:9 +0x1e5\n" +
@@ -81,6 +81,7 @@ func TestRedactStackElipsisUnaVez(t *testing.T) {
 // pánico pasa por el redactado — home → ~ y PatternRedact (rutas con usuario
 // doméstico y credenciales; un panic value arbitrario ya no va en claro).
 func TestRedactMessagePolitica62(t *testing.T) {
+	homeReal, _ := os.UserHomeDir()
 	casos := []struct {
 		nombre string
 		in     string
@@ -101,9 +102,9 @@ func TestRedactMessagePolitica62(t *testing.T) {
 		},
 		{
 			nombre: "home del usuario → ~",
-			in:     "boom con la ruta del home " + os.Getenv("USERPROFILE"),
+			in:     "boom con la ruta del home " + homeReal,
 			want:   "~",
-			noWant: os.Getenv("USERPROFILE"),
+			noWant: homeReal,
 		},
 	}
 	for _, c := range casos {

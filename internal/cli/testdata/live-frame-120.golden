@@ -4,10 +4,10 @@ tokens ventana: 15.9k — costo ventana: $0.0123[K
 [K
 SESIÓN       HARNESS   ESTADO                   MOTIVO              CONF      MODELO  TOKENS  COSTO    UBICACIÓN  ÚLTIM…[K
 -----------  --------  -----------------------  ------------------  --------  ------  ------  -------  ---------  ------[K
-mi-proyect…  opencode  OK                       actividad_reciente  medido    qwen3…  11.6k   $0.0123  ~/proyec…  40s[K
-terapp 15g…  opencode  WARNING                  sin procesos vivos  estimado  qwen3…  940     $0.0000  ~/proyec…  1m[K
-└─ planifi…  opencode  OK                       actividad_reciente  medido    qwen3…  3.40k   -        ~/proyec…  1m[K
-proyecto-h…  opencode  UNKNOWN (OK hace 20.0h)  stale               medido    qwen3…  0       -        ~/proyec…  20.0h[K
+mi-proyect…  opencode  OK                       actividad_reciente  medido    qwen3…  11.6k   $0.0123  /work/mi…  40s[K
+terapp 15g…  opencode  WARNING                  sin procesos vivos  estimado  qwen3…  940     $0.0000  /work/te…  1m[K
+└─ planifi…  opencode  OK                       actividad_reciente  medido    qwen3…  3.40k   -        /work/te…  1m[K
+proyecto-h…  opencode  UNKNOWN (OK hace 20.0h)  stale               medido    qwen3…  0       -        /work/pr…  20.0h[K
 [K
 eventos:[K
   hace 4s: terapp 15gxl pasó a WARNING[K

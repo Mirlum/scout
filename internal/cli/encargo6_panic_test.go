@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/mirlum/scout/internal/paths"
 )
 
 // TestPanicoForzadoLogYExit70 (aceptación req 3).
@@ -22,17 +24,34 @@ func TestPanicoForzadoLogYExit70(t *testing.T) {
 	}
 	bin := buildScoutBin(t)
 
-	// Datadir sintético (paths responde al env del binario heredado).
+	// Datadir sintético: el env del binario hijo + el env del test (para
+	// paths.Default() de este proceso) apuntan al mismo tmp. En Linux hay que
+	// fijar XDG_DATA_HOME (sino el datadir es HOME/.local/share/scout, no tmp/scout).
 	tmp := t.TempDir()
-	env := envFilteredFor(map[string]string{
+	overrides := map[string]string{
 		"CGO_ENABLED":       "0",
 		"SCOUT_FORCE_PANIC": "1",
-	})
-	if runtime.GOOS == "windows" {
-		env = append(env, "LOCALAPPDATA="+tmp, "USERPROFILE="+tmp)
-	} else {
-		env = append(env, "HOME="+tmp)
 	}
+	if runtime.GOOS == "windows" {
+		overrides["LOCALAPPDATA"] = tmp
+		overrides["USERPROFILE"] = tmp
+		t.Setenv("LOCALAPPDATA", tmp)
+		t.Setenv("USERPROFILE", tmp)
+	} else {
+		overrides["HOME"] = tmp
+		t.Setenv("HOME", tmp)
+		if runtime.GOOS == "linux" {
+			overrides["XDG_DATA_HOME"] = tmp
+			t.Setenv("XDG_DATA_HOME", tmp)
+		}
+	}
+	env := envFilteredFor(overrides)
+
+	ps, err := paths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(ps.Datadir, "scout.log")
 
 	cmd := exec.Command(bin, "watch")
 	cmd.Env = env
@@ -49,7 +68,6 @@ func TestPanicoForzadoLogYExit70(t *testing.T) {
 	}
 
 	// El sink recibió el pánico (log JSON en <datadir>/scout.log).
-	logPath := filepath.Join(tmp, "scout", "scout.log")
 	b, rerr := os.ReadFile(logPath)
 	if rerr != nil {
 		t.Fatalf("el log del sink no existe (%v): el pánico murió en silencio", rerr)
@@ -84,20 +102,36 @@ func TestPanicoGoroutineDaemonLogYExit70(t *testing.T) {
 	}
 	bin := buildScoutBin(t)
 
-	// Datadir sintético (paths responde al env del binario heredado).
+	// Datadir sintético: el env del binario hijo + el env del test (para
+	// paths.Default() de este proceso) apuntan al mismo tmp.
 	tmp := t.TempDir()
 	// El MENSAJE del pánico lleva material que §6.2 redacta (clave API de
 	// test + ruta de OTRO usuario — no el home, que el home→~ ya cubre).
 	panicMsg := "pánico de test con sk-abcdefgh123456 y C:\\Users\\otrouser\\proyecto\\sec.md"
-	env := envFilteredFor(map[string]string{
+	overrides := map[string]string{
 		"CGO_ENABLED":                "0",
 		"SCOUT_TEST_PANIC_GOROUTINE": panicMsg,
-	})
-	if runtime.GOOS == "windows" {
-		env = append(env, "LOCALAPPDATA="+tmp, "USERPROFILE="+tmp)
-	} else {
-		env = append(env, "HOME="+tmp)
 	}
+	if runtime.GOOS == "windows" {
+		overrides["LOCALAPPDATA"] = tmp
+		overrides["USERPROFILE"] = tmp
+		t.Setenv("LOCALAPPDATA", tmp)
+		t.Setenv("USERPROFILE", tmp)
+	} else {
+		overrides["HOME"] = tmp
+		t.Setenv("HOME", tmp)
+		if runtime.GOOS == "linux" {
+			overrides["XDG_DATA_HOME"] = tmp
+			t.Setenv("XDG_DATA_HOME", tmp)
+		}
+	}
+	env := envFilteredFor(overrides)
+
+	ps, err := paths.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(ps.Datadir, "scout.log")
 
 	cmd := exec.Command(bin, "watch")
 	cmd.Env = env
@@ -116,7 +150,6 @@ func TestPanicoGoroutineDaemonLogYExit70(t *testing.T) {
 
 	// El sink del daemon (ya abierto en <datadir>/scout.log) recibió el
 	// pánico CON el nombre del goroutine y el stack.
-	logPath := filepath.Join(tmp, "scout", "scout.log")
 	b, rerr := os.ReadFile(logPath)
 	if rerr != nil {
 		t.Fatalf("el log del sink no existe (%v): el pánico del goroutine murió en silencio", rerr)

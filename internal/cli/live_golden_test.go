@@ -40,20 +40,20 @@ func vistaGolden(base time.Time) (*StatusView, []eventoVivo) {
 		AgentID: "opencode:opencode.db:ses_dbfe63755ffeLbQHtfB3f5F", Harness: "opencode",
 		Estado: "OK", Reason: "actividad_reciente", Confidence: "measured",
 		Model: "qwen3-coder-30b", TokensWindow: 11_600, CostWindow: 0.0123, HasCost: true,
-		DisplayName: "mi-proyecto b3f5F", WorkDir: "C:/Users/Casa/proyectos/mi-proyecto",
+		DisplayName: "mi-proyecto b3f5F", WorkDir: "/work/mi-proyecto",
 		LastSampleMS: baseMS - 40_000, LastSeenMS: baseMS - 40_000,
 	}
 	terapp := &AgentStatus{
 		AgentID: "opencode:opencode.db:ses_terapp00000ffeLb15gxl", Harness: "opencode",
 		Estado: "WARNING", Reason: "sin procesos vivos", Confidence: "estimated",
 		Model: "qwen3-coder-30b", TokensWindow: 940, CostWindow: 0, HasCost: true,
-		DisplayName: "terapp 15gxl", WorkDir: "C:/Users/Casa/proyectos/terapp",
+		DisplayName: "terapp 15gxl", WorkDir: "/work/terapp",
 		LastSampleMS: baseMS - 90_000, LastSeenMS: baseMS - 90_000,
 		Children: []*AgentStatus{{
 			AgentID: "opencode:opencode.db:ses_hija00000ffeLb7d2c1", Harness: "opencode",
 			Estado: "OK", Reason: "actividad_reciente", Confidence: "measured",
 			Model: "qwen3-coder-30b", TokensWindow: 3_400,
-			DisplayName: "planificador 7d2c1", WorkDir: "C:/Users/Casa/proyectos/terapp",
+			DisplayName: "planificador 7d2c1", WorkDir: "/work/terapp",
 			LastSampleMS: baseMS - 60_000, LastSeenMS: baseMS - 60_000,
 		}},
 	}
@@ -64,7 +64,7 @@ func vistaGolden(base time.Time) (*StatusView, []eventoVivo) {
 		AgentID: "opencode:opencode.db:ses_histrica00ffeLb9f2a1", Harness: "opencode",
 		Estado: "UNKNOWN", Reason: "stale", Confidence: "measured",
 		Model: "qwen3-coder-30b", TokensWindow: 0,
-		DisplayName: "proyecto-historico 9f2a1", WorkDir: "C:/Users/Casa/proyectos/proyecto-historico",
+		DisplayName: "proyecto-historico 9f2a1", WorkDir: "/work/proyecto-historico",
 		PrevEstado:   "OK",
 		LastSampleMS: baseMS - 20*int64(time.Hour.Milliseconds()), LastSeenMS: baseMS - 20*int64(time.Hour.Milliseconds()),
 	}
