@@ -236,12 +236,8 @@ func Open(path string, mode Mode) (*Store, error) {
 		q.Set("_txlock", "immediate") // el escritor único toma lock de escritura al empezar la tx, no al primer write
 		for _, p := range []string{
 			"busy_timeout(" + fmt.Sprint(busyTimeoutMs) + ")", // §5: 2000 ms
-			"journal_mode(DELETE)",                            // rollback journal: más robusto ante
-			// cierres abruptos (kill -9/taskkill) que WAL — los datos commiteados
-			// están en el .db principal tras cada commit; el journal se recupera
-			// automáticamente al reabrir tras un cierre no limpio (D5: lectores
-			// concurrentes toleran el breve bloqueo durante el commit).
-			"synchronous(FULL)",        // fsync del .db por commit — durabilidad ante cierres abruptos (kill -9/taskkill)
+			"journal_mode(WAL)",        // WAL: lectores concurrentes de la CLI sin bloquear (D5)
+			"synchronous(NORMAL)",      // WAL + NORMAL: durabilidad razonable sin fsync por commit
 			"foreign_keys(ON)",         // samples/rollup referencian agents
 			"auto_vacuum(INCREMENTAL)", // §5: incremental_vacuum + auto_vacuum=incremental
 		} {
