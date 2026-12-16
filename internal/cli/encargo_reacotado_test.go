@@ -146,9 +146,9 @@ type estadoKill9 struct {
 
 func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 	t.Helper()
-	st, err := store.Open(buffer, store.ModeReadOnly)
+	st, err := store.Open(buffer, store.ModeWriter)
 	if err != nil {
-		t.Fatalf("abriendo buffer readonly %s: %v", buffer, err)
+		t.Fatalf("abriendo buffer %s: %v", buffer, err)
 	}
 	defer st.Close()
 	e := estadoKill9{
