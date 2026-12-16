@@ -214,6 +214,9 @@ func TestCrashEntreCommitYIngestEsIdempotente(t *testing.T) {
 // el almacén por filas LIMPIO — las filas de ids que ya no existen se
 // borran por la dif (sin entradas huérfanas acumuladas).
 func TestRotacionYFileIdLimpianFilas(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("file-id NTFS y re-derivación de cursor tras delete+recreate son específicos de Windows")
+	}
 	dir := t.TempDir()
 	slugDir := filepath.Join(dir, "p1")
 	if err := os.MkdirAll(slugDir, 0o755); err != nil {

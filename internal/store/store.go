@@ -371,6 +371,13 @@ func (s *Store) init() error {
 			return fmt.Errorf("store: actualizando schema_version tras migración: %w", err)
 		}
 	}
+	// Tras cualquier cierre abrupto (kill -9, taskkill), el WAL puede tener
+	// marcos commiteados que aún no se fusionaron al .db principal (no hubo
+	// cierre limpio con checkpoint). Al abrir en modo writer, forzamos un
+	// checkpoint TRUNCATE para recuperar esos datos. Si falla (WAL vacío,
+	// -shm corrupto, etc.) lo ignoramos: el siguiente ciclo de escritura
+	// reintentará implícitamente.
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return nil
 }
 

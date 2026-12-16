@@ -7,10 +7,12 @@
 package winpath
 
 import (
-	"path/filepath"
 	"strings"
 )
 
 func normalize(p string) string {
-	return filepath.ToSlash(strings.TrimSpace(p))
+	// Siempre convertir backslash a forward slash, independientemente del SO:
+	// filepath.ToSlash en POSIX solo reemplaza os.PathSeparator ('/'), dejando
+	// los '\' intactos, lo que rompería rutas de Windows usadas como claves.
+	return strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
 }
