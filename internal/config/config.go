@@ -252,7 +252,7 @@ func Defaults() Config {
 			HotWindow:         Duration(15 * time.Minute),
 			ReconcileInterval: Duration(60 * time.Second),
 			ReconcileEnabled:  true,
-			Debounce:          Duration(500 * time.Millisecond),
+			Debounce:          Duration(2 * time.Second), // 2s: durante tormenta, más eventos se coalescensen en un solo escaneo
 		},
 		Process: ProcessConfig{Interval: Duration(15 * time.Second)},
 		Retention: RetentionConfig{
