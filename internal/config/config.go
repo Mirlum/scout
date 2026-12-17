@@ -269,7 +269,7 @@ func Defaults() Config {
 			RSSMaxMB:        50,
 			RSSOnceMaxMB:    46,
 			CPUIdlePercent:  1.0,
-			CPUStormPercent: 2.0,
+			CPUStormPercent: 3.0,
 			RSSMargin:       1.25,
 			CPUMarginPoints: 0.5,
 		},
