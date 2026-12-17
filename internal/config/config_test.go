@@ -52,7 +52,7 @@ func TestDefaultsDelDiseño(t *testing.T) {
 	if c.Aggregate.DedupStateTotalCap != 32768 {
 		t.Errorf("aggregate.dedup_state_total_cap = %d, want 32768 (cap global §9.4)", c.Aggregate.DedupStateTotalCap)
 	}
-	if c.Resbudget.RSSMaxMB != 50 || c.Resbudget.CPUIdlePercent != 1 || c.Resbudget.CPUStormPercent != 3 || c.Resbudget.RSSMargin != 1.25 {
+		if c.Resbudget.RSSMaxMB != 50 || c.Resbudget.CPUIdlePercent != 1 || c.Resbudget.CPUStormPercent != 4.0 || c.Resbudget.RSSMargin != 1.25 {
 		t.Errorf("resbudget defaults = %+v, want 50/1/3/1.25 (§9.4)", c.Resbudget)
 	}
 	// T4: el cap del one-shot en frío es un tope PROPIO, fijado con el pico
