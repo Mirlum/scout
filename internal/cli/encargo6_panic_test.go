@@ -95,7 +95,8 @@ func TestPanicoForzadoLogYExit70(t *testing.T) {
 // proceso muere con exit 2 stderr-only. Con el wrapper (conRecover →
 // panicDeGoroutine): mensaje REDACTADO (§6.2) a stderr + al log del sink del
 // daemon y exit 70. Gancho de test: SCOUT_TEST_PANIC_GOROUTINE (mismo
-// patrón que SCOUT_FORCE_PANIC de main).
+// pattern as SCOUT_FORCE_PANIC of main). The goroutine of the event path
+// is "watcher events" (the watcher handler runs in its own goroutine).
 func TestPanicoGoroutineDaemonLogYExit70(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compila el binario real: corto")
@@ -157,7 +158,7 @@ func TestPanicoGoroutineDaemonLogYExit70(t *testing.T) {
 	linea := string(b)
 	for _, want := range []string{
 		`"level":"ERROR"`,
-		"pánico no recuperado en el goroutine consumeEvents",
+		"pánico no recuperado en el goroutine watcher events",
 		"daemon.go:", // file:line de la trama reducida del stack (§6.2)
 		"[redacted]", // la clave API del mensaje
 		`C:\\Users\\[redacted-user]\\proyecto\\sec.md`, // la ruta (JSON-escapada)

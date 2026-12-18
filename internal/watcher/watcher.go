@@ -82,6 +82,21 @@ type NOFILEStatus struct {
 	N_A    bool // plataforma sin RLIMIT_NOFILE (Windows)
 }
 
+// eventBufferSize is the size of the fsnotify events channel.
+//
+// The fsnotify channel is UNBUFFERED by default on inotify/kqueue (0) and
+// holds 50 slots on Windows. With an unbuffered channel every event is a
+// BLOCKING handoff between the fsnotify reader goroutine and the watcher
+// loop: one thread park/unpark per event. Under an event storm that wake-up
+// was the biggest CPU item of the daemon (§9.4/R9). With a buffered channel
+// the reader pushes without blocking and the watcher drains the events in
+// batches: the wake-up goes from one per event to one per batch.
+//
+// The buffer bounds the memory (every event carries its path) and NO event
+// is lost: fsnotify BLOCKS on send when the channel is full (it does not
+// drop).
+const eventBufferSize = 1024
+
 // Watcher vigila los roots por directorios con hot set + reconciliación.
 type Watcher struct {
 	cfg    Config
@@ -96,6 +111,13 @@ type Watcher struct {
 	hot     map[string]time.Time // objetivo (dir abs) → última actividad conocida
 	watched map[string]struct{}  // objetivos actualmente en fsnotify (además de los roots)
 	closed  bool
+	// handler: the callback that receives the events INLINE, in the
+	// watcher's own goroutine. With a handler the events are NOT delivered
+	// through the Events() channel: the consumer does not need a second
+	// goroutine, and the channel handoff that wakes an OS thread on every
+	// event disappears (the biggest CPU item of the daemon under an event
+	// storm, §9.4).
+	handler func(Event)
 }
 
 // New construye el watcher. En POSIX sube RLIMIT_NOFILE soft→hard al
@@ -111,7 +133,7 @@ func New(cfg Config, roots []Root, log *slog.Logger) (*Watcher, error) {
 		// daemon sigue vivo (doctor lo reporta, paso 5; los manifiestos con
 		// rutas nuevas aparecen al rearrancar).
 		log.Warn("watcher: sin roots que vigilar (ningún harness con datos en este OS)")
-		fsw, err := fsnotify.NewWatcher()
+		fsw, err := fsnotify.NewBufferedWatcher(eventBufferSize)
 		if err != nil {
 			return nil, fmt.Errorf("watcher: fsnotify: %w", err)
 		}
@@ -141,7 +163,11 @@ func New(cfg Config, roots []Root, log *slog.Logger) (*Watcher, error) {
 			log.Info("RLIMIT_NOFILE", "soft", nofile.Soft, "hard", nofile.Hard, "raised", nofile.Raised)
 		}
 	}
-	fsw, err := fsnotify.NewWatcher()
+	// The events channel is BUFFERED (see eventBufferSize): the fsnotify
+	// reader goroutine pushes without blocking and the watcher loop drains
+	// the events in batches — a thread park/unpark per event was the
+	// dominant CPU cost of the daemon under an event storm (§9.4/R9).
+	fsw, err := fsnotify.NewBufferedWatcher(eventBufferSize)
 	if err != nil {
 		return nil, fmt.Errorf("watcher: fsnotify: %w", err)
 	}
@@ -190,6 +216,19 @@ func (w *Watcher) HotSet() []string {
 // Events es el canal de eventos (buffered; en desbordamiento se descarta con
 // log — la reconciliación lenta es la red de seguridad, D2).
 func (w *Watcher) Events() <-chan Event { return w.events }
+
+// SetHandler registra el callback que recibe los eventos EN LÍNEA, en el
+// goroutine del watcher. Con handler, los eventos NO se entregan por el canal
+// Events(): el consumidor no necesita un segundo goroutine, y el traspaso de
+// canal que despierta un hilo del SO en cada evento desaparece (§9.4).
+//
+// El handler se llama SIN el lock del watcher: el consumidor puede llamar
+// back al watcher (hot set) sin riesgo de deadlock.
+func (w *Watcher) SetHandler(h func(Event)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.handler = h
+}
 
 // Targets devuelve los objetivos de escaneo de un root (D9/§3.3):
 //   - sqlite_table_scan: el root mismo (contiene el .db);
@@ -395,20 +434,31 @@ func (w *Watcher) demote(target string) {
 	delete(w.watched, target)
 }
 
-// emit encola el evento sin bloquear (el daemon tiene su propio ritmo; un
-// drop se compensa con la reconciliación lenta, D2).
+// emit delivers the event without blocking (the daemon has its own pace; a
+// drop is covered by the slow reconciliation, D2). With a registered handler
+// the event is delivered INLINE (same goroutine): the consumer does not need
+// a goroutine of its own per event.
 func (w *Watcher) emit(ev Event) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed {
+		w.mu.Unlock()
 		return
 	}
-	select {
-	case w.events <- ev:
-	default:
+	h := w.handler
+	if h == nil {
+		select {
+		case w.events <- ev:
+			w.mu.Unlock()
+			return
+		default:
+		}
+		w.mu.Unlock()
 		w.log.Warn("watcher: canal de eventos lleno — evento descartado (la reconciliación lo recupera, D2)",
 			"kind", ev.Kind)
+		return
 	}
+	w.mu.Unlock()
+	h(ev)
 }
 
 // activityOf mide la actividad más reciente de un objetivo (mtime más nuevo

@@ -55,8 +55,8 @@ type Daemon struct {
 	budget    aggregate.Budget
 	baselines map[string]aggregate.Cumulative
 
-	// cursors: los cursors del buffer en memoria (§9.4). El daemon es el
-	// ÚNICO escritor de la tabla (C2: un daemon por usuario; la CLI abre el
+	// cursorMu serializa la caché de cursors (§9.4). El daemon es el ÚNICO
+	// escritor de la tabla (C2: un daemon por usuario; la CLI abre el
 	// buffer en solo lectura), así que la caché se carga UNA vez al
 	// arrancar y se actualiza con las filas que el propio daemon escribe.
 	//
@@ -65,6 +65,13 @@ type Daemon struct {
 	// eventos (la sentencia se compilaba de nuevo en cada llamada).
 	cursorMu sync.Mutex
 	cursors  map[string]store.CursorRow
+
+	// pending: the scans waiting for the debounce window, coalesced per
+	// target (P4). The watcher handler fills them from ITS goroutine; the
+	// debounce timer scans them all in a single pass.
+	pendMu       sync.Mutex
+	pend         map[string]*scanJob
+	debounceTime *time.Timer
 
 	// host es el host_id de meta (§5, sync futuro; v1.6: agent_locations.host).
 	host string
@@ -258,13 +265,23 @@ func Run(ctx context.Context, opts Options) error {
 		return nil
 	}
 
+	// The handler is registered BEFORE the watcher starts: the watcher calls
+	// it INLINE (its own goroutine), so the daemon does not need a second
+	// goroutine with a channel in between — every channel handoff wakes an
+	// OS thread, and under an event storm that wake-up was the biggest CPU
+	// item of the daemon (§9.4/R9).
+	w.SetHandler(func(ev watcher.Event) {
+		// The handler runs in the watcher goroutine: the panic policy is the
+		// daemon's one (§6.2 + exit 70).
+		d.conRecover("watcher event handler", func() { d.onWatcherEvent(ctx, ev) })
+	})
 	w.Start(ctx)
 	// Ritmo EVENTO-dirigido (§1.1 principio 2): actividad del FS → escaneo
 	// inmediato de la fuente afectada; el tick de reconciliación queda como
 	// red de seguridad (D2), no como mecanismo primario.
 	// Encargo 6 (revisión): con recover del pánico — el defer de main NO
 	// corre para un goroutine (panicDeGoroutine: política §6.2 + exit 70).
-	go d.conRecover("consumeEvents", func() { d.consumeEvents(ctx) })
+	go d.conRecover("watcher events", func() { d.eventBridge(ctx) })
 
 	// Señales: shutdown limpio (SIGINT/SIGTERM; Windows: CTRL+C por consola).
 	ctx, cancel := context.WithCancel(ctx)
@@ -381,70 +398,73 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 	return t
 }
 
-// consumeEvents reacciona a los eventos del watcher (§1.1 principio 2) con un
-// COALESCER por target (P4): cada evento marca su escaneo como pendiente y un
-// temporizador (watcher.debounce, default 500 ms) flushed TODO lo pendiente
-// en UNA pasada. Sin coalescer, una ráfaga de eventos del -wal de opencode
-// (un evento por transacción) dispararía un escaneo completo de 78 MB por
-// evento y rompería el presupuesto <2% CPU bajo tormenta (§9.4/R9). Los
-// targets distintos se escanean una vez cada uno; un fallo puntual no aborta
-// el daemon: la reconciliación reintenta.
-func (d *Daemon) consumeEvents(ctx context.Context) {
-	debounce := d.cfg.Watcher.Debounce.D()
-	var (
-		mu    sync.Mutex
-		pend  = map[string]scanJob{}
-		timer *time.Timer
-	)
-	flush := func() {
-		mu.Lock()
-		jobs := pend
-		pend = map[string]scanJob{}
-		timer = nil
-		mu.Unlock()
-		// El callback del AfterFunc corre en SU PROPIA pila (creada por el
-		// runtime): mismo recover que el resto de goroutines de larga vida
-		// (Encargo 6, revisión) — el escaneo del flush es donde ocurrió la
-		// regresión del pánico intermitente que motivó stopMu.
-		d.conRecover("flush del debounce (escaneo por evento)", func() {
-			d.escanearPendientes(ctx, jobs)
-		})
+// onWatcherEvent reacts to the watcher events (§1.1 principle 2) with a
+// COALESCING per target (P4): every event marks its scan as pending and a
+// timer (watcher.debounce, default 500 ms) flushes EVERYTHING pending in ONE
+// pass. Without coalescing, a burst of events from the opencode -wal (one
+// event per transaction) would trigger a full 78 MB scan per event and break
+// the <2 % CPU budget under a storm (§9.4/R9). Distinct targets are scanned
+// once each; a single failure does not abort the daemon: the reconciliation
+// retries.
+//
+// The watcher calls this handler INLINE, from ITS goroutine: there is no
+// second goroutine with a channel in between. Every channel handoff wakes an
+// OS thread, and under an event storm that wake-up was the biggest CPU item
+// of the daemon (§9.4/R9).
+func (d *Daemon) onWatcherEvent(ctx context.Context, ev watcher.Event) {
+	j, ok := d.jobDeEvento(ev)
+	if !ok {
+		return
 	}
-	// Gancho de TEST (Encargo 6, revisión — mismo patrón que
-	// SCOUT_FORCE_PANIC en main): fuerza un pánico DENTRO de este
-	// goroutine para verificar el recover del goroutine (el defer de main NO
-	// lo cubre). Jamás se documenta como uso general.
+	d.pendMu.Lock()
+	if d.pend == nil {
+		d.pend = map[string]*scanJob{}
+	}
+	if prev, ok := d.pend[j.key]; ok {
+		// Same target: the reported sources are ACCUMULATED (the coalesced
+		// scan covers all of them), not replaced.
+		prev.addFiles(j)
+	} else {
+		job := j
+		d.pend[j.key] = &job
+	}
+	// The FIRST event arms the timer; the ones that arrive inside the
+	// window only accumulate the target (coalescing, P4).
+	if d.cfg.Watcher.Debounce.D() > 0 && d.debounceTime == nil {
+		d.debounceTime = time.AfterFunc(d.cfg.Watcher.Debounce.D(), func() { d.flushPending(ctx) })
+	}
+	d.pendMu.Unlock()
+}
+
+// flushPending scans EVERYTHING pending (the debounce window, P4).
+func (d *Daemon) flushPending(ctx context.Context) {
+	d.pendMu.Lock()
+	jobs := d.pend
+	d.pend = map[string]*scanJob{}
+	d.debounceTime = nil
+	d.pendMu.Unlock()
+	// El callback del AfterFunc corre en SU PROPIA pila (creada por el
+	// runtime): mismo recover que el resto de goroutines de larga vida
+	// (Encargo 6, revisión) — el escaneo del flush es donde ocurrió la
+	// regresión del pánico intermitente que motivó stopMu.
+	d.conRecover("flush del debounce (escaneo por evento)", func() {
+		d.escanearPendientes(ctx, jobs)
+	})
+}
+
+// eventBridge keeps a daemon goroutine for the event path: the watcher
+// calls the handler in its own goroutine, so the panic test hook (Encargo 6)
+// lives here — a panic in a daemon goroutine must be recovered by the daemon
+// (redacted message + stack, exit 70).
+func (d *Daemon) eventBridge(ctx context.Context) {
+	// TEST hook (Encargo 6, revision — same pattern as SCOUT_FORCE_PANIC in
+	// main): forces a panic INSIDE this goroutine to check the goroutine
+	// recover (the defer of main does NOT cover it). It is never documented
+	// as general use.
 	if msg := os.Getenv("SCOUT_TEST_PANIC_GOROUTINE"); msg != "" {
 		panic(msg)
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case ev, ok := <-d.watcher.Events():
-			if !ok {
-				return
-			}
-			j, ok := d.jobDeEvento(ev)
-			if !ok {
-				continue
-			}
-			mu.Lock()
-			if prev, ok := pend[j.key]; ok {
-				// Mismo target: se ACUMULAN las fuentes reportadas (el
-				// escaneo coalescido cubre todas), no se reemplazan.
-				prev.addFiles(j)
-			} else {
-				pend[j.key] = j
-			}
-			// El PRIMER evento arma el temporizador; los que llegan dentro
-			// de la ventana solo acumulan el target (coalescer, P4).
-			if debounce > 0 && timer == nil {
-				timer = time.AfterFunc(debounce, flush)
-			}
-			mu.Unlock()
-		}
-	}
+	<-ctx.Done()
 }
 
 // scanJob es un escaneo pendiente (coalescido por target, P4).
@@ -536,7 +556,7 @@ func (d *Daemon) jobDeEvento(ev watcher.Event) (scanJob, bool) {
 // escanearPendientes ejecuta los escaneos coalescidos de un flush. Se
 // serializa con el cleanup (stopMu): un flush que llega tarde al shutdown
 // termina ANTES de que cleanup cierre y nil-ee el store/log.
-func (d *Daemon) escanearPendientes(ctx context.Context, jobs map[string]scanJob) {
+func (d *Daemon) escanearPendientes(ctx context.Context, jobs map[string]*scanJob) {
 	d.stopMu.Lock()
 	defer d.stopMu.Unlock()
 	if d.store == nil {
