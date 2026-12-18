@@ -110,6 +110,71 @@ func TestDeteccionPorEventos(t *testing.T) {
 	}
 }
 
+// TestEventoInformaElArchivoAfectado (§9.4 budget): the event carries the
+// FILE that changed, relative to the scan target. The daemon uses it to
+// scan ONLY that source instead of the whole target dir — re-scanning the
+// dir on every event was the storm amplification (the untouched sources of
+// the dir were stat'ed, opened and closed for nothing).
+//
+// The event about a DIRECTORY keeps File empty: the caller must scan the
+// whole target (a new dir can hold sources nobody reported yet).
+func TestEventoInformaElArchivoAfectado(t *testing.T) {
+	root := t.TempDir()
+	slug := mkTree(t, root, "proyecto", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
+	uuidDir := filepath.Join(slug, "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
+	nested := filepath.Join(uuidDir, "subagents")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(slug, "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl")
+	if err := os.WriteFile(transcript, []byte("{\"type\":\"assistant\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(nested, "agent-2c8e4d55.jsonl")
+	if err := os.WriteFile(sub, []byte("{\"type\":\"assistant\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := New(Config{HotWindow: time.Minute, ReconcileEnabled: false}, jsonlRoot(root), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.Start(ctx)
+	w.Reconcile(time.Now())
+
+	// A FILE of the target: the event names it.
+	w.onFSEvent(fsnotify.Event{Name: transcript, Op: fsnotify.Write})
+	ev := waitForEvent(t, w, func(e Event) bool { return e.Kind == OpWrite })
+	if ev.Rel != "proyecto" {
+		t.Fatalf("event rel = %q, want the target %q", ev.Rel, "proyecto")
+	}
+	if ev.File != "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl" {
+		t.Fatalf("event file = %q, want the transcript name", ev.File)
+	}
+
+	// A NESTED file (the subagent transcript): the rel is relative to the
+	// TARGET (the slug dir), not to the root.
+	w.onFSEvent(fsnotify.Event{Name: sub, Op: fsnotify.Write})
+	ev = waitForEvent(t, w, func(e Event) bool { return e.Kind == OpWrite && e.File != "" && strings.Contains(e.File, "subagents") })
+	if ev.File != "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d/subagents/agent-2c8e4d55.jsonl" {
+		t.Fatalf("event file = %q, want the subagent rel inside the target", ev.File)
+	}
+
+	// A DIRECTORY: the whole target must be scanned (File empty).
+	otro := filepath.Join(root, "proyecto-2")
+	if err := os.MkdirAll(otro, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.onFSEvent(fsnotify.Event{Name: otro, Op: fsnotify.Create})
+	ev = waitForEvent(t, w, func(e Event) bool { return e.Kind == OpCreate && e.Rel == "proyecto-2" })
+	if ev.File != "" {
+		t.Fatalf("event file = %q, want \"\" (a directory event needs the whole target)", ev.File)
+	}
+}
+
 // TestEventoDirAnidadoReduceAlTarget (regresión R1): un dir ANIDADO bajo un
 // root de jsonl (p. ej. <uuid>/subagents de claude-code, con el transcript del
 // subagente YA dentro) se emite con el rel del dir de PRIMER nivel (targetOf),

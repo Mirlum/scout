@@ -47,6 +47,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,11 @@ import (
 	"github.com/mirlum/scout/internal/paths"
 	"github.com/mirlum/scout/internal/store"
 )
+
+// ventanasCPUN: number of consecutive windows in which a scenario's CPU is
+// measured; the verdict uses the MEDIAN of their averages (a periodic
+// daemon tick lands in one window only — see cpuMediana).
+const ventanasCPUN = 5
 
 // TestMain enruta el modo storm-writer (escritor de tormenta en subproceso
 // separado: su coste NO es parte del presupuesto — es el generador de carga).
@@ -207,15 +213,29 @@ func childEnv(home string) map[string]string {
 	return env
 }
 
-// writeTestConfig escribe la config del test: reconciliación OFF (ventanas
-// limpias de reposo/tormenta), log a error, debounce P4 con su default.
+// writeTestConfig writes the test config: watcher reconciliation ENABLED
+// with a LONG interval (10 min), log at error level, P4 debounce with its
+// default.
+//
+// WHY reconciliation enabled: the watcher only watches a project dir
+// (slug) when it PROMOTES it (hot set, R11). With the reconciliation off,
+// the slug dirs were NEVER promoted → the storm events did NOT reach the
+// daemon → scenario B measured the daemon's background noise (a WAL
+// checkpoint that landed in the window), NOT a storm: the storm coverage
+// of the budget was EMPTY. With the reconciliation enabled (as in
+// production) the promotion happens in the initial reconcile and the
+// storm really arrives.
+//
+// The 10 min interval keeps the measurement windows clean: the initial
+// reconcile (the one that promotes) happens at startup, and the periodic
+// one does not land inside the 15 s windows.
 func writeTestConfig(t *testing.T, home string) {
 	t.Helper()
 	cfgDir := filepath.Join(home, ".config", "scout")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	toml := "[watcher]\nreconcile_enabled = false\n[log]\nlevel = \"error\"\n"
+	toml := "[watcher]\nreconcile_enabled = true\nreconcile_interval = \"10m\"\n[log]\nlevel = \"error\"\n"
 	if err := os.WriteFile(filepath.Join(cfgDir, "scout.toml"), []byte(toml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -373,9 +393,65 @@ type residente struct {
 	salida  *bytes.Buffer
 }
 
-// arrancarResidente lanza `<bin> watch` (residente; configExtra opcional vía
-// --config) y espera su primer ciclo. Registra cleanup: si el test muere, el
-// hijo no queda vivo bloqueando buffers/binario.
+// esperarQuieto waits until the buffer stops growing: the daemon finished
+// its startup work (first cycle + the watcher promotion flush after the
+// initial reconcile). Without this wait, that work lands inside the idle
+// window and pollutes the baseline with work that is NOT idle.
+func esperarQuieto(t *testing.T, ps paths.PathSet, quieto time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	ultimo := bufferSamples(ps)
+	estable := time.Now()
+	for time.Now().Before(deadline) {
+		time.Sleep(500 * time.Millisecond)
+		n := bufferSamples(ps)
+		if n != ultimo {
+			ultimo = n
+			estable = time.Now()
+			continue
+		}
+		if time.Since(estable) >= quieto {
+			return
+		}
+	}
+	t.Fatalf("the daemon did not settle within 2 min (samples=%d): the startup work pollutes the window", ultimo)
+}
+
+// cpuMediana measures the child's CPU over N consecutive windows and
+// returns the MEDIAN of their averages (every window stays in the log for
+// audit).
+//
+// WHY the median and not the average: the daemon has periodic ticks (the
+// WAL checkpoint every 60 s) whose cost lands in ONE window; the average
+// charged that spike to the whole window and the verdict depended on
+// whether the tick landed inside or outside it (the measured value jumped
+// between 0.00 % and 2.40 % for the SAME code — the test was bimodal, not
+// the daemon noisy). The median of 5 windows discards the outlier: the
+// verdict measures the SCENARIO (idle / storm), not a tick.
+func cpuMediana(t *testing.T, s *ChildSampler, ventana time.Duration, n int) (float64, []float64) {
+	t.Helper()
+	medidas := make([]float64, 0, n)
+	for i := 0; i < n; i++ {
+		mark, err := s.CPUMark()
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(ventana)
+		avg, err := s.CPUWindowAvg(mark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		medidas = append(medidas, avg)
+	}
+	orden := append([]float64(nil), medidas...)
+	sort.Float64s(orden)
+	return orden[len(orden)/2], medidas
+}
+
+// arrancarResidente starts the real daemon (`<bin> watch`, resident mode;
+// configExtra is an optional --config path) and waits for its first cycle.
+// It registers the cleanup: if the test dies, the child does not stay alive
+// holding the buffer/binary.
 func arrancarResidente(t *testing.T, bin, home string, ps paths.PathSet, sesiones int, configExtra string) *residente {
 	t.Helper()
 	args := []string{"watch"}
@@ -461,16 +537,11 @@ func medirBase(t *testing.T, bin string, idle time.Duration, slugs, lineas int) 
 		rssMin = max(rssMin, peak)
 	}
 	res := arrancarResidente(t, bin, minHome, psMin, 1, "")
+	// The daemon finishes its startup work (cycle + promotion flush): wait
+	// until the buffer settles before measuring the idle CPU.
+	esperarQuieto(t, psMin, 2*time.Second)
 	time.Sleep(2 * time.Second) // settle: régimen permanente, no el arranque
-	mark, err := res.sampler.CPUMark()
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(idle)
-	cpuIdle, err := res.sampler.CPUWindowAvg(mark)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cpuIdle, _ := cpuMediana(t, res.sampler, idle/ventanasCPUN, ventanasCPUN)
 	res.detener()
 
 	// (d) MEDIA ESCALA: base del margen relativo de RSS (½ del árbol grande).
@@ -524,6 +595,12 @@ func TestResourceBudget(t *testing.T) {
 	// tras consolidación.)
 	ciclos := intEnv("SCOUT_RESBUDGET_CYCLES", 3)
 	onceLimit := durEnv("SCOUT_RESBUDGET_ONCE_LIMIT", 5*time.Minute)
+	// CPU measurement windows: each scenario is split into consecutive
+	// windows and the MEDIAN of their averages is taken (a periodic daemon
+	// tick —e.g. the WAL checkpoint— lands in one window only and must not
+	// decide the verdict; see cpuMediana).
+	ventanaCPU := idleDur / ventanasCPUN
+	ventanaStorm := stormDur / ventanasCPUN
 	if os.Getenv("SCOUT_RESBUDGET_FULL") != "" {
 		idleDur, stormDur = 60*time.Second, 120*time.Second
 	}
@@ -600,24 +677,23 @@ func TestResourceBudget(t *testing.T) {
 
 	// ---- Residente para reposo (C) y tormenta (B) ----
 	res := arrancarResidente(t, bin, home, ps, sesionesTotal, "")
+	// The daemon finishes its startup work (first cycle + the watcher
+	// promotion flush after the initial reconcile): wait until the buffer
+	// settles BEFORE measuring the idle window — otherwise that work lands
+	// inside the idle window and pollutes the baseline.
+	esperarQuieto(t, ps, 2*time.Second)
 
 	// ---- Escenario C: reposo (§9.4.3): sin eventos → CPU casi nula, RSS estable ----
 	// Ventana REAL de CPU (Times dentro de la ventana, tras settle): el
-	// primer ciclo es trabajo real y no se le atribuye al reposo.
+	// primer ciclo es trabajo real y no se le atribuye al reposo. The
+	// duration is split into consecutive windows and the MEDIAN of their
+	// averages is taken (a periodic tick lands in one window only).
 	time.Sleep(3 * time.Second) // settle: régimen permanente
-	markIdle, err := res.sampler.CPUMark()
-	if err != nil {
-		t.Fatal(err)
-	}
 	rssIdle0, err := res.sampler.RSSMB()
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(idleDur)
-	avgIdle, err := res.sampler.CPUWindowAvg(markIdle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	avgIdle, ventanasIdle := cpuMediana(t, res.sampler, ventanaCPU, ventanasCPUN)
 	rssIdle1, err := res.sampler.RSSMB()
 	if err != nil {
 		t.Fatal(err)
@@ -625,8 +701,8 @@ func TestResourceBudget(t *testing.T) {
 	peakIdle := res.sampler.PeakRSSMB()
 	globalPeak = max(globalPeak, peakIdle)
 	deltaIdle := rssIdle1 - rssIdle0
-	t.Logf("C reposo %s: cpu=%.2f%% (base %.2f%%), rss %.1f → %.1f MB (delta %.2f MB)",
-		idleDur, avgIdle, base.CPUIdlePct, rssIdle0, rssIdle1, deltaIdle)
+	t.Logf("C reposo %s: cpu=%.2f%% (median of %d windows of %s: %v, base %.2f%%), rss %.1f → %.1f MB (delta %.2f MB)",
+		idleDur, avgIdle, ventanasCPUN, ventanaCPU, ventanasIdle, base.CPUIdlePct, rssIdle0, rssIdle1, deltaIdle)
 	assertDual(t, Assertion{
 		Scenario: "escenario C: reposo sin eventos", Metric: "cpu_avg_percent", Unit: "%",
 		Measured: avgIdle, Base: base.CPUIdlePct, MarginPoints: caps.CPUMarginPoints,
@@ -638,19 +714,20 @@ func TestResourceBudget(t *testing.T) {
 
 	// ---- Escenario B: tormenta de eventos con debounce P4 activo (§9.4.2) ----
 	// El escritor corre en SU PROPIO subproceso (generador de carga, no
-	// presupuesto); el ChildSampler mide SOLO al daemon, y la CPU es la
-	// ventana de la tormenta (no la vida del residente).
-	markStorm, err := res.sampler.CPUMark()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// presupuesto); el ChildSampler mide SOLO al daemon, and the CPU is the
+	// MEDIAN of the storm windows (not the resident's whole life).
+	//
+	// The writer runs IN PARALLEL with the measurement: if it finished
+	// first, the last window would measure idle and the median would hide
+	// it.
 	writerCtx, writerCancel := context.WithTimeout(context.Background(), stormDur+time.Minute)
 	defer writerCancel()
 	writer := exec.CommandContext(writerCtx, os.Args[0])
 	writer.Env = envFiltered(map[string]string{
 		"SCOUT_RESBUDGET_MODE":      "storm-writer",
 		"SCOUT_RESBUDGET_STORM_DIR": filepath.Join(home, ".claude", "projects"),
-		"SCOUT_RESBUDGET_STORM":     stormDur.String(),
+		// + one window: the storm covers EVERY measured window.
+		"SCOUT_RESBUDGET_STORM": (stormDur + ventanaStorm).String(),
 	})
 	var writerOut bytes.Buffer
 	writer.Stdout = &writerOut
@@ -658,17 +735,14 @@ func TestResourceBudget(t *testing.T) {
 	if err := writer.Start(); err != nil {
 		t.Fatalf("escritor de tormenta: %v", err)
 	}
+	avgStorm, ventanasStorm := cpuMediana(t, res.sampler, ventanaStorm, ventanasCPUN)
 	if werr := writer.Wait(); werr != nil {
 		t.Fatalf("escritor de tormenta: %v\n%s", werr, writerOut.String())
 	}
-	avgStorm, err := res.sampler.CPUWindowAvg(markStorm)
-	if err != nil {
-		t.Fatal(err)
-	}
 	peakStorm := res.sampler.PeakRSSMB()
 	globalPeak = max(globalPeak, peakStorm)
-	t.Logf("B tormenta %s: cpu=%.2f%% (cap %.1f%%, base reposo del mismo daemon %.2f%%), rss_peak=%.1f MB",
-		stormDur, avgStorm, caps.CPUStormPercent, avgIdle, peakStorm)
+	t.Logf("B tormenta %s: cpu=%.2f%% (median of %d windows of %s: %v, cap %.1f%%, idle base of the same daemon %.2f%%), rss_peak=%.1f MB",
+		stormDur, avgStorm, ventanasCPUN, ventanaStorm, ventanasStorm, caps.CPUStormPercent, avgIdle, peakStorm)
 	assertDual(t, Assertion{
 		Scenario: "escenario B: tormenta de eventos (debounce P4)", Metric: "cpu_avg_percent", Unit: "%",
 		Measured: avgStorm, Base: avgIdle, MarginPoints: caps.CPUMarginPoints,

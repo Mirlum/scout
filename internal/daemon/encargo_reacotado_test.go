@@ -160,7 +160,7 @@ func TestCrashEntreCommitYIngestEsIdempotente(t *testing.T) {
 	now := time.Now()
 
 	// PASADA 1: muestras+cursor commiteados; el lote de dedup aterrizado.
-	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now); err != nil {
+	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	tok1 := rollupTokensDe(t, st) // 4 turnos × 15 = 60
@@ -187,7 +187,7 @@ func TestCrashEntreCommitYIngestEsIdempotente(t *testing.T) {
 	// rollup NO crece (sin duplicados).
 	d.dedup = aggregate.NewDedupStateStore(st, "",
 		config.Defaults().Aggregate.DedupStateCap, config.Defaults().Aggregate.DedupStateTotalCap)
-	if n, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now); err != nil {
+	if n, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now, false, nil); err != nil {
 		t.Fatal(err)
 	} else if n != 1 {
 		t.Fatalf("pasada 2 produjo %d muestras, want 1 (una por sesión por pasada)", n)
@@ -200,7 +200,7 @@ func TestCrashEntreCommitYIngestEsIdempotente(t *testing.T) {
 	// (los 4 turnos viejos ya contados NO se re-atribuyen): 60 + 2×15 = 90.
 	escribirTranscript(t, filepath.Join(slugDir, fuenteRel),
 		[]string{"msg-a", "msg-b", "msg-c", "msg-d", "msg-e", "msg-f"})
-	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now); err != nil {
+	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if tok := rollupTokensDe(t, st); tok != 90 {
@@ -230,7 +230,7 @@ func TestRotacionYFileIdLimpianFilas(t *testing.T) {
 	now := time.Now()
 
 	// PASADA 1: 4 ids en el almacén.
-	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now); err != nil {
+	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	fuente := fuenteSegura(d.key, "p1") + "/" + nombre
@@ -249,7 +249,7 @@ func TestRotacionYFileIdLimpianFilas(t *testing.T) {
 	// ROTACIÓN (H1): el transcript se REESCRIBE más pequeño que el cursor →
 	// reset del estado → la dif borra las filas de ids que ya no existen.
 	escribirTranscript(t, ruta, []string{"msg-a", "msg-b"})
-	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now); err != nil {
+	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	stR2, _ := d.dedup.State(fuente)
@@ -268,7 +268,7 @@ func TestRotacionYFileIdLimpianFilas(t *testing.T) {
 		t.Fatal(err)
 	}
 	escribirTranscript(t, ruta, []string{"msg-x", "msg-y", "msg-z"})
-	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now); err != nil {
+	if _, err := d.cicloJSONLTarget(ctx, d.pipelines[0], slugDir, now, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	stR3, _ := d.dedup.State(fuente)

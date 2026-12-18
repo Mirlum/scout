@@ -37,6 +37,13 @@ import (
 // fxDocDir: fixtures documentales de claude-code desde este paquete.
 var fxDocDir = filepath.Join("..", "..", "..", "testdata", "fixtures", "claude-code", "0.0.0-doc")
 
+// stateLookup adapts a map of accumulated states to the CALLBACK form of
+// JSONLScanOptions.States (the parser asks for a state only when it needs
+// it — §9.4).
+func stateLookup(states map[string]*JSONLSourceState) func(string) *JSONLSourceState {
+	return func(rel string) *JSONLSourceState { return states[rel] }
+}
+
 // now congelado del golden (2026-12-01T02:00:00Z real) y umbral de actividad
 // (90 s, §2.1): el resume fixture tiene su segundo segmento 30 s antes.
 const (
@@ -400,7 +407,7 @@ func TestStreamingOffsetCursor(t *testing.T) {
 	// TRUNCADA (sin terminador).
 	truncada := `{"type":"assistant","message":{"id":"t4","usage":{"input_tokens":999`
 	writeSeg(turn("t3", 50, 5, true), truncada)
-	_, p2 := jsonlScanDir(t, dir, JSONLScanOptions{Cursors: map[string]int64{fuente: cursor1}, States: map[string]*JSONLSourceState{fuente: state1}}, goldenNowMS)
+	_, p2 := jsonlScanDir(t, dir, JSONLScanOptions{Cursors: map[string]int64{fuente: cursor1}, States: stateLookup(map[string]*JSONLSourceState{fuente: state1})}, goldenNowMS)
 	fr2 := p2.Files[0]
 	if !fr2.Truncated {
 		t.Fatal("pasada 2: la última línea truncada no se detectó (R13d)")
@@ -435,7 +442,7 @@ func TestStreamingOffsetCursor(t *testing.T) {
 	writeSeg(turn("t5", 10, 2, false), "")
 
 	state2 := p2.States[fuente]
-	_, p3 := jsonlScanDir(t, dir, JSONLScanOptions{Cursors: map[string]int64{fuente: cursor2}, States: map[string]*JSONLSourceState{fuente: state2}}, goldenNowMS)
+	_, p3 := jsonlScanDir(t, dir, JSONLScanOptions{Cursors: map[string]int64{fuente: cursor2}, States: stateLookup(map[string]*JSONLSourceState{fuente: state2})}, goldenNowMS)
 	// Fresh: re-lectura completa del mismo archivo (el resultado debe ser
 	// idéntico al acumulado por deltas: el cursor por offset no pierde ni
 	// duplica, R13a).
@@ -524,7 +531,7 @@ func TestResumeCursorContinua(t *testing.T) {
 	writeFile(day2, true)
 	_, p2 := jsonlScanDir(t, dir, JSONLScanOptions{
 		Cursors: map[string]int64{resumeUUID + ".jsonl": cursor1},
-		States:  map[string]*JSONLSourceState{resumeUUID + ".jsonl": state1},
+		States:  stateLookup(map[string]*JSONLSourceState{resumeUUID + ".jsonl": state1}),
 	}, goldenNowMS)
 	s2 := p2.Samples[0]
 	if got := *s2.Tokens; got != 268 { // (110+35)+(95+28) — ambos turnos, sin doble conteo
@@ -937,6 +944,206 @@ func mkUsage(in, out, cacheRead, cacheCreation int64) map[string]any {
 		"output_tokens":               out,
 		"cache_read_input_tokens":     cacheRead,
 		"cache_creation_input_tokens": cacheCreation,
+	}
+}
+
+// TestOnlyEscaneaSoloLasFuentesReportadas (§9.4 budget): the EVENT path
+// scans ONLY the sources the watcher reported — the target dir is NOT
+// listed and the other sources are NOT touched (they were stat'ed, opened
+// and closed for nothing: the storm amplification).
+//
+// It also pins the two edges of the narrowing:
+//   - a rel that is not a transcript is ignored (H6d);
+//   - the ROOT session of a reported subagent is scanned too (the parent
+//     → child link, H2, comes from the root's accumulated state).
+func TestOnlyEscaneaSoloLasFuentesReportadas(t *testing.T) {
+	dir := t.TempDir()
+	root1 := "7a1b2c3d-1111-4a1b-8c2d-3e4f5a6b7c8d.jsonl"
+	root2 := "8b2c3d4e-2222-4b2b-9d3e-4f5a6b7c8d9e.jsonl"
+	sub := "9c3d4e5f-3333-4c3c-ae4f-5a6b7c8d9e0f.jsonl"
+	subAgent := "9c3d4e5f-3333-4c3c-ae4f-5a6b7c8d9e0f/subagents/agent-77.jsonl"
+	writeTurn := func(rel, id string) {
+		t.Helper()
+		ln := map[string]any{
+			"type": "assistant", "sessionId": strings.TrimSuffix(rel, ".jsonl"), "isSidechain": false,
+			"message": map[string]any{
+				"role": "assistant", "model": "claude-sonnet-4-5", "id": id,
+				"content": []any{map[string]any{"type": "text", "text": "hola"}},
+				"usage":   mkUsage(10, 5, 1, 1),
+			},
+		}
+		b, _ := json.Marshal(ln)
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, append(b, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTurn(root1, "t1")
+	writeTurn(root2, "t2")
+	writeTurn(sub, "t3")
+	writeTurn(subAgent, "t4")
+
+	// ONLY the first source: the scan touches ONE file.
+	_, res := jsonlScanDir(t, dir, JSONLScanOptions{Only: []string{root1}}, goldenNowMS)
+	if len(res.Files) != 1 {
+		t.Fatalf("files = %d, want 1 (the event path scans only the reported sources): %+v", len(res.Files), res.Files)
+	}
+	if res.Files[0].Fuente != root1 {
+		t.Fatalf("file = %q, want %q", res.Files[0].Fuente, root1)
+	}
+	if len(res.Cursors) != 1 || len(res.States) != 1 {
+		t.Fatalf("cursors/states = %d/%d, want 1/1 (only the reported source)", len(res.Cursors), len(res.States))
+	}
+	if len(res.Samples) != 1 {
+		t.Fatalf("samples = %d, want 1", len(res.Samples))
+	}
+
+	// A reported SUBAGENT also scans its ROOT session (the parent link, H2).
+	_, res = jsonlScanDir(t, dir, JSONLScanOptions{Only: []string{subAgent}}, goldenNowMS)
+	rels := map[string]bool{}
+	for _, fr := range res.Files {
+		rels[fr.Fuente] = true
+	}
+	if !rels[subAgent] {
+		t.Fatalf("files = %+v, want the reported subagent %q", res.Files, subAgent)
+	}
+	if !rels[sub] {
+		t.Fatalf("files = %+v, want the root session %q too (the parent link comes from its state, H2)", res.Files, sub)
+	}
+	if rels[root1] || rels[root2] {
+		t.Fatalf("files = %+v, want only the reported subagent and its root", res.Files)
+	}
+
+	// A rel that is not a transcript is ignored (H6d): the scan is EMPTY.
+	_, res = jsonlScanDir(t, dir, JSONLScanOptions{Only: []string{"debug-log.jsonl"}}, goldenNowMS)
+	if len(res.Files) != 0 || len(res.Cursors) != 0 {
+		t.Fatalf("files/cursors = %d/%d, want 0/0 (a non-transcript is not a source, H6d)", len(res.Files), len(res.Cursors))
+	}
+}
+
+// --- Budget fast path (§9.4): sources without new data ---
+
+// TestBudgetFastPathSkipsSourcesWithoutNewData (§9.4 budget, R9): a source
+// with NO bytes beyond the cursor must not be parsed and its accumulated
+// state (H1) must not be copied.
+//
+// WHY: the event path re-scans the whole slug dir while only one file
+// changed (the daemon coalesces by target, P4). Copying the accumulated
+// state — one map entry per message.id — and re-diffing it for every
+// untouched source was the dominant cost of the storm scenario: the daemon
+// burned ~2 % CPU for a storm the design budgets at < 2 % absolute and
+// <= base + 0.5 points relative (§9.4).
+//
+// MUTATION-REVERSAL: dropping the fast path (re-reading the file, cloning
+// the state) makes FilesSkipped == 0 and StatesCloned == 3 in the second
+// pass → this test fails.
+func TestBudgetFastPathSkipsSourcesWithoutNewData(t *testing.T) {
+	dir := t.TempDir()
+	rels := []string{
+		"7a1b2c3d-1111-4a1b-8c2d-3e4f5a6b7c8d.jsonl",
+		"8b2c3d4e-2222-4b2b-9d3e-4f5a6b7c8d9e.jsonl",
+		"9c3d4e5f-3333-4c3c-ae4f-5a6b7c8d9e0f.jsonl",
+	}
+	writeTurn := func(rel, id string, in, out int64) {
+		t.Helper()
+		ln := map[string]any{
+			"type": "assistant", "sessionId": strings.TrimSuffix(rel, ".jsonl"), "isSidechain": false,
+			"message": map[string]any{
+				"role": "assistant", "model": "claude-sonnet-4-5", "id": id,
+				"content": []any{map[string]any{"type": "text", "text": "hola"}},
+				"usage":   mkUsage(in, out, 10, 5),
+			},
+		}
+		b, _ := json.Marshal(ln)
+		f, err := os.OpenFile(filepath.Join(dir, rel), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.Write(append(b, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, rel := range rels {
+		writeTurn(rel, fmt.Sprintf("t%d", i), int64(100*(i+1)), int64(10*(i+1)))
+	}
+
+	// PASS 1: everything is new — nothing is skipped, no state is copied.
+	_, p1 := jsonlScanDir(t, dir, JSONLScanOptions{}, goldenNowMS)
+	if len(p1.Samples) != len(rels) {
+		t.Fatalf("pass 1: samples = %d, want %d", len(p1.Samples), len(rels))
+	}
+	if p1.FilesSkipped != 0 || p1.StatesCloned != 0 {
+		t.Fatalf("pass 1: FilesSkipped = %d, StatesCloned = %d, want 0/0 (first pass: every source is new)",
+			p1.FilesSkipped, p1.StatesCloned)
+	}
+	cursors := map[string]int64{}
+	states := map[string]*JSONLSourceState{}
+	for rel, st := range p1.States {
+		cursors[rel] = p1.Cursors[rel]
+		states[rel] = st
+	}
+	tokens1 := map[string]int64{}
+	for _, s := range p1.Samples {
+		if s.Tokens != nil {
+			tokens1[s.AgentID] = *s.Tokens
+		}
+	}
+
+	// PASS 2: nothing changed on disk → every source is skipped and NO
+	// accumulated state is copied. The state (H1) is still returned intact.
+	_, p2 := jsonlScanDir(t, dir, JSONLScanOptions{Cursors: cursors, States: stateLookup(states)}, goldenNowMS)
+	if p2.FilesSkipped != len(rels) {
+		t.Errorf("pass 2: FilesSkipped = %d, want %d (sources with no bytes beyond the cursor must not be parsed)",
+			p2.FilesSkipped, len(rels))
+	}
+	if p2.StatesCloned != 0 {
+		t.Errorf("pass 2: StatesCloned = %d, want 0 — the accumulated state of an untouched source must NOT be copied (the storm amplification, §9.4)",
+			p2.StatesCloned)
+	}
+	for rel, st := range p2.States {
+		if st == nil {
+			t.Fatalf("pass 2: state of %q is nil — the accumulated state (H1) must survive the fast path", rel)
+		}
+		if len(st.Usage) != 1 {
+			t.Errorf("pass 2: state of %q has %d usage entries, want 1 (the accumulated usage must survive)", rel, len(st.Usage))
+		}
+	}
+	// The emitted values do not regress: the sample still carries the
+	// accumulated totals of its session.
+	if len(p2.Samples) != len(p1.Samples) {
+		t.Fatalf("pass 2: samples = %d, want %d (one sample per session per pass, §6.1)", len(p2.Samples), len(p1.Samples))
+	}
+	for _, s := range p2.Samples {
+		var got int64
+		if s.Tokens != nil {
+			got = *s.Tokens
+		}
+		if want := tokens1[s.AgentID]; got != want {
+			t.Errorf("pass 2: tokens of %s = %d, want %d (the accumulated totals must not change)", s.AgentID, got, want)
+		}
+	}
+
+	// PASS 3: ONE source grows → only that one is parsed and only that one
+	// state is copied; the other two are still skipped.
+	writeTurn(rels[0], "t0b", 7, 3)
+	_, p3 := jsonlScanDir(t, dir, JSONLScanOptions{Cursors: cursors, States: stateLookup(states)}, goldenNowMS)
+	if p3.FilesSkipped != len(rels)-1 {
+		t.Errorf("pass 3: FilesSkipped = %d, want %d (only the grown source is parsed)", p3.FilesSkipped, len(rels)-1)
+	}
+	if p3.StatesCloned != 1 {
+		t.Errorf("pass 3: StatesCloned = %d, want 1 (only the grown source merges its state)", p3.StatesCloned)
+	}
+	if got := len(p3.States[rels[0]].Usage); got != 2 {
+		t.Errorf("pass 3: usage entries of the grown source = %d, want 2 (the new message.id joins the accumulated state, H1)", got)
+	}
+	for _, rel := range rels[1:] {
+		if got := len(p3.States[rel].Usage); got != 1 {
+			t.Errorf("pass 3: usage entries of the untouched %q = %d, want 1", rel, got)
+		}
 	}
 }
 

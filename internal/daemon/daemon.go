@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,6 +54,17 @@ type Daemon struct {
 	pipelines []*harnessPipeline
 	budget    aggregate.Budget
 	baselines map[string]aggregate.Cumulative
+
+	// cursors: los cursors del buffer en memoria (§9.4). El daemon es el
+	// ÚNICO escritor de la tabla (C2: un daemon por usuario; la CLI abre el
+	// buffer en solo lectura), así que la caché se carga UNA vez al
+	// arrancar y se actualiza con las filas que el propio daemon escribe.
+	//
+	// El event path necesita el cursor de las fuentes reportadas en CADA
+	// ciclo: leerlos de SQL era el mayor coste de CPU de la tormenta de
+	// eventos (la sentencia se compilaba de nuevo en cada llamada).
+	cursorMu sync.Mutex
+	cursors  map[string]store.CursorRow
 
 	// host es el host_id de meta (§5, sync futuro; v1.6: agent_locations.host).
 	host string
@@ -418,7 +430,13 @@ func (d *Daemon) consumeEvents(ctx context.Context) {
 				continue
 			}
 			mu.Lock()
-			pend[j.key] = j
+			if prev, ok := pend[j.key]; ok {
+				// Mismo target: se ACUMULAN las fuentes reportadas (el
+				// escaneo coalescido cubre todas), no se reemplazan.
+				prev.addFiles(j)
+			} else {
+				pend[j.key] = j
+			}
 			// El PRIMER evento arma el temporizador; los que llegan dentro
 			// de la ventana solo acumulan el target (coalescer, P4).
 			if debounce > 0 && timer == nil {
@@ -434,6 +452,29 @@ type scanJob struct {
 	hp     *harnessPipeline
 	target string // dir de slug (jsonl) o root (sqlite)
 	key    string // clave de coalescido: harness + target
+	// files: the sources reported by the watcher (rel to the target). nil =
+	// the whole target must be scanned (a new/removed directory, or a
+	// reconcile). The event path scans ONLY these sources: re-scanning the
+	// whole slug dir on every event was the storm amplification (§9.4).
+	files map[string]struct{}
+	// whole: the whole target must be scanned (it wins over files).
+	whole bool
+}
+
+// addFiles merges the sources of another job of the same target: a job
+// that needs the whole target wins over the per-file ones.
+func (j *scanJob) addFiles(o scanJob) {
+	if o.whole {
+		j.whole = true
+		j.files = nil
+		return
+	}
+	if j.whole || o.files == nil {
+		return
+	}
+	for f := range o.files {
+		j.files[f] = struct{}{}
+	}
 }
 
 // jobDeEvento traduce un evento del watcher al escaneo pendiente equivalente
@@ -465,10 +506,26 @@ func (d *Daemon) jobDeEvento(ev watcher.Event) (scanJob, bool) {
 			}
 			slugDir = filepath.Join(ev.Root, filepath.FromSlash(ev.Rel))
 		}
-		if st, serr := os.Stat(slugDir); serr != nil || !st.IsDir() {
-			return scanJob{}, false // fuente eliminada (rotación): la reconciliación la olvida, D9
+		if ev.Kind == watcher.OpRemove {
+			// La fuente puede haber DESAPARECIDO (rotación): el stat lo
+			// detecta y la reconciliación la olvida (D9). El stat SOLO se
+			// hace para las REMOCIONES: en una escritura el dir existe (el
+			// watcher acaba de ver un evento dentro) y el stat por evento
+			// era una syscall de más en el camino caliente de la tormenta
+			// (§9.4).
+			if st, serr := os.Stat(slugDir); serr != nil || !st.IsDir() {
+				return scanJob{}, false
+			}
 		}
-		return scanJob{hp: hp, target: slugDir, key: hp.man.Harness + "\x00" + slugDir}, true
+		j := scanJob{hp: hp, target: slugDir, key: hp.man.Harness + "\x00" + slugDir}
+		if ev.File != "" {
+			j.files = map[string]struct{}{ev.File: {}}
+		} else {
+			// El evento es del DIRECTORIO (nuevo/eliminado) o de la
+			// reconciliación: hay que escanear el target COMPLETO.
+			j.whole = true
+		}
+		return j, true
 	case parse.StrategySQLiteTableScan:
 		return scanJob{hp: hp, target: ev.Root, key: hp.man.Harness + "\x00" + ev.Root}, true
 	default:
@@ -493,7 +550,18 @@ func (d *Daemon) escanearPendientes(ctx context.Context, jobs map[string]scanJob
 		var err error
 		switch j.hp.man.Strategy {
 		case parse.StrategyJSONLLineSchema:
-			_, err = d.cicloJSONLTarget(ctx, j.hp, j.target, now)
+			// EVENT path: only the sources the watcher reported are scanned
+			// (and only the ones with new data emit a sample/cursor/
+			// location). §9.4 budget — the per-source work for the
+			// untouched sources of the target was the storm's dominant cost.
+			var solo []string
+			if !j.whole {
+				solo = sortedFiles(j.files)
+				if len(solo) == 0 {
+					continue // nothing reported: nothing to scan
+				}
+			}
+			_, err = d.cicloJSONLTarget(ctx, j.hp, j.target, now, true, solo)
 		case parse.StrategySQLiteTableScan:
 			_, err = d.cicloSQLiteTarget(ctx, j.hp, j.target, now)
 		}
@@ -502,6 +570,19 @@ func (d *Daemon) escanearPendientes(ctx context.Context, jobs map[string]scanJob
 				"harness", j.hp.man.Harness, "err", err.Error())
 		}
 	}
+}
+
+// sortedFiles returns the sources of a job in a deterministic order.
+func sortedFiles(files map[string]struct{}) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(files))
+	for f := range files {
+		out = append(out, f)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // compactSiToca ejecuta la compactación cuando toca (§5: nocturna o por

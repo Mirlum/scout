@@ -9,6 +9,11 @@ package parse
 // no se puede abrir (permisos/AV/EDR, R2), "" — el cursor por offset sigue
 // siendo válido dentro del mismo archivo y la reconciliación re-ancla por
 // nombre-uuid.
+//
+// El id sale del MISMO handle que ya está abierto para leer la fuente: antes
+// se hacía un open+close EXTRA por fuente solo para el file-id, y bajo una
+// tormenta de eventos (50 eventos/s) esas syscalls por fuente eran el coste
+// dominante del daemon (§9.4).
 import (
 	"encoding/binary"
 	"encoding/hex"
@@ -17,12 +22,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func jsonlFileID(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
+// fileIDOf devuelve el file-id de una fuente YA ABIERTA (Windows: file-id
+// NTFS nativo del handle). Best-effort: "" si la consulta falla.
+func fileIDOf(f *os.File, fi os.FileInfo) string {
+	if f == nil {
 		return ""
 	}
-	defer f.Close()
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
 		return ""
@@ -38,4 +43,19 @@ func jsonlFileID(path string) string {
 	binary.LittleEndian.PutUint32(b[4:8], info.FileIndexHigh)
 	binary.LittleEndian.PutUint32(b[8:12], info.FileIndexLow)
 	return hex.EncodeToString(b[:])
+}
+
+// jsonlFileID devuelve el file-id de una ruta (best-effort: "" si no se puede
+// abrir).
+func jsonlFileID(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	return fileIDOf(f, fi)
 }

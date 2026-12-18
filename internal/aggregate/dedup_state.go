@@ -432,11 +432,21 @@ func (d *DedupStateStore) Ingest(res *parse.JSONLScanResult, cwdCache func(fuent
 		// objeto en memoria del ciclo puede conservarlo (viaja solo por
 		// redact); el ALMACÉN lo omite (metaDeEstado).
 	}
+	// El cap global SOLO corre cuando el flush escribió algo: el conteo de
+	// filas es una consulta sobre la tabla COMPLETA (millones de filas a
+	// escala §9.4) y repetirla en cada ciclo sin cambios era el coste
+	// dominante del daemon bajo una tormenta de eventos (4.5 ciclos/s ×
+	// un COUNT de 2 M de filas). Sin cambios, el total no cambió: el cap
+	// sigue como quedó tras el último enforcement.
+	hadPending := len(d.pendingPrior) > 0 || len(d.directLots) > 0
 	if err := d.flush(); err != nil {
 		// flush fallido: la dif queda en cola (prior conservado) y el cap
 		// global NO corre este Ingest (corre con el SQL en paz — la memoria
 		// sigue acotada por el cap por fuente; el global se re-aplica en el
 		// próximo Ingest exitoso).
+		return
+	}
+	if !hadPending {
 		return
 	}
 	d.enforceTotalCap()

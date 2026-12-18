@@ -51,15 +51,46 @@ func openLineReader(path string, start int64) (*lineReader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse: abriendo transcript: %w", err)
 	}
+	lr, err := newLineReader(f, start, -1)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return lr, nil
+}
+
+// newLineReader posiciona un handle YA ABIERTO en start y lo envuelve en el
+// lector de líneas. El handle pasa a ser propiedad del lineReader (close lo
+// cierra): el caller NO debe cerrarlo.
+//
+// Se usa desde el camino de presupuesto (§9.4): la fuente se abre UNA vez y
+// ese mismo handle da el tamaño (fstat), el file-id y el contenido — antes
+// eran hasta cinco syscalls por fuente (existencia + tamaño + file-id +
+// apertura de lectura), y bajo una tormenta de eventos eso era el coste
+// dominante del daemon.
+//
+// remaining: los bytes que quedan por leer (-1 = desconocido). El buffer se
+// dimensiona a lo que hay que leer (tope 64 KB): reservar 64 KB para leer
+// un byte era presión de GC sin sentido bajo una tormenta de eventos.
+func newLineReader(f *os.File, start, remaining int64) (*lineReader, error) {
+	if f == nil {
+		return nil, fmt.Errorf("parse: handle nulo")
+	}
 	if start > 0 {
 		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			f.Close()
 			return nil, fmt.Errorf("parse: seek a offset %d: %w", start, err)
+		}
+	}
+	size := 64 * 1024
+	if remaining >= 0 && remaining < int64(size) {
+		size = int(remaining)
+		if size < 512 {
+			size = 512
 		}
 	}
 	return &lineReader{
 		f:      f,
-		br:     bufio.NewReaderSize(f, 64*1024),
+		br:     bufio.NewReaderSize(f, size),
 		offset: start,
 		// BOM: solo con arranque en 0. Si hay BOM, next() lo consume.
 		skipBOM: start == 0,

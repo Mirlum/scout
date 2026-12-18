@@ -1138,7 +1138,7 @@ func TestRekeyEstadoDedupSobrevivePasada(t *testing.T) {
 	}
 
 	// PASADA 1: el estado aterriza bajo la clave fuente-segura.
-	n1, err := d.cicloJSONLTarget(ctx, hp, slugDir, now)
+	n1, err := d.cicloJSONLTarget(ctx, hp, slugDir, now, false, nil)
 	if err != nil {
 		t.Fatalf("pasada 1: %v", err)
 	}
@@ -1181,7 +1181,7 @@ func TestRekeyEstadoDedupSobrevivePasada(t *testing.T) {
 	// PASADA 2: mismo contenido (cursor al final, cero líneas nuevas) — el
 	// dedup CONTINÚA: el estado restaurado alimenta la muestra con los
 	// acumulados de sesión → delta 0 → los totales NO se suman de nuevo.
-	n2, err := d.cicloJSONLTarget(ctx, hp, slugDir, now)
+	n2, err := d.cicloJSONLTarget(ctx, hp, slugDir, now, false, nil)
 	if err != nil {
 		t.Fatalf("pasada 2: %v", err)
 	}

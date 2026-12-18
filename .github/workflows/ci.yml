@@ -68,7 +68,12 @@ jobs:
         env:
           SCOUT_RESBUDGET_SCALE: "1/1"
           SCOUT_RESBUDGET_CYCLES: "3"
-        run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v
+        # -timeout 30m: la medición a escala COMPLETA (594 MB, línea base del
+        # runner + 4 escenarios) tarda minutos; el timeout por defecto de Go
+        # (10m) cortaría la corrida en un runner lento — y un corte NO es una
+        #measurement válida (§9.4/R9: el veredicto sale de la corrida
+        # completa). El presupuesto NO se relaja: los topes son los mismos.
+        run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v -timeout 30m
       - name: Escalado del pico — TestEscaladoPicoAcotado (§9.4, T5)
         # Por qué el pico debe ser acotado/sublineal: duplicar el árbol (1/10 → 1/5) NO
         # duplica el working set porque el escaneo es streaming y el estado de
@@ -89,7 +94,7 @@ jobs:
         # contamina si compite con otros paquetes. Aquí no compite. Los números
         # quedan en el log por -v (caliente: éxito <1 s; frío: objetivo <30 s,
         # NO garantía — A4).
-        run: go test -p 1 ./internal/cli -count=1 -run 'TestCriterio13' -v
+        run: go test -p 1 ./internal/cli -count=1 -run 'TestCriterio13' -v -timeout 20m
       - name: JSON1 probe + G2 por plataforma (R16/C2 + G2/v1.5)
         run: go test ./internal/harness/parse -count=1 -run 'TestR16JSON1Equivalencia|TestG2HarnessCerrado' -v
       - name: Eventos del FS + hot set + RLIMIT por plataforma (§2.5/§9.3, R3)

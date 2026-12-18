@@ -235,13 +235,38 @@ type JSONLScanOptions struct {
 	Cursors map[string]int64
 	// States: estado dedup acumulado por fuente (H1 entre pasadas). nil =
 	// primera pasada.
-	States map[string]*JSONLSourceState
+	//
+	// Es un CALLBACK, no un mapa: el parser pide el estado SOLO de las
+	// fuentes cuyo estado necesita (las que muestrea o las que fusiona).
+	// Cargar un estado cuesta al llamador una consulta a la base, y bajo
+	// una tormenta de eventos las fuentes cuyos bytes NO cambiaron son la
+	// mayoría: pedirlas todas era el coste dominante del daemon (§9.4). El
+	// callback DEBE ser idempotente (puede llamarse más de una vez por
+	// misma rel).
+	States func(rel string) *JSONLSourceState
+	// Only: the sources to scan, as rels relative to the root (slash). nil =
+	// the whole target (the periodic cycle). The EVENT path passes only the
+	// sources the watcher reported: re-scanning the whole slug dir on every
+	// event was the storm amplification (§9.4 budget — the untouched
+	// sources of the dir were stat'ed, opened and closed for nothing).
+	//
+	// The sources are built from the rels (no directory listing): the
+	// watcher already knows which file changed.
+	Only []string
 	// KnownSchemaHashes: hashes de fixtures conocidos (schema_observations,
 	// A1/§9.5). nil = nada verificado aún → schema_unverified. NOTA
 	// DOCUMENTAL (ORD v1.3): con fixtures documentales el wiring real pasa
 	// SOLO hashes de captura real → `doctor` reporta schema_unverified hasta
 	// capturar claude-code (§9.3 nota honesta).
 	KnownSchemaHashes map[string]struct{}
+	// OnlyChanged: emit samples and agent records ONLY for the sources that
+	// produced new data. The periodic reconciliation cycle keeps emitting one
+	// sample per session per cycle (§6.1); the EVENT path does not need to:
+	// a source whose data did not change would carry the same accumulated
+	// values, and writing them again costs a row per source — in a storm of
+	// 50 events/s over 1000 sessions that was the dominant cost of the
+	// daemon (§9.4 budget).
+	OnlyChanged bool
 }
 
 // JSONLFileResult es el resultado por fuente (archivo): cursor + contadores.
@@ -258,6 +283,20 @@ type JSONLFileResult struct {
 	ParseErrors   []string // errores D1 seguros (offset+hash; jamás la línea cruda)
 	SpawnedAgents []string // agentIds sembrados por esta fuente (ordenados; determinista)
 	Unreadable    bool     // la fuente no pudo abrirse → UNKNOWN source_unreadable (§1.5)
+	// NoNewData: the source has no bytes beyond the cursor — it was opened
+	// for readability but NOT parsed (budget fast path, §9.4). The accumulated
+	// state (H1) is unchanged, so the daemon does not re-ingest it.
+	NoNewData bool
+	// Changed: the source produced NEW data in this pass (at least one
+	// complete JSON line, or the file was rewritten under the cursor). Only
+	// a changed source needs a sample: the accumulated values of an
+	// unchanged source are identical, and re-writing them costs a row per
+	// source (the dominant cost of the event path under a storm, §9.4).
+	Changed bool
+	// Gone: the source disappeared (transcript rotation) between the event
+	// and the scan. It is NOT unreadable: there is nothing to parse, no
+	// cursor and no sample. The reconciliation forgets it (D9).
+	Gone bool
 
 	parsed     int  // líneas JSON válidas procesadas (para el ratio del drift)
 	resetState bool // archivo reescrito bajo el cursor → el estado previo no aplica
@@ -278,6 +317,18 @@ type JSONLScanResult struct {
 	States       map[string]*JSONLSourceState // estado dedup acumulado (H1) para el paso 4
 	Tolerated    []string                     // non-transcripts tolerados sin alarmar (H6d)
 	Inodes       map[string]string            // fuente-segura → file-id (paso 4)
+	// Budget counters (§9.4): what this pass actually did.
+	// FilesSkipped: sources with no bytes beyond the cursor (not parsed).
+	// StatesCloned: accumulated states copied (H1 merge) — the metric that
+	// shows whether the storm amplification is gone.
+	FilesSkipped int
+	StatesCloned int
+	// ParsedLines: complete JSON lines parsed in this pass. A pass that
+	// parsed NO line observed NO shape: its schema hash is the hash of the
+	// EMPTY shape set, which is not an observation of the harness (the
+	// daemon uses this to avoid recording a fake shape observation per
+	// event, §9.4/§9.5).
+	ParsedLines int
 	// SourceUnreadable: el ROOT del dir de proyecto es ilegible (§1.5).
 	SourceUnreadable bool
 	UnreadableDetail string // diagnóstico en memoria; sin rutas sensibles
@@ -474,32 +525,15 @@ func nativeJSONL(so jsonlSource) string {
 	return so.native
 }
 
-// Scan ejecuta un ciclo de extracción sobre el root dado (un dir de proyecto
-// con slug, que contiene `<session-uuid>.jsonl` y opcionalmente
-// `<session-uuid>/subagents/agent-<agentId>.jsonl`, §3.3). red es OBLIGATORIO
-// (§6.2: nada sale del extractor sin pasar por redact). now fija el "ahora"
-// de la derivación de estados (fixtures con now congelado: deterministas).
-//
-// Los errores NO abortan el contrato: un dir ilegible produce un resultado
-// con SourceUnreadable y las líneas corruptas son ParseErrors D1 — la
-// honestidad del UNKNOWN (ADR-0008, §1.5).
-func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts JSONLScanOptions) (*JSONLScanResult, error) {
-	if red == nil {
-		return nil, fmt.Errorf("parse: redactor obligatorio (§6.2: todo pasa por redact)")
-	}
-	res := &JSONLScanResult{
-		Root:    root,
-		Cursors: map[string]int64{},
-		States:  map[string]*JSONLSourceState{},
-		Inodes:  map[string]string{},
-	}
-
-	// 1) Listado del dir del slug (H6d: non-transcripts tolerados sin alarmar).
+// enumerate lists the sources of a target dir (H6d: the non-transcripts are
+// tolerated without alarming; H2: the <session-uuid>/subagents/ dir holds
+// the subagent transcripts).
+func (s *JSONLScan) enumerate(root string, res *JSONLScanResult) []jsonlSource {
 	dirEntries, err := os.ReadDir(root)
 	if err != nil {
 		res.SourceUnreadable = true
 		res.UnreadableDetail = "dir de proyecto ilegible"
-		return res, nil
+		return nil
 	}
 	var sources []jsonlSource
 	byName := map[string]os.DirEntry{}
@@ -562,12 +596,142 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 			native: strings.TrimSuffix(name, ".jsonl"),
 		})
 	}
+	return sources
+}
+
+// RelsWithRoots returns the rels plus the ROOT session of every reported
+// subagent: the parent → child link (H2) comes from the root's accumulated
+// state, and the root file is not necessarily the file that changed.
+//
+// The daemon uses it to load the cursors and the states of EXACTLY the
+// sources the event path scans (not every source of the target dir).
+func RelsWithRoots(rels []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(rels))
+	add := func(rel string) {
+		if rel == "" {
+			return
+		}
+		if _, dup := seen[rel]; dup {
+			return
+		}
+		seen[rel] = struct{}{}
+		out = append(out, rel)
+	}
+	for _, rel := range rels {
+		add(rel)
+		// H2: the root session of a subagent transcript.
+		if i := strings.Index(rel, "/subagents/"); i > 0 {
+			add(rel[:i] + ".jsonl")
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// sourcesFromRels builds the sources of the rels reported by the watcher
+// (EVENT path). The H6d filter still applies (only uuid-named transcripts
+// are sources); a rel that does not match is ignored (the watcher may
+// report a file that is not a transcript).
+func sourcesFromRels(root string, rels []string) []jsonlSource {
+	var out []jsonlSource
+	for _, rel := range RelsWithRoots(rels) {
+		if so, ok := sourceFromRel(root, rel); ok {
+			out = append(out, so)
+		}
+	}
+	return out
+}
+
+// sourceFromRel builds one source from its rel (slash) inside the target
+// dir, applying the H6d filter (uuid-named transcripts only).
+func sourceFromRel(root, rel string) (jsonlSource, bool) {
+	parts := strings.Split(rel, "/")
+	switch len(parts) {
+	case 1:
+		name := parts[0]
+		if !isUUIDFile(name) {
+			return jsonlSource{}, false
+		}
+		return jsonlSource{
+			rel:    name,
+			abs:    filepath.Join(root, name),
+			native: strings.TrimSuffix(name, ".jsonl"),
+		}, true
+	case 3:
+		if parts[1] != "subagents" || !isUUIDDir(parts[0]) {
+			return jsonlSource{}, false
+		}
+		name := parts[2]
+		if !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
+			return jsonlSource{}, false
+		}
+		return jsonlSource{
+			rel:       rel,
+			abs:       filepath.Join(root, filepath.FromSlash(rel)),
+			native:    strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl"),
+			sidechain: true,
+		}, true
+	}
+	return jsonlSource{}, false
+}
+
+// Scan ejecuta un ciclo de extracción sobre el root dado (un dir de proyecto
+// con slug, que contiene `<session-uuid>.jsonl` y opcionalmente
+// `<session-uuid>/subagents/agent-<agentId>.jsonl`, §3.3). red es OBLIGATORIO
+// (§6.2: nada sale del extractor sin pasar por redact). now fija el "ahora"
+// de la derivación de estados (fixtures con now congelado: deterministas).
+//
+// Los errores NO abortan el contrato: un dir ilegible produce un resultado
+// con SourceUnreadable y las líneas corruptas son ParseErrors D1 — la
+// honestidad del UNKNOWN (ADR-0008, §1.5).
+func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts JSONLScanOptions) (*JSONLScanResult, error) {
+	if red == nil {
+		return nil, fmt.Errorf("parse: redactor obligatorio (§6.2: todo pasa por redact)")
+	}
+	res := &JSONLScanResult{
+		Root:    root,
+		Cursors: map[string]int64{},
+		States:  map[string]*JSONLSourceState{},
+		Inodes:  map[string]string{},
+	}
+
+	// 1) Listado del dir del slug (H6d: non-transcripts tolerados sin alarmar).
+	//
+	// EVENT path (opts.Only): the sources are the ones the watcher reported
+	// — the directory listing is NOT read (the watcher already knows which
+	// file changed; listing + stat'ing every file of the dir on every event
+	// was the storm amplification, §9.4 budget).
+	var sources []jsonlSource
+	if len(opts.Only) > 0 {
+		sources = sourcesFromRels(root, opts.Only)
+	} else {
+		sources = s.enumerate(root, res)
+	}
 
 	// 2) Streaming por offset por fuente (R13a); shape observado (A1).
 	shapes := map[string]map[string]struct{}{}
 	fileResults := map[string]*JSONLFileResult{}
 	var totalParsed, totalUnknown int
+	// Los estados pedidos en esta pasada (el callback puede llamarse dos
+	// veces por la misma rel: la fusión y el vínculo padre→hijo).
+	asked := map[string]*JSONLSourceState{}
+	priorOf := func(rel string) *JSONLSourceState {
+		if opts.States == nil {
+			return nil
+		}
+		if st, ok := asked[rel]; ok {
+			return st
+		}
+		st := opts.States(rel)
+		asked[rel] = st
+		return st
+	}
+	hasSidechain := false
 	for _, so := range sources {
+		if so.sidechain {
+			hasSidechain = true
+		}
 		start := int64(0)
 		if opts.Cursors != nil {
 			if c, ok := opts.Cursors[so.rel]; ok {
@@ -575,27 +739,72 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 			}
 		}
 		st, fr := s.processFile(so, start, shapes)
+		if fr.Gone {
+			// The source vanished between the event and the scan (transcript
+			// rotation): it is GONE, not unreadable — no cursor, no sample.
+			// The reconciliation forgets the vanished sources (D9).
+			continue
+		}
 		fileResults[so.rel] = fr
 		totalParsed += fr.parsed
 		totalUnknown += fr.UnknownLines
 
 		// 3) Fusión con el estado acumulado (H1 entre pasadas). Un archivo
 		// reescrito por debajo del cursor reinicia el estado (resetState).
+		//
+		// El estado acumulado se pide SOLO cuando hace falta:
+		//   - la fuente se MUESTREA (sus attrs llevan los acumulados): el
+		//     ciclo periódico muestrea todas (§6.1), el event path solo
+		//     las que cambiaron;
+		//   - la fuente produjo datos NUEVOS (la fusión, H1).
+		// Una fuente sin datos nuevos conserva su estado intacto: pedirlo
+		// costaba una consulta a la base por fuente y la fusión copiaba
+		// todo el mapa de usage — el coste dominante de la tormenta
+		// (§9.4).
 		var merged *JSONLSourceState
-		if fr.resetState {
+		switch {
+		case fr.resetState:
 			merged = st
-		} else if prior, ok := opts.States[so.rel]; ok {
-			merged = mergeStates(prior, st)
-		} else {
-			merged = st
+		case fr.NoNewData || fr.parsed == 0:
+			// Nothing new was parsed: the accumulated state (H1) did NOT
+			// change — reuse the caller's state WITHOUT copying it (the
+			// copy is one map entry per message.id). The state is NOT
+			// mutated in place: the daemon does not re-ingest an unchanged
+			// source.
+			//
+			// The periodic cycle samples EVERY source (§6.1): its sample
+			// carries the accumulated values, so the state is needed. The
+			// event path samples only the CHANGED sources: this one is not
+			// sampled, so its state is NOT asked for (a DB query per source
+			// was the dominant cost of the storm, §9.4).
+			if !opts.OnlyChanged {
+				if prior := priorOf(so.rel); prior != nil {
+					merged = prior
+				} else {
+					merged = st
+				}
+			} else {
+				merged = st
+			}
+		default:
+			if prior := priorOf(so.rel); prior != nil {
+				merged = mergeStates(prior, st)
+				res.StatesCloned++
+			} else {
+				merged = st
+			}
 		}
 		res.States[so.rel] = merged
+		if fr.NoNewData {
+			res.FilesSkipped++
+		}
 		res.Cursors[so.rel] = fr.Offset
 		res.Inodes[so.rel] = fr.Inode
 	}
 
 	// 4) Hash del schema observado (A1) + drift/unverified.
 	res.SchemaHash = schemaHashJSONL(shapes)
+	res.ParsedLines = totalParsed
 	_, res.SchemaKnown = opts.KnownSchemaHashes[res.SchemaHash]
 	if totalParsed > 0 {
 		res.UnknownRatio = float64(totalUnknown) / float64(totalParsed)
@@ -618,7 +827,16 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		if so.sidechain {
 			continue
 		}
-		if st := res.States[so.rel]; st != nil {
+		st := res.States[so.rel]
+		if hasSidechain && (st == nil || len(st.SpawnedAgents) == 0) {
+			// The root session did not change in this pass: the agents it
+			// spawned live in its ACCUMULATED state (H1) — ask for it. Only
+			// when the pass includes a subagent: otherwise the link is not
+			// needed and asking would cost a DB query per source (the
+			// storm, §9.4).
+			st = priorOf(so.rel)
+		}
+		if st != nil {
 			rootAgent := agentIDJSONL(s.manifest.Harness, nativeJSONL(so))
 			for spawned := range st.SpawnedAgents {
 				if _, dup := spawnedBy[spawned]; !dup {
@@ -655,14 +873,27 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		}
 		fr.ParentAgentID = parent
 		fr.SpawnedAgents = sortedSet(st.SpawnedAgents)
-
+		// Changed: the source produced NEW data in this pass (at least one
+		// complete JSON line, or the file was rewritten under the cursor).
+		fr.Changed = fr.parsed > 0 || fr.resetState
+		// res.Files keeps ONE entry per source discovered (R13a: cursor por
+		// fuente) — the parser reports what it saw, not what it wrote.
+		res.Files = append(res.Files, *fr)
+		// Event path (OnlyChanged): a source whose data did NOT change (an
+		// append that is not a complete line yet, a file nobody touched) does
+		// NOT get a sample — its accumulated values are identical, and one
+		// row per source was the dominant cost of the daemon under a storm
+		// (§9.4). The periodic cycle still emits one sample per session
+		// (§6.1).
+		if opts.OnlyChanged && !fr.Changed {
+			continue
+		}
 		fields := s.sourceFields(st, so.sidechain, so.native)
 		redacted := red.Redact(fields)
 		sample, agent, err := s.assemble(st, fr, res, nowMs, agentID, parent, redacted)
 		if err != nil {
 			return nil, err
 		}
-		res.Files = append(res.Files, *fr)
 		res.Samples = append(res.Samples, sample)
 		res.Agents = append(res.Agents, agent)
 	}
@@ -799,14 +1030,40 @@ func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSO
 
 // processFile procesa UNA fuente en streaming por offset (R13a) desde start,
 // acumula el estado de la pasada y el shape observado global (A1).
+//
+// UNA sola apertura por fuente: el mismo handle da el tamaño (fstat), el
+// file-id (el del SO, sin una segunda apertura) y el contenido. Antes eran
+// hasta cinco syscalls por fuente (existencia + tamaño + file-id + apertura
+// de lectura): bajo una tormenta de eventos (50 eventos/s) el coste por
+// fuente era el dominante del daemon (§9.4).
 func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]map[string]struct{}) (*JSONLSourceState, *JSONLFileResult) {
-	fr := &JSONLFileResult{Fuente: so.rel, Inode: jsonlFileID(so.abs)}
+	fr := &JSONLFileResult{Fuente: so.rel}
 	st := &JSONLSourceState{Fuente: so.rel, Usage: map[string]JSONLUsage{}, SpawnedAgents: map[string]struct{}{}}
 
-	size := int64(0)
-	if fi, err := os.Stat(so.abs); err == nil {
-		size = fi.Size()
+	f, oerr := os.Open(so.abs) // SOLO lectura; jamás escritura en el árbol del harness
+	if oerr != nil {
+		if os.IsNotExist(oerr) {
+			// La fuente desapareció (rotación del transcript): está GONE,
+			// no ilegible — no hay nada que parsear, ni cursor, ni
+			// muestra. La reconciliación la olvida (D9).
+			fr.Gone = true
+			return st, fr
+		}
+		fr.Unreadable = true
+		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error en fuente %s: %s", so.rel, readErrCause(oerr)))
+		fr.Offset = start // nada leído: la próxima pasada reintenta desde aquí
+		return st, fr
 	}
+	fi, serr := f.Stat()
+	if serr != nil {
+		f.Close()
+		fr.Unreadable = true
+		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error en fuente %s: %s", so.rel, readErrCause(serr)))
+		fr.Offset = start
+		return st, fr
+	}
+	fr.Inode = fileIDOf(f, fi)
+	size := fi.Size()
 	// Guarda de reescritura: el archivo encogió por DEBAJO del cursor
 	// (truncado/rotado) → re-parse completo desde 0 con estado fresco (el
 	// estado dedup anterior ya no aplica a un archivo reescrito; el
@@ -816,8 +1073,23 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 		fr.resetState = true
 	}
 
-	lr, err := openLineReader(so.abs, start)
+	// Budget fast path (§9.4): the source has NO bytes beyond the cursor —
+	// there is nothing to parse. The file IS open (an unreadable source
+	// must be reported as UNKNOWN source_unreadable, §1.5) but neither the
+	// line reader nor its 64 KB buffer is created: in an event storm the
+	// daemon re-scans the whole slug dir while only one file changed, so
+	// opening + buffering the untouched ones was pure amplification (the
+	// dominant cost of the storm scenario).
+	if start == size {
+		f.Close()
+		fr.NoNewData = true
+		fr.Offset = start
+		return st, fr
+	}
+
+	lr, err := newLineReader(f, start, size-start)
 	if err != nil {
+		f.Close()
 		fr.Unreadable = true
 		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error en fuente %s: %s", so.rel, readErrCause(err)))
 		fr.Offset = start // nada leído: la próxima pasada reintenta desde aquí

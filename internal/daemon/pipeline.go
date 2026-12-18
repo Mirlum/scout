@@ -7,7 +7,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -211,7 +210,8 @@ func (d *Daemon) cicloHarness(ctx context.Context, hp *harnessPipeline, now time
 	case parse.StrategyJSONLLineSchema:
 		for _, root := range hp.roots {
 			for _, slugDir := range watcher.Targets(watcher.Root{Dir: root, Strategy: hp.man.Strategy}) {
-				n, err := d.cicloJSONLTarget(ctx, hp, slugDir, now)
+				// Periodic cycle: one sample per session per cycle (§6.1).
+				n, err := d.cicloJSONLTarget(ctx, hp, slugDir, now, false, nil)
 				if err != nil {
 					return persisted, err
 				}
@@ -245,13 +245,14 @@ func (d *Daemon) cicloSQLiteTarget(ctx context.Context, hp *harnessPipeline, roo
 	// jamás a samples/attrs/outbox — la frontera de redact no cambia. La
 	// conversión a directorio-local NO toca el parser (frontera del paso 3).
 	locs := locationsFromSQLite(hp.man.Harness, res, d.host, now.UnixMilli())
+	cursorRow := []store.CursorRow{{
+		Fuente:    fuente,
+		Cursor:    cursor,
+		Inode:     "", // SQLite ajeno: el cursor es rowid/orderBy por tabla
+		UpdatedAt: now.UnixMilli(),
+	}}
 	if err := d.store.PersistCycle(ctx, agentRows(res.Agents), res.Samples,
-		[]store.CursorRow{{
-			Fuente:    fuente,
-			Cursor:    cursor,
-			Inode:     "", // SQLite ajeno: el cursor es rowid/orderBy por tabla
-			UpdatedAt: now.UnixMilli(),
-		}},
+		cursorRow,
 		deltas,
 		schemaObs(hp.man, res.SchemaHash, res.SchemaIssue, res.Samples),
 		d.outboxPayloadFn(),
@@ -259,6 +260,7 @@ func (d *Daemon) cicloSQLiteTarget(ctx context.Context, hp *harnessPipeline, roo
 	); err != nil {
 		return 0, fmt.Errorf("daemon: persistiendo ciclo sqlite: %w", err)
 	}
+	d.putCursors(cursorRow)
 	d.saveBaselines(baselines)
 	return len(res.Samples), nil
 }
@@ -267,24 +269,57 @@ func (d *Daemon) cicloSQLiteTarget(ctx context.Context, hp *harnessPipeline, roo
 // ARCHIVO session-uuid, jamás por slug; H6d: non-transcripts tolerados).
 // fuente-segura = <hash(slug)>/<rel> (C4); el estado de dedup comparte esa
 // clave para viajar con su cursor (H1).
-func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slugDir string, now time.Time) (int, error) {
+//
+// soloCambiados: ONLY the sources with new data get a sample, a cursor row
+// and a location (the EVENT path). The periodic cycle passes false and
+// keeps emitting one sample per session per cycle (§6.1). The event path
+// does not need to: a source whose data did not change carries the same
+// accumulated values, and writing them again cost one row per source — in a
+// storm of 50 events/s over 1000 sessions that was the dominant cost of the
+// daemon (§9.4 budget).
+//
+// solo: the sources to scan (rel to the target). nil = the WHOLE target
+// (the periodic cycle, or an event about the directory itself). The event
+// path passes the sources the watcher reported: re-scanning every file of
+// the target dir on every event was the storm amplification (§9.4).
+func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slugDir string, now time.Time, soloCambiados bool, solo []string) (int, error) {
 	slugHash := fuenteSegura(d.key, filepath.ToSlash(filepath.Base(slugDir)))
-	opts := parse.JSONLScanOptions{KnownSchemaHashes: KnownSchemaHashes}
+	opts := parse.JSONLScanOptions{KnownSchemaHashes: KnownSchemaHashes, OnlyChanged: soloCambiados, Only: solo}
 	cwds := map[string]string{} // rel → CWD recordado en memoria (§6.2)
 
-	rels, err := jsonlRels(slugDir)
-	if err != nil {
-		return 0, fmt.Errorf("daemon: listando fuentes: %w", err)
+	// The EVENT path (solo) does NOT list the target dir: the watcher
+	// already reported the sources, and listing + loading the cursor and
+	// the state of EVERY source of the dir on every event was the storm
+	// amplification (§9.4). The periodic cycle lists the whole target.
+	var rels []string
+	if len(solo) > 0 {
+		rels = parse.RelsWithRoots(solo)
+	} else {
+		var err error
+		rels, err = jsonlRels(slugDir)
+		if err != nil {
+			return 0, fmt.Errorf("daemon: listando fuentes: %w", err)
+		}
 	}
 	relToFuente := map[string]string{}
 	prevInodes := map[string]string{} // rel → file-id del cursor heredado
+	fuentes := make([]string, 0, len(rels))
 	for _, rel := range rels {
 		fuente := slugHash + "/" + rel
 		relToFuente[rel] = fuente
-		row, err := d.loadCursor(fuente)
-		if err != nil {
-			return 0, err
-		}
+		fuentes = append(fuentes, fuente)
+	}
+	// Los cursors se leen de la CACHÉ en memoria (§9.4): el daemon es el
+	// único escritor de la tabla, así que la caché no puede quedar
+	// obsoleta. Una consulta por ciclo era el mayor coste de CPU de la
+	// tormenta de eventos (la sentencia SQL se compilaba en cada llamada).
+	cursors, err := d.cursorRows(ctx, fuentes)
+	if err != nil {
+		return 0, err
+	}
+	for _, rel := range rels {
+		fuente := slugHash + "/" + rel
+		row := cursors[fuente]
 		if row.Fuente != "" {
 			if off, perr := strconv.ParseInt(strings.TrimSpace(row.Cursor), 10, 64); perr == nil && off >= 0 {
 				if opts.Cursors == nil {
@@ -294,13 +329,32 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 			}
 			prevInodes[rel] = row.Inode
 		}
-		if st, cwd := d.dedup.State(fuente); st != nil {
-			if opts.States == nil {
-				opts.States = map[string]*parse.JSONLSourceState{}
-			}
-			opts.States[rel] = st
+	}
+	// El estado acumulado (H1) se carga BAJO DEMANDA: el parser pide el de
+	// las fuentes cuyo estado necesita (las que muestrea o las que fusiona).
+	// Cargar un estado cuesta una consulta al buffer, y bajo una tormenta
+	// de eventos las fuentes cuyos bytes NO cambiaron son la mayoría: pedirlas
+	// todas era el coste dominante del daemon (§9.4).
+	//
+	// resetRels: fuentes cuyo archivo fue reemplazado (file-id nuevo): su
+	// estado heredado NO aplica (se re-parsea desde 0 con estado fresco).
+	resetRels := map[string]bool{}
+	opts.States = func(rel string) *parse.JSONLSourceState {
+		if resetRels[rel] {
+			return nil
+		}
+		fuente, ok := relToFuente[rel]
+		if !ok {
+			return nil
+		}
+		st, cwd := d.dedup.State(fuente)
+		if st == nil {
+			return nil
+		}
+		if cwd != "" {
 			cwds[fuente] = cwd // la clave del cache es la misma fuente-segura
 		}
+		return st
 	}
 
 	res, err := hp.jsonl.Scan(slugDir, now, hp.redactor, opts)
@@ -330,7 +384,7 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 		sort.Strings(resets)
 		for _, rel := range resets {
 			delete(opts.Cursors, rel)
-			delete(opts.States, rel)
+			resetRels[rel] = true // el estado heredado no aplica al archivo nuevo
 			if fuente, ok := relToFuente[rel]; ok {
 				d.dedup.Forget(fuente)
 			}
@@ -343,8 +397,18 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 	}
 
 	deltas, baselines := d.deltasDe(ctx, res.Samples)
+	// Only the sources that moved need a cursor row: an unchanged source
+	// keeps its own (the event path used to write one row per source of the
+	// touched dir — the dominant cost of the storm, §9.4).
+	changed := map[string]bool{}
+	for _, fr := range res.Files {
+		changed[fr.Fuente] = fr.Changed
+	}
 	var cursorRows []store.CursorRow
 	for rel, off := range res.Cursors {
+		if soloCambiados && !changed[rel] {
+			continue
+		}
 		cursorRows = append(cursorRows, store.CursorRow{
 			Fuente:    relToFuente[rel],
 			Cursor:    jsonlCursorValue(off),
@@ -352,10 +416,27 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 			UpdatedAt: now.UnixMilli(),
 		})
 	}
-	if err := d.store.PersistCycle(ctx, agentRows(res.Agents), res.Samples,
-		cursorRows, deltas, schemaObs(hp.man, res.SchemaHash, res.SchemaIssue, res.Samples),
-		d.outboxPayloadFn()); err != nil {
-		return 0, fmt.Errorf("daemon: persistiendo ciclo jsonl: %w", err)
+	// A1/§9.5: the observation records the shape OBSERVED in this pass. A
+	// pass that parsed NO line observed NO shape: its hash is the hash of
+	// the EMPTY shape set, which is not an observation of the harness (and
+	// it would mask the real observation: `doctor` reads the LATEST row per
+	// harness). Under an event storm it was also one write per event.
+	var obs []store.SchemaObsRow
+	if res.ParsedLines > 0 {
+		obs = schemaObs(hp.man, res.SchemaHash, res.SchemaIssue, res.Samples)
+	}
+	// A cycle with NOTHING to write does not open a transaction: an event
+	// that produced no new data (an append that is not a complete line yet)
+	// writes no sample, no cursor, no rollup and no observation. The write
+	// transaction (WAL append + commit) was the dominant cost of the storm
+	// scenario (§9.4 budget).
+	if len(res.Agents) > 0 || len(res.Samples) > 0 || len(cursorRows) > 0 || len(deltas) > 0 || len(obs) > 0 {
+		if err := d.store.PersistCycle(ctx, agentRows(res.Agents), res.Samples,
+			cursorRows, deltas, obs,
+			d.outboxPayloadFn()); err != nil {
+			return 0, fmt.Errorf("daemon: persistiendo ciclo jsonl: %w", err)
+		}
+		d.putCursors(cursorRows)
 	}
 	d.saveBaselines(baselines)
 	// El estado de dedup viaja bajo la MISMA clave fuente-segura que su
@@ -375,17 +456,54 @@ func (d *Daemon) cicloJSONLTarget(ctx context.Context, hp *harnessPipeline, slug
 		}
 	}
 	res.States = rekeyed
+	// Budget (§9.4): the dedup-state diff (H1) walks the whole usage map of
+	// every source it receives. A source with NO new data has an unchanged
+	// state: re-ingesting it was pure amplification — the event path
+	// re-scans the whole slug dir while only one file changed (the
+	// dominant cost of the storm scenario, §9.4/R9). The unchanged sources
+	// are NOT ingested → their persisted state stays exactly as it is (no
+	// wipe) and the CWD they carry in memory is preserved (it was ingested
+	// when the source last changed; locationsFromJSONL reads it from that
+	// same cache).
+	resIngest := *res
+	resIngest.States = make(map[string]*parse.JSONLSourceState, len(res.States))
+	for _, fr := range res.Files {
+		if fr.NoNewData {
+			continue
+		}
+		// Event path: a source whose bytes changed but produced NO complete
+		// line (a truncated append) keeps its accumulated state too — its
+		// state did not change, so re-ingesting it would only repeat the
+		// diff of the whole usage map (§9.4 budget).
+		if soloCambiados && !fr.Changed {
+			continue
+		}
+		fuente := fr.Fuente
+		if f, ok := relToFuente[fr.Fuente]; ok {
+			fuente = f
+		}
+		if st, ok := res.States[fuente]; ok {
+			resIngest.States[fuente] = st
+		}
+	}
 	// El estado de dedup se ingresa DESPUÉS del commit (un crash entre ambos
 	// es SEGURO: re-leer el offset viejo reproduce los mismos acumulados,
 	// H1 "último valor gana"). El CWD recordado viaja solo en memoria.
-	d.dedup.Ingest(res, func(fuente string) string { return cwds[fuente] })
+	//
+	// SOLO si hay algo que ingerir: un Ingest vacío igual dispara el conteo
+	// del cap global (un COUNT sobre la tabla completa de dedup — millones
+	// de filas a escala §9.4), y bajo una tormenta de eventos ese conteo
+	// por ciclo era el coste dominante del daemon (§9.4/R9).
+	if len(resIngest.States) > 0 {
+		d.dedup.Ingest(&resIngest, func(fuente string) string { return cwds[fuente] })
+	}
 	// agent_locations (v1.6, LOCAL-ONLY): el cwd de las líneas (H3) SOLO va
 	// a SU tabla — jamás a samples/attrs/outbox (la frontera de redact no
 	// cambia). Tras Ingest, el cwd recordado/inyectado está en el estado de
 	// dedup (memoria del daemon, §6.2): las fuentes SIN líneas nuevas este
 	// ciclo conservan su cwd previo. La segunda escritura es idempotente
 	// (upsert) y un crash entre ambas es seguro: el próximo ciclo la repite.
-	locs := locationsFromJSONL(res, relToFuente, d.dedup, d.host, now.UnixMilli())
+	locs := locationsFromJSONL(res, relToFuente, d.dedup, d.host, now.UnixMilli(), soloCambiados)
 	if len(locs) > 0 {
 		if err := d.store.PersistCycle(ctx, nil, nil, nil, nil, nil, nil, locs...); err != nil {
 			return 0, fmt.Errorf("daemon: persistiendo agent_locations: %w", err)
@@ -483,20 +601,6 @@ func (d *Daemon) saveBaselines(b map[string]aggregate.Cumulative) {
 	}
 }
 
-func (d *Daemon) loadCursor(fuente string) (store.CursorRow, error) {
-	row := store.CursorRow{}
-	err := d.store.DB().QueryRowContext(context.Background(),
-		`SELECT fuente, cursor, COALESCE(inode, ''), updated_at FROM cursors WHERE fuente = ?`, fuente).
-		Scan(&row.Fuente, &row.Cursor, &row.Inode, &row.UpdatedAt)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return store.CursorRow{}, nil
-		}
-		return store.CursorRow{}, fmt.Errorf("daemon: cursor de %s: %w", fuente, err)
-	}
-	return row, nil
-}
-
 // outboxPayloadFn produce el payload del sync_outbox para cada muestra
 // persistida (§5: JSON ya redactado; el truncado a 8 KB lo aplica el store).
 func (d *Daemon) outboxPayloadFn() func(int64, model.Sample) (string, string, error) {
@@ -558,9 +662,12 @@ func locationsFromSQLite(harness string, res *parse.SQLiteScanResult, host strin
 // este ciclo; Ingest inyecta el cwd recordado — memoria del daemon, §6.2).
 // Fuente sin cwd → sin fila nueva (el upsert conserva la previa; R5: jamás
 // reconstruir la ruta desde el slug).
-func locationsFromJSONL(res *parse.JSONLScanResult, relToFuente map[string]string, dedup *aggregate.DedupStateStore, host string, nowMS int64) []store.AgentLocationRow {
+func locationsFromJSONL(res *parse.JSONLScanResult, relToFuente map[string]string, dedup *aggregate.DedupStateStore, host string, nowMS int64, soloCambiados bool) []store.AgentLocationRow {
 	out := make([]store.AgentLocationRow, 0, len(res.Files))
 	for _, f := range res.Files {
+		if soloCambiados && !f.Changed {
+			continue // the source did not change: its location is already persisted
+		}
 		fuente := relToFuente[f.Fuente]
 		if fuente == "" {
 			fuente = f.Fuente // sin cursor asociado (primera pasada fría)

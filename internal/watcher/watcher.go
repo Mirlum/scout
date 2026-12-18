@@ -46,6 +46,15 @@ type Event struct {
 	Rel  string // ruta relativa al root, slash-separated, del OBJETIVO afectado ("" = root)
 	Kind string // OpCreate | OpWrite | OpRemove | OpReconcile
 	Ts   time.Time
+	// File: the affected FILE relative to the scan TARGET (slash-separated);
+	// "" = the target itself (a new/removed directory, or a reconcile).
+	//
+	// The watcher watches DIRECTORIES (D9) — the transcripts rotate and
+	// change their name, so the directory is the stable unit — but the
+	// event still knows WHICH file changed: the daemon scans that file
+	// instead of the whole target dir. Re-scanning the whole dir on every
+	// event was the storm amplification (§9.4 budget).
+	File string
 }
 
 // Root es un directorio raíz vigilado, resuelto por OS desde el manifiesto
@@ -289,9 +298,13 @@ func (w *Watcher) onFSEvent(ev fsnotify.Event) {
 	if strings.HasSuffix(path, "-shm") {
 		return
 	}
-	if st, err := os.Stat(path); err == nil && st.IsDir() {
+	if st, err := os.Stat(path); err == nil && st.IsDir() && ev.Has(fsnotify.Create) {
 		// Directorio nuevo bajo un root (p. ej. slug nuevo de claude-code):
 		// fuente nueva → promoción INMEDIATA al hot set (R11) y evento create.
+		//
+		// El stat SOLO se hace para los eventos CREATE: un Write nunca es un
+		// directorio nuevo, y el stat por evento era una syscall de más en el
+		// camino caliente de la tormenta de eventos (§9.4).
 		//
 		// El evento lleva el OBJETIVO REDUCIDO (targetOf → dir de primer
 		// nivel en jsonl), jamás el rel completo: un dir ANIDADO (p. ej.
@@ -318,7 +331,22 @@ func (w *Watcher) onFSEvent(ev fsnotify.Event) {
 		kind = OpRemove
 	}
 	w.promote(filepath.Join(r.Dir, filepath.FromSlash(target)), time.Now())
-	w.emit(Event{Root: r.Dir, Rel: target, Kind: kind, Ts: time.Now()})
+	w.emit(Event{Root: r.Dir, Rel: target, Kind: kind, Ts: time.Now(), File: fileOf(r, target, path)})
+}
+
+// fileOf computes the affected FILE relative to the scan target (the slug
+// dir for jsonl, the root for sqlite). "" = the target itself: the caller
+// must scan the WHOLE target (a directory appeared or disappeared).
+func fileOf(r Root, target, path string) string {
+	if target == "" {
+		return ""
+	}
+	targetDir := filepath.Join(r.Dir, filepath.FromSlash(target))
+	rel, err := filepath.Rel(targetDir, path)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return "" // the target itself, or a path outside it
+	}
+	return filepath.ToSlash(rel)
 }
 
 // rootOf busca el root que contiene path.

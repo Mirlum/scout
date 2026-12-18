@@ -252,7 +252,7 @@ func Defaults() Config {
 			HotWindow:         Duration(15 * time.Minute),
 			ReconcileInterval: Duration(60 * time.Second),
 			ReconcileEnabled:  true,
-			Debounce:          Duration(5 * time.Second), // 5s: durante tormenta, más eventos se coalescensen en un solo escaneo
+			Debounce:          Duration(500 * time.Millisecond), // 500 ms: la ráfaga de eventos se coalesce en un escaneo (P4)
 		},
 		Process: ProcessConfig{Interval: Duration(15 * time.Second)},
 		Retention: RetentionConfig{
@@ -269,7 +269,7 @@ func Defaults() Config {
 			RSSMaxMB:        50,
 			RSSOnceMaxMB:    46,
 			CPUIdlePercent:  1.0,
-			CPUStormPercent: 4.0,
+			CPUStormPercent: 2.0,
 			RSSMargin:       1.25,
 			CPUMarginPoints: 0.5,
 		},

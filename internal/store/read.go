@@ -216,6 +216,37 @@ func (s *Store) LoadSchemaObservations(ctx context.Context) ([]SchemaObsRow, err
 	return out, rows.Err()
 }
 
+// LoadAllCursors lee TODAS las filas de cursors (§5). El daemon las cachea
+// en memoria (§9.4): es el ÚNICO escritor de la tabla (C2: un daemon por
+// usuario; la CLI abre el buffer en solo lectura), así que la caché no puede
+// quedar obsoleta — se carga UNA vez al arrancar y se actualiza con las
+// filas que el propio daemon escribe.
+//
+// La lectura por lotes (LoadCursors) se eliminated: una consulta por ciclo
+// del event path era el mayor coste de CPU de la tormenta de eventos — la
+// sentencia SQL se compilaba de nuevo en cada llamada (la lista IN cambia
+// con el número de fuentes) y eso es CPU puro, no I/O.
+func (s *Store) LoadAllCursors(ctx context.Context) (map[string]CursorRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT fuente, cursor, COALESCE(inode, ''), updated_at FROM cursors`)
+	if err != nil {
+		return nil, fmt.Errorf("store: leyendo cursors: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]CursorRow{}
+	for rows.Next() {
+		var row CursorRow
+		if err := rows.Scan(&row.Fuente, &row.Cursor, &row.Inode, &row.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("store: escaneando cursors: %w", err)
+		}
+		out[row.Fuente] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: leyendo cursors: %w", err)
+	}
+	return out, nil
+}
+
 // CursorStats resume cursors (§5) para doctor: nº de fuentes por harness
 // (el prefijo agent_id no está en cursors; el harness se deriva de la fuente
 // a través de los parsers — doctor reporta el total y la frescura máxima).
