@@ -1,14 +1,15 @@
 package redact
 
-// Marcador de rotación de la clave de hash local (R8, §10.2): ante una
-// rotación consciente de hash.key, las samples siguientes llevan en attrs
-// hash_key_rotated: true para que la central futura NO cruce series de claves
-// distintas. Doctor detecta el mismatch con meta.hash_key_id (huella).
+// Marker for rotation of the local hash key (R8, §10.2): after a conscious
+// rotation of hash.key, subsequent samples carry hash_key_rotated: true in
+// attrs so that the future central service does NOT correlate series with
+// different keys. Doctor detects the mismatch with meta.hash_key_id
+// (fingerprint).
 
-// AttrHashKeyRotated es la clave del marcador en attrs de samples (R8).
+// AttrHashKeyRotated is the marker key in sample attrs (R8).
 const AttrHashKeyRotated = "hash_key_rotated"
 
-// MarkHashKeyRotated añade el marcador de rotación a attrs (R8).
+// MarkHashKeyRotated adds the rotation marker to attrs (R8).
 func MarkHashKeyRotated(attrs map[string]any) map[string]any {
 	if attrs == nil {
 		attrs = make(map[string]any, 1)
@@ -17,7 +18,7 @@ func MarkHashKeyRotated(attrs map[string]any) map[string]any {
 	return attrs
 }
 
-// HashKeyRotated lee el marcador de rotación de attrs (R8).
+// HashKeyRotated reads the rotation marker from attrs (R8).
 func HashKeyRotated(attrs map[string]any) bool {
 	v, ok := attrs[AttrHashKeyRotated]
 	if !ok {

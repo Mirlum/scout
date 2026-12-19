@@ -8,20 +8,20 @@ import (
 	"testing"
 )
 
-// Golden test del contrato de estados (§12 paso 1): fija los valores literales
-// que viajan al buffer (samples.estado, samples.confidence) y al JSON de attrs
-// (status_reason). Si un golden falla, el cambio es un cambio de CONTRATO
-// (§1.5): debe hacerse a conciencia y regenerando el golden con
+// Golden test for the state contract (§12 step 1): it pins the literal values
+// that travel to the buffer (samples.estado, samples.confidence) and to the
+// attrs JSON (status_reason). If a golden fails, the change is a CONTRACT
+// change (§1.5): it must be made deliberately by regenerating the golden with
 // SCOUT_GOLDEN_UPDATE=1.
 //
-// Regenerar: SCOUT_GOLDEN_UPDATE=1 go test ./internal/harness/model/
+// Regenerate: SCOUT_GOLDEN_UPDATE=1 go test ./internal/harness/model/
 
-func TestContratoGolden(t *testing.T) {
-	contrato := map[string]any{
+func TestContractGolden(t *testing.T) {
+	contract := map[string]any{
 		"estados":         Estados(),
 		"confidences":     Confidences(),
 		"unknown_reasons": UnknownReasons(),
-		"severidad":       "OK(0) < WARNING(1) < CRITICAL(2); UNKNOWN(-1) se cuenta aparte (max_estado, §5)",
+		"severidad":       "OK(0) < WARNING(1) < CRITICAL(2); UNKNOWN(-1) is counted separately (max_estado, §5)",
 		"attrs_bytes_max": AttrsBytesMax,
 		"severities": map[string]int{
 			string(EstadoOK):       EstadoOK.Severity(),
@@ -30,7 +30,7 @@ func TestContratoGolden(t *testing.T) {
 			string(EstadoUnknown):  EstadoUnknown.Severity(),
 		},
 		"sample_ejemplo": Sample{
-			AgentID:    "claude-code:<fuente-segura>:<id-nativo>",
+			AgentID:    "claude-code:<safe-source>:<native-id>",
 			Ts:         1764806400000,
 			Model:      "claude-sonnet-4-5",
 			Estado:     EstadoOK,
@@ -39,13 +39,13 @@ func TestContratoGolden(t *testing.T) {
 			Attrs:      map[string]any{"tool_calls": map[string]int{"read": 3}},
 		},
 	}
-	got, err := json.MarshalIndent(contrato, "", "  ")
+	got, err := json.MarshalIndent(contract, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	got = append(got, '\n')
 
-	goldenPath := filepath.Join("testdata", "contrato.golden.json")
+	goldenPath := filepath.Join("testdata", "contract.golden.json")
 	if os.Getenv("SCOUT_GOLDEN_UPDATE") == "1" {
 		if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
 			t.Fatal(err)
@@ -56,10 +56,10 @@ func TestContratoGolden(t *testing.T) {
 	}
 	want, err := os.ReadFile(goldenPath)
 	if err != nil {
-		t.Fatalf("golden del contrato ausente (regenéralo con SCOUT_GOLDEN_UPDATE=1): %v", err)
+		t.Fatalf("contract golden missing (regenerate it with SCOUT_GOLDEN_UPDATE=1): %v", err)
 	}
 	if string(want) != string(got) {
-		t.Fatalf("contrato de estados cambió respecto del golden %s (§1.5):\n--- want ---\n%s\n--- got ---\n%s",
+		t.Fatalf("state contract differs from golden %s (§1.5):\n--- want ---\n%s\n--- got ---\n%s",
 			goldenPath, want, got)
 	}
 }
@@ -70,7 +70,7 @@ func TestValidate(t *testing.T) {
 		return err == nil
 	}
 
-	// Muestra válida completa.
+	// Fully valid sample.
 	valid := Sample{
 		AgentID:    "claude-code:h1/ses.jsonl:abc",
 		Ts:         1764806400000,
@@ -80,103 +80,103 @@ func TestValidate(t *testing.T) {
 		Reason:     "fuente_activa",
 	}
 	if !ok(valid) {
-		t.Fatalf("muestra válida rechazada: %v", valid.Validate())
+		t.Fatalf("valid sample rejected: %v", valid.Validate())
 	}
 
-	// Estado sin motivo: no es una muestra válida (§1.5).
-	sinMotivo := valid
-	sinMotivo.Reason = ""
-	if err := sinMotivo.Validate(); err == nil {
-		t.Fatal("muestra sin motivo aceptada (§1.5: el estado sin motivo no es válida)")
+	// State without a reason: not a valid sample (§1.5).
+	withoutReason := valid
+	withoutReason.Reason = ""
+	if err := withoutReason.Validate(); err == nil {
+		t.Fatal("sample without a reason accepted (§1.5: a state without a reason is invalid)")
 	}
 
-	// UNKNOWN exige motivo tipado de la lista de §1.5.
+	// UNKNOWN requires a typed reason from the §1.5 list.
 	u := Sample{AgentID: "a", Ts: 1, Estado: EstadoUnknown, Confidence: ConfidenceMeasured, Reason: "fuente_activa"}
 	if err := u.Validate(); err == nil {
-		t.Fatal("UNKNOWN con motivo libre aceptado")
+		t.Fatal("UNKNOWN with a free-form reason accepted")
 	}
 	for _, r := range UnknownReasons() {
 		u.Reason = string(r)
 		if err := u.Validate(); err != nil {
-			t.Fatalf("UNKNOWN con motivo %s rechazado: %v", r, err)
+			t.Fatalf("UNKNOWN with reason %s rejected: %v", r, err)
 		}
 	}
 
-	// Los motivos UNKNOWN pertenecen solo a UNKNOWN (C1: se evalúan en
-	// lectura, nunca son estado persistido de OK/WARNING/CRITICAL).
+	// UNKNOWN reasons belong only to UNKNOWN (C1: they are evaluated on
+	// read and are never a persisted state of OK/WARNING/CRITICAL).
 	for _, e := range []Estado{EstadoOK, EstadoWarning, EstadoCritical} {
 		bad := Sample{AgentID: "a", Ts: 1, Estado: e, Confidence: ConfidenceMeasured, Reason: string(ReasonStale)}
 		if err := bad.Validate(); err == nil {
-			t.Fatalf("motivo UNKNOWN aceptado en estado %s", e)
+			t.Fatalf("UNKNOWN reason accepted in state %s", e)
 		}
 	}
 
-	// Estados y confidence fuera del contrato.
+	// States and confidence outside the contract.
 	if err := (Sample{AgentID: "a", Estado: "ok", Confidence: "measured", Reason: "x"}).Validate(); err == nil {
-		t.Fatal("estado 'ok' (minúsculas) aceptado: el contrato es case-sensitive (§1.5, §5)")
+		t.Fatal("state 'ok' (lowercase) accepted: the contract is case-sensitive (§1.5, §5)")
 	}
 	if err := (Sample{AgentID: "a", Estado: EstadoOK, Confidence: "guess", Reason: "x"}).Validate(); err == nil {
-		t.Fatal("confidence 'guess' aceptada")
+		t.Fatal("confidence 'guess' accepted")
 	}
 
-	// agent_id vacío (C4).
+	// Empty agent_id (C4).
 	if err := (Sample{Estado: EstadoOK, Confidence: ConfidenceMeasured, Reason: "x"}).Validate(); err == nil {
-		t.Fatal("muestra sin agent_id aceptada")
+		t.Fatal("sample without agent_id accepted")
 	}
 
-	// Attrs sobre el tope de 8 KB (S6a, §5).
+	// Attrs above the 8 KB limit (S6a, §5).
 	big := Sample{AgentID: "a", Estado: EstadoOK, Confidence: ConfidenceMeasured, Reason: "x",
 		Attrs: map[string]any{"pad": strings.Repeat("x", AttrsBytesMax)}}
 	if err := big.Validate(); err == nil {
-		t.Fatal("attrs > 8 KB aceptados")
+		t.Fatal("attrs > 8 KB accepted")
 	}
 }
 
-// ---------------------------------------------------------------- EstadoConMotivo
+// --------------------------- EstadoConMotivo
 
-// TestEstadoConMotivoInvariante: el par (estado, motivo) es inseparable — un
-// estado no-OK SIN motivo es imposible de construir. Con el tipo esto es
-// COMPILACIÓN (omitir el argumento del constructor no compila; el motivo de
-// UNKNOWN es un StatusReason tipado, no un string); lo que la compilación no
-// puede ver (la evasión EXPLÍCITA mediante casts: `StatusReason("")`,
-// strings vacíos) la rechaza el constructor con panic, igual que un índice
-// fuera de rango.
-func TestEstadoConMotivoInvariante(t *testing.T) {
-	// 1) Construcciones válidas: el motivo viaja SIEMPRE con el estado.
-	parOK := OKMotivado("turno_en_curso")
-	if parOK.Estado() != EstadoOK || parOK.Motivo() != "turno_en_curso" {
-		t.Fatalf("OKMotivado = (%s,%s)", parOK.Estado(), parOK.Motivo())
+// TestStateWithReasonInvariant: the (state, reason) pair is inseparable — a
+// non-OK state WITHOUT a reason is impossible to construct. With the type,
+// this is enforced at COMPILE TIME (omitting the constructor argument does
+// not compile; the reason for UNKNOWN is a typed StatusReason, not a string).
+// What compilation cannot detect (EXPLICIT evasion through casts:
+// `StatusReason("")`, empty strings) is rejected by the constructor with a
+// panic, just like an out-of-range index.
+func TestStateWithReasonInvariant(t *testing.T) {
+	// 1) Valid constructions: the reason ALWAYS travels with the state.
+	okPair := OKMotivado("turno_en_curso")
+	if okPair.Estado() != EstadoOK || okPair.Motivo() != "turno_en_curso" {
+		t.Fatalf("OKMotivado = (%s,%s)", okPair.Estado(), okPair.Motivo())
 	}
-	parWarn := WarningMotivado("running_sin_avance")
-	if parWarn.Estado() != EstadoWarning || parWarn.Motivo() == "" {
-		t.Fatalf("WarningMotivado = (%s,%s)", parWarn.Estado(), parWarn.Motivo())
+	warnPair := WarningMotivado("running_sin_avance")
+	if warnPair.Estado() != EstadoWarning || warnPair.Motivo() == "" {
+		t.Fatalf("WarningMotivado = (%s,%s)", warnPair.Estado(), warnPair.Motivo())
 	}
-	// El motivo libre específico de opencode (E1/D5) es representable:
-	parCrit := CriticalMotivado("agent_turn_failed")
-	if parCrit.Estado() != EstadoCritical || parCrit.Motivo() != "agent_turn_failed" {
-		t.Fatalf("CriticalMotivado agent_turn_failed = (%s,%s)", parCrit.Estado(), parCrit.Motivo())
+	// The opencode-specific free-form reason (E1/D5) is representable:
+	criticalPair := CriticalMotivado("agent_turn_failed")
+	if criticalPair.Estado() != EstadoCritical || criticalPair.Motivo() != "agent_turn_failed" {
+		t.Fatalf("CriticalMotivado agent_turn_failed = (%s,%s)", criticalPair.Estado(), criticalPair.Motivo())
 	}
 	for _, r := range UnknownReasons() {
-		par := UnknownMotivado(r)
-		if par.Estado() != EstadoUnknown || par.Motivo() != string(r) {
-			t.Fatalf("UnknownMotivado(%s) = (%s,%s)", r, par.Estado(), par.Motivo())
+		pair := UnknownMotivado(r)
+		if pair.Estado() != EstadoUnknown || pair.Motivo() != string(r) {
+			t.Fatalf("UnknownMotivado(%s) = (%s,%s)", r, pair.Estado(), pair.Motivo())
 		}
 	}
-	// Invariante GENERAL del tipo: estado no-OK ⇒ motivo no vacío.
-	for _, p := range []EstadoConMotivo{parOK, parWarn, parCrit,
+	// GENERAL type invariant: non-OK state ⇒ non-empty reason.
+	for _, p := range []EstadoConMotivo{okPair, warnPair, criticalPair,
 		UnknownMotivado(ReasonStale), UnknownMotivado(ReasonDaemonNotRunning)} {
 		if p.Estado() != EstadoOK && p.Motivo() == "" {
-			t.Fatalf("estado %s sin motivo salió del tipo (invariante rota)", p.Estado())
+			t.Fatalf("state %s without a reason escaped the type (broken invariant)", p.Estado())
 		}
 	}
 
-	// 2) Evasión por cast → panic (la compilación no puede verla; el panic
-	// la hace imposible de pasar inadvertida).
+	// 2) Evasion by cast → panic (compilation cannot detect it; the panic
+	// makes it impossible to overlook).
 	panicCon := func(fn func()) {
 		t.Helper()
 		defer func() {
 			if recover() == nil {
-				t.Fatal("la evasión NO entró en panic (la invariante quedó evadible)")
+				t.Fatal("evasion did NOT panic (the invariant became evadable)")
 			}
 		}()
 		fn()
@@ -184,61 +184,63 @@ func TestEstadoConMotivoInvariante(t *testing.T) {
 	panicCon(func() { OKMotivado("") })
 	panicCon(func() { WarningMotivado("   ") })
 	panicCon(func() { CriticalMotivado("") })
-	panicCon(func() { UnknownMotivado(StatusReason("")) })           // cast vacío
-	panicCon(func() { UnknownMotivado(StatusReason("lo_que_sea")) }) // motivo libre en UNKNOWN
-	// Los motivos de UNKNOWN pertenecen SOLO a UNKNOWN (§1.5/C1).
+	panicCon(func() { UnknownMotivado(StatusReason("")) }) // empty cast
+	// Free-form reason in UNKNOWN.
+	panicCon(func() { UnknownMotivado(StatusReason("whatever_it_is")) })
+	// UNKNOWN reasons belong ONLY to UNKNOWN (§1.5/C1).
 	panicCon(func() { OKMotivado(string(ReasonStale)) })
 	panicCon(func() { WarningMotivado(string(ReasonDaemonNotRunning)) })
 	panicCon(func() { CriticalMotivado(string(ReasonSchemaDrift)) })
-	// ConSecundaria solo sobre UNKNOWN.
+	// ConSecundaria only applies to UNKNOWN.
 	panicCon(func() { OKMotivado("actividad").ConSecundaria(ReasonStale) })
 
-	// 3) ConSecundaria: composición de presentación (C1) sin borrar la
-	// causa específica (A1).
-	comp := UnknownMotivado(ReasonDaemonNotRunning).ConSecundaria(ReasonSchemaDrift)
-	if comp.Motivo() != "daemon_not_running + schema_drift" {
-		t.Fatalf("composición = %q, want %q", comp.Motivo(), "daemon_not_running + schema_drift")
+	// 3) ConSecundaria: presentation composition (C1) without erasing the
+	// specific cause (A1).
+	composed := UnknownMotivado(ReasonDaemonNotRunning).ConSecundaria(ReasonSchemaDrift)
+	if composed.Motivo() != "daemon_not_running + schema_drift" {
+		t.Fatalf("composition = %q, want %q", composed.Motivo(), "daemon_not_running + schema_drift")
 	}
 	if got := UnknownMotivado(ReasonStale).ConSecundaria(ReasonStale).Motivo(); got != "stale" {
-		t.Fatalf("secundaria == primaria no debe duplicar: %q", got)
+		t.Fatalf("secondary == primary must not duplicate: %q", got)
 	}
 	if got := UnknownMotivado(ReasonStale).ConSecundaria("").Motivo(); got != "stale" {
-		t.Fatalf("secundaria vacía no debe componer: %q", got)
+		t.Fatalf("empty secondary must not compose: %q", got)
 	}
 
-	// 4) Aplicar: la forma sancionada de poblar Sample.Estado/Reason.
+	// 4) Aplicar: the sanctioned way to populate Sample.Estado/Reason.
 	var s Sample
-	s.Aplicar(parCrit)
+	s.Aplicar(criticalPair)
 	if s.Estado != EstadoCritical || s.Reason != "agent_turn_failed" {
 		t.Fatalf("Aplicar = (%s,%s)", s.Estado, s.Reason)
 	}
 }
 
-// TestEstadoConMotivoPersistido: la frontera externa (BD/outbox) reconstruye
-// el par con ERROR (no panic) ante datos que violan el contrato — el caller
-// degrada con honestidad (nunca presenta un estado sin motivo).
-func TestEstadoConMotivoPersistido(t *testing.T) {
-	if par, err := EstadoConMotivoPersistido("OK", "turno_succeeded"); err != nil || par.Estado() != EstadoOK || par.Motivo() != "turno_succeeded" {
-		t.Fatalf("persistido válido rechazado: (%+v, %v)", par, err)
+// TestPersistedStateWithReason: the external boundary (DB/outbox) reconstructs
+// the pair with an ERROR (not a panic) for data that violates the contract —
+// the caller degrades honestly (it never presents a state without a reason).
+func TestPersistedStateWithReason(t *testing.T) {
+	if pair, err := EstadoConMotivoPersistido("OK", "turno_succeeded"); err != nil || pair.Estado() != EstadoOK || pair.Motivo() != "turno_succeeded" {
+		t.Fatalf("valid persisted pair rejected: (%+v, %v)", pair, err)
 	}
 	if _, err := EstadoConMotivoPersistido("UNKNOWN", "schema_drift"); err != nil {
-		t.Fatalf("UNKNOWN persistido con motivo tipado rechazado: %v", err)
+		t.Fatalf("persisted UNKNOWN with typed reason rejected: %v", err)
 	}
 	for _, bad := range [][2]string{
-		{"", "x"},            // estado fuera del contrato
-		{"OK", ""},           // estado sin motivo (§1.5)
-		{"UNKNOWN", "libre"}, // UNKNOWN sin motivo tipado
-		{"OK", "stale"},      // motivo de UNKNOWN en estado de régimen
+		{"", "x"},           // state outside the contract
+		{"OK", ""},          // state without a reason (§1.5)
+		{"UNKNOWN", "free"}, // UNKNOWN without a typed reason
+		{"OK", "stale"},     // UNKNOWN reason in a regular state
 		{"WARNING", "daemon_not_running"},
 	} {
 		if _, err := EstadoConMotivoPersistido(bad[0], bad[1]); err == nil {
-			t.Fatalf("persistido inválido aceptado: %q/%q", bad[0], bad[1])
+			t.Fatalf("invalid persisted pair accepted: %q/%q", bad[0], bad[1])
 		}
 	}
 }
 
-func TestMaxEstado(t *testing.T) {
-	// Contrato del rollup (§5): OK < WARNING < CRITICAL; UNKNOWN cuenta aparte.
+func TestMaxState(t *testing.T) {
+	// Rollup contract (§5): OK < WARNING < CRITICAL; UNKNOWN is counted
+	// separately.
 	cases := []struct {
 		in   []Estado
 		want Estado
@@ -250,40 +252,42 @@ func TestMaxEstado(t *testing.T) {
 		{[]Estado{EstadoOK, EstadoWarning}, EstadoWarning},
 		{[]Estado{EstadoOK, EstadoCritical}, EstadoCritical},
 		{[]Estado{EstadoWarning, EstadoCritical, EstadoOK}, EstadoCritical},
-		{[]Estado{EstadoUnknown, EstadoCritical}, EstadoCritical}, // UNKNOWN no compite, tampoco degrada
+		// UNKNOWN does not compete or degrade.
+		{[]Estado{EstadoUnknown, EstadoCritical}, EstadoCritical},
 	}
 	for _, c := range cases {
-		if got := MaxEstado(c.in); got != c.want {
-			t.Errorf("MaxEstado(%v) = %s, want %s", c.in, got, c.want)
+		if got := MaxState(c.in); got != c.want {
+			t.Errorf("MaxState(%v) = %s, want %s", c.in, got, c.want)
 		}
 	}
-	// Un UNKNOWN no eleva el máximo ni lo baja: se presenta aparte con motivo.
-	if MaxEstado([]Estado{EstadoUnknown, EstadoWarning, EstadoUnknown}) != EstadoWarning {
-		t.Fatal("UNKNOWN interfiere en max_estado (contrato §5: se cuenta aparte)")
+	// An UNKNOWN neither raises nor lowers the maximum: it is presented
+	// separately with its reason.
+	if MaxState([]Estado{EstadoUnknown, EstadoWarning, EstadoUnknown}) != EstadoWarning {
+		t.Fatal("UNKNOWN interferes with max_estado (contract §5: counted separately)")
 	}
 }
 
-func TestEstadoSeverityYValidos(t *testing.T) {
+func TestStateSeverityAndValidValues(t *testing.T) {
 	if !(EstadoOK.Severity() < EstadoWarning.Severity() && EstadoWarning.Severity() < EstadoCritical.Severity()) {
-		t.Fatal("orden de severidad roto: OK < WARNING < CRITICAL (§5)")
+		t.Fatal("severity order broken: OK < WARNING < CRITICAL (§5)")
 	}
 	if EstadoUnknown.Severity() >= 0 {
-		t.Fatal("UNKNOWN no debe competir en la escala de severidad (cuenta aparte, §5)")
+		t.Fatal("UNKNOWN must not compete on the severity scale (counted separately, §5)")
 	}
 	for _, e := range Estados() {
 		if !e.Valid() {
-			t.Fatalf("estado canónico %s no válido", e)
+			t.Fatalf("canonical state %s is invalid", e)
 		}
 	}
 	for _, c := range Confidences() {
 		if !c.Valid() {
-			t.Fatalf("confidence canónica %s no válida", c)
+			t.Fatalf("canonical confidence %s is invalid", c)
 		}
 	}
 	if (Estado("ok")).Valid() || (Confidence("unknown")).Valid() {
-		t.Fatal("valores fuera del contrato aceptados")
+		t.Fatal("values outside the contract accepted")
 	}
 	if !EstadoUnknown.IsUnknown() {
-		t.Fatal("IsUnknown roto")
+		t.Fatal("IsUnknown is broken")
 	}
 }

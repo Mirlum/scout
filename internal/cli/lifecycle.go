@@ -1,25 +1,24 @@
-// Ciclo de vida del binario: `scout install` / `scout uninstall`
-// (post-hito 1, Opción A: el binario ES el instalador). Instalación POR
-// USUARIO (§1.4, regla de diseño — NUNCA un servicio del sistema con
-// elevación):
+// Binary lifecycle: `scout install` / `scout uninstall`
+// (post-milestone 1, Option A: the binary IS the installer). Install PER
+// USER (§1.4, design rule — NEVER a system service with elevation):
 //
-//   - binario en ejecución → carpeta del usuario (%LOCALAPPDATA%\scout-bin
-//     en Windows, ~/.local/bin en Linux/macOS), idempotente (reemplaza si el
-//     origen es más nuevo; error claro si el binario está en uso).
-//   - carpeta añadida al PATH DEL USUARIO (HKCU\Environment en Windows; rc del
-//     shell en POSIX) — jamás el PATH del sistema ni elevación.
-//   - arranque automático DEL USUARIO: tarea programada ONLOGON /RL LIMITED
-//     (Windows, schtasks por argv-lista — jamás interpolación de shell, §2.1.2),
-//     unidad `systemd --user` (Linux), LaunchAgent (macOS).
+//   - running binary → the user's folder (%LOCALAPPDATA%\scout-bin
+//     on Windows, ~/.local/bin on Linux/macOS), idempotent (replaces if the
+//     source is newer; clear error if the binary is in use).
+//   - folder added to the USER's PATH (HKCU\Environment on Windows; shell rc
+//     on POSIX) — never the system PATH nor elevation.
+//   - USER autostart: ONLOGON /RL LIMITED scheduled task
+//     (Windows, schtasks as an argv-list — never shell interpolation, §2.1.2),
+//     `systemd --user` unit (Linux), LaunchAgent (macOS).
 //
-// `uninstall` revierte exactamente esos pasos en orden (daemon → autostart →
-// PATH → binario → datos), es idempotente (sin instalación previa → mensaje
-// claro, exit 0) y por defecto CONSERVA datadir+config (y hash.key, R8).
+// `uninstall` reverts exactly those steps in order (daemon → autostart →
+// PATH → binary → data), is idempotent (no previous install → clear
+// message, exit 0) and by default KEEPS datadir+config (and hash.key, R8).
 //
-// Este archivo concentra los HELPERS COMPARTIDOS del par; los comandos viven
-// en install.go y uninstall.go, y lo específico por OS en
+// This file holds the SHARED HELPERS of the pair; the commands live in
+// install.go and uninstall.go, and the OS-specific code in
 // install_windows.go / install_posix.go / install_linux.go / install_darwin.go
-// (misma firma por plataforma) y install_templates.go (plantillas puras).
+// (same signature per platform) and install_templates.go (pure templates).
 package cli
 
 import (
@@ -36,8 +35,9 @@ import (
 	gopsprocess "github.com/shirou/gopsutil/v4/process"
 )
 
-// selfExePath es el binario EN EJECUCIÓN (os.Executable + symlinks
-// resueltos). Var inyectable para tests (el binario real se compila aparte).
+// selfExePath is the RUNNING binary (os.Executable + symlinks
+// resolved). Injectable var for tests (the real binary is compiled
+// separately).
 var selfExePath = func() (string, error) {
 	p, err := os.Executable()
 	if err != nil {
@@ -46,16 +46,16 @@ var selfExePath = func() (string, error) {
 	return filepath.EvalSymlinks(p)
 }
 
-// ---------------------------------------------------------------- destinos
+// ---------------------------------------------------------------- destinations
 
-// installDest resuelve la carpeta de instalación DEL USUARIO y el binario
-// destino por OS (§1.4: nunca rutas de sistema que pidan elevación).
+// installDest resolves the USER's install folder and the destination binary
+// per OS (§1.4: never system paths that request elevation).
 func installDest() (dir, exe string, err error) {
 	switch runtime.GOOS {
 	case "windows":
 		base := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
 		if base == "" {
-			return "", "", errors.New("install: LOCALAPPDATA no definida: no se puede resolver la carpeta de instalación del usuario (§1.1)")
+			return "", "", errors.New("install: LOCALAPPDATA not set: cannot resolve the user's install folder (§1.1)")
 		}
 		dir = filepath.Join(base, "scout-bin")
 		exe = filepath.Join(dir, "scout.exe")
@@ -65,7 +65,7 @@ func installDest() (dir, exe string, err error) {
 			home = strings.TrimSpace(os.Getenv("USERPROFILE"))
 		}
 		if home == "" {
-			return "", "", errors.New("install: HOME no definida: no se puede resolver la carpeta de instalación del usuario (§1.1)")
+			return "", "", errors.New("install: HOME not set: cannot resolve the user's install folder (§1.1)")
 		}
 		dir = filepath.Join(home, ".local", "bin")
 		exe = filepath.Join(dir, "scout")
@@ -73,43 +73,43 @@ func installDest() (dir, exe string, err error) {
 	return dir, exe, nil
 }
 
-// autostartInstall lo implementa cada plataforma en su archivo (misma firma
-// en las tres): tarea programada (Windows), unidad systemd --user (Linux) o
-// LaunchAgent (macOS) — siempre del USUARIO, sin elevación (§1.4).
+// autostartInstall is implemented per platform in its file (same signature
+// in the three): scheduled task (Windows), systemd --user unit (Linux) or
+// LaunchAgent (macOS) — always the USER's, without elevation (§1.4).
 
-// dirExists informa si existe y ES un directorio (datadir/configdir).
+// dirExists reports whether it exists and IS a directory (datadir/configdir).
 func dirExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.IsDir()
 }
 
-// ---------------------------------------------------------------- binario
+// ---------------------------------------------------------------- binary
 
-// copyBinaryTo copia el binario en ejecución a dst de forma idempotente:
-// si ya corre desde dst → nada; si dst no es más viejo que el origen → nada;
-// si no, reemplaza. Error claro si el binario destino está EN USO.
+// copyBinaryTo copies the running binary to dst idempotently:
+// already running from dst → nothing; dst is not older than the source → nothing;
+// otherwise replace. Clear error if the destination binary is IN USE.
 func copyBinaryTo(src, dst string) (string, error) {
 	if same, err := sameResolvedPath(src, dst); err == nil && same {
-		return fmt.Sprintf("el binario en ejecución YA ES %s (instalado aquí): nada que copiar (idempotente)", dst), nil
+		return fmt.Sprintf("the running binary IS ALREADY %s (installed here): nothing to copy (idempotent)", dst), nil
 	}
-	si, err := os.Stat(src)
+	srcInfo, err := os.Stat(src)
 	if err != nil {
-		return "", fmt.Errorf("install: stat del binario en ejecución %s: %w", src, err)
+		return "", fmt.Errorf("install: stat of the running binary %s: %w", src, err)
 	}
-	if di, err := os.Stat(dst); err == nil && di.Size() == si.Size() && !si.ModTime().After(di.ModTime()) {
-		return fmt.Sprintf("ya instalado en %s y no más viejo que el origen: sin cambios", dst), nil
+	if dstInfo, err := os.Stat(dst); err == nil && dstInfo.Size() == srcInfo.Size() && !srcInfo.ModTime().After(dstInfo.ModTime()) {
+		return fmt.Sprintf("already installed at %s and not older than the source: no changes", dst), nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return "", fmt.Errorf("install: creando %s: %w", filepath.Dir(dst), err)
+		return "", fmt.Errorf("install: creating %s: %w", filepath.Dir(dst), err)
 	}
 	tmp := dst + ".install"
 	if err := copyFileMode(src, tmp, 0o755); err != nil {
 		_ = os.Remove(tmp)
-		return "", fmt.Errorf("install: copiando a %s: %w", tmp, err)
+		return "", fmt.Errorf("install: copying to %s: %w", tmp, err)
 	}
-	// Reemplazo: rename directo (POSIX sustituye el existente); si falla
-	// (Windows con dst en ejecución) se intenta remove+rename y el error se
-	// enriquece con el diagnóstico del lock del daemon.
+	// Replacement: direct rename (POSIX replaces the existing one); if it fails
+	// (Windows with dst running) remove+rename is attempted and the error is
+	// enriched with the daemon lock's diagnosis.
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(dst)
 		if err2 := os.Rename(tmp, dst); err2 != nil {
@@ -117,25 +117,25 @@ func copyBinaryTo(src, dst string) (string, error) {
 			return "", wrapInUse(err2, dst)
 		}
 	}
-	return fmt.Sprintf("copiado %s → %s (reemplazo)", src, dst), nil
+	return fmt.Sprintf("copied %s → %s (replacement)", src, dst), nil
 }
 
-// wrapInUse convierte un fallo de reemplazo en el error claro del §1.4: el
-// binario puede estar EN USO (¿daemon `watch` corriendo desde ahí?).
+// wrapInUse turns a replacement failure into §1.4's clear error: the
+// binary may be IN USE (is the `watch` daemon running from there?).
 func wrapInUse(err error, dst string) error {
 	hint := ""
 	if ps, derr := paths.Default(); derr == nil {
 		if probe, perr := daemon.ProbeLock(ps.DaemonLock); perr == nil && probe.Running() && probe.HolderPID > 0 {
 			if exe, _ := processExe(probe.HolderPID); exe != "" && samePathFold(exe, dst) {
-				hint = fmt.Sprintf(" — el PID %d (daemon `scout watch`) corre desde ese binario: deténlo primero (p. ej. `scout uninstall`)", probe.HolderPID)
+				hint = fmt.Sprintf(" — PID %d (daemon `scout watch`) runs from that binary: stop it first (e.g. `scout uninstall`)", probe.HolderPID)
 			}
 		}
 	}
-	return fmt.Errorf("install: reemplazando %s: %v%s (¿binario EN USO? detén el proceso que corre desde ahí y reintenta; §1.4: scout se instala solo por usuario, sin elevación)", dst, err, hint)
+	return fmt.Errorf("install: replacing %s: %v%s (binary IN USE? stop the process running from there and retry; §1.4: scout is installed per user only, without elevation)", dst, err, hint)
 }
 
-// processExe lee el exe de un PID (best-effort, gopsutil v4 — ya en el árbol
-// por la corroboración de procesos A2).
+// processExe reads a PID's exe (best-effort, gopsutil v4 — already in the
+// tree via the A2 process corroboration).
 func processExe(pid int) (string, error) {
 	proc, err := gopsprocess.NewProcess(int32(pid))
 	if err != nil {
@@ -144,7 +144,7 @@ func processExe(pid int) (string, error) {
 	return proc.Exe()
 }
 
-// copyFileMode copia src→dst con el modo indicado.
+// copyFileMode copies src→dst with the given mode.
 func copyFileMode(src, dst string, mode os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -166,16 +166,16 @@ func copyFileMode(src, dst string, mode os.FileMode) error {
 	return out.Close()
 }
 
-// isTTYReader informa si el reader es la terminal real (prompt solo en TTY;
-// en scripts/pipes sin --yes → error claro).
+// isTTYReader reports whether the reader is the real terminal (prompt only on
+// TTY; in scripts/pipes without --yes → clear error).
 func isTTYReader(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	return ok && isTTY(f)
 }
 
-// ---------------------------------------------------------------- helpers de rutas
+// ---------------------------------------------------------------- path helpers
 
-// samePathFold compara rutas (case-insensitive en Windows, sensible en POSIX).
+// samePathFold compares paths (case-insensitive on Windows, sensitive on POSIX).
 func samePathFold(a, b string) bool {
 	a = filepath.Clean(a)
 	b = filepath.Clean(b)
@@ -185,7 +185,7 @@ func samePathFold(a, b string) bool {
 	return a == b
 }
 
-// sameResolvedPath compara dos rutas con symlinks resueltos (best-effort).
+// sameResolvedPath compares two paths with symlinks resolved (best-effort).
 func sameResolvedPath(a, b string) (bool, error) {
 	ra, err := filepath.EvalSymlinks(a)
 	if err != nil {
@@ -198,29 +198,29 @@ func sameResolvedPath(a, b string) (bool, error) {
 	return samePathFold(ra, rb), nil
 }
 
-// warnElevation avisa honestamente si el proceso corre elevado (§1.4: la
-// instalación es del USUARIO — un install elevado escribiría tarea/PATH del
-// contexto equivocado).
+// warnElevation honestly warns if the process runs elevated (§1.4: the
+// install is PER USER — an elevated install would write task/PATH in the
+// wrong context).
 func warnElevation(b *checkBuilder) {
 	switch runtime.GOOS {
 	case "windows":
 		if elev, err := processIsElevated(); err == nil && elev {
-			b.add("install", "elevación", CheckWARN, "proceso ELEVADO: scout se instala SOLO por usuario (§1.4, jamás elevación) — ciérralo y corre `scout install` sin administrador para no dejar tarea/PATH en el contexto equivocado")
+			b.add("install", "elevation", CheckWARN, "ELEVATED process: scout is installed PER USER ONLY (§1.4, never elevation) — close it and run `scout install` without administrator so no task/PATH is left in the wrong context")
 		}
 	default:
 		if os.Geteuid() == 0 {
-			b.add("install", "elevación", CheckWARN, "corriendo como root: scout se instala SOLO por usuario (§1.4) — revisa que no se hayan escrito rutas de root")
+			b.add("install", "elevation", CheckWARN, "running as root: scout is installed PER USER ONLY (§1.4) — check that no root paths were written")
 		}
 	}
 }
 
-// ---------------------------------------------------------------- argv puros
+// ---------------------------------------------------------------- pure argv
 
-// Args de schtasks como argv-listas (§2.1.2 aplicado al propio binario:
-// JAMÁS shell=True ni interpolación de strings del usuario). /TR lleva el
-// comando ENTRE COMILLAS internas + ` watch` (ruta con espacios segura);
-// /RL LIMITED = sin elevación, y NUNCA /RU SYSTEM (§1.4). /F hace la creación
-// idempotente (recrea/actualiza la tarea si ya existía).
+// schtasks args as argv-lists (§2.1.2 applied to the binary itself:
+// NEVER shell=True nor interpolation of user strings). /TR carries the
+// command IN internal quotes + ` watch` (space-safe path);
+// /RL LIMITED = no elevation, and NEVER /RU SYSTEM (§1.4). /F makes creation
+// idempotent (recreates/updates the task if it already existed).
 func schtasksCreateArgs(taskName, exe string) []string {
 	return []string{"schtasks", "/Create", "/F", "/TN", taskName, "/TR", `"` + exe + `" watch`, "/SC", "ONLOGON", "/RL", "LIMITED"}
 }
@@ -233,15 +233,15 @@ func schtasksQueryArgs(taskName string) []string {
 	return []string{"schtasks", "/Query", "/TN", taskName}
 }
 
-// ---------------------------------------------------------------- helpers de PATH (puros)
+// ---------------------------------------------------------------- PATH helpers (pure)
 
-// Semántica del PATH de usuario de Windows sobre el string crudo del registro
-// (los entries pueden llevar %VAR%): funciones PURAS testeables.
+// Windows user-PATH semantics over the registry's raw string
+// (entries may carry %VAR%): PURE testable functions.
 
 func userPathEntries(raw string) []string { return strings.Split(raw, ";") }
 
-// matchesPathEntry compara UN entry del PATH con una carpeta (expande %VAR%
-// cuando puede; fallback literal; case-insensitive en Windows).
+// matchesPathEntry compares ONE PATH entry with a folder (expands %VAR%
+// when possible; literal fallback; case-insensitive on Windows).
 func matchesPathEntry(entry, dir string) bool {
 	if strings.TrimSpace(entry) == "" {
 		return false
@@ -268,8 +268,8 @@ func userPathAppendEntry(raw, entry string) string {
 	return strings.TrimRight(raw, ";") + ";" + entry
 }
 
-// userPathWithoutEntry quita SOLO el entry que matchea dir (jamás limpiar el
-// PATH entero); false si no había nada que quitar.
+// userPathWithoutEntry removes ONLY the entry matching dir (never cleans the
+// whole PATH); false if there was nothing to remove.
 func userPathWithoutEntry(raw, dir string) (string, bool) {
 	entries := userPathEntries(raw)
 	kept := make([]string, 0, len(entries))

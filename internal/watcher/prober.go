@@ -1,13 +1,13 @@
-// Corroboración de procesos con gopsutil (D3, A2): muestreo lento del árbol
-// de procesos local a nivel de HARNESS ("¿hay algún proceso de este harness
-// vivo?" — GARANTIZADO) y por SESIÓN solo best-effort, SOLO cuando el cwd del
-// proceso permite enlazarla (R12: si el cwd no está disponible — permisos/OS
-// — la asociación por sesión no se emite y doctor lo reporta; un CRITICAL por
-// sesión jamás se emite sin enlace verificado). Muestreo de procesos incluye
-// la app de escritorio de opencode (D3: OpenCode.exe).
+// Process corroboration with gopsutil (D3, A2): slow sampling of the local
+// process tree at the HARNESS level ("is there any live process for this
+// harness?" — GUARANTEED) and per SESSION only best-effort, ONLY when the
+// process cwd allows linking it (R12: if the cwd is unavailable — permissions/OS
+// — the per-session association is not emitted and doctor reports it; a
+// per-session CRITICAL is NEVER emitted without a verified link). Process
+// sampling includes the opencode desktop app (D3: OpenCode.exe).
 //
-// Los cwds leídos viven SOLO en memoria del daemon (jamás persistidos en
-// claro: una ruta de proyecto va siempre por redact/hash, §6.2).
+// The cwds read live ONLY in the daemon's memory (never persisted in
+// plaintext: a project path always goes through redact/hash, §6.2).
 
 package watcher
 
@@ -15,67 +15,117 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	gopsprocess "github.com/shirou/gopsutil/v4/process"
 )
 
-// HarnessProcs es el resultado de corroborar UN harness.
+// HarnessProcs is the result of corroborating ONE harness.
 type HarnessProcs struct {
 	Harness string
-	Procs   int      // procesos vivos del harness (nivel HARNESS: garantizado, A2)
-	WithCWD int      // procesos con cwd legible (best-effort)
-	CWDs    []string // cwds legibles (en memoria; el daemon enlaza por sesión, A2/R12)
+	Procs   int      // live harness processes (HARNESS level: guaranteed, A2)
+	WithCWD int      // processes with a readable cwd (best-effort)
+	CWDs    []string // readable cwds (in memory; the daemon links them per session, A2/R12)
 }
 
-// Live informa si hay algún proceso vivo del harness (nivel HARNESS).
+// Live reports whether any process of the harness is alive (HARNESS level).
 func (h HarnessProcs) Live() bool { return h.Procs > 0 }
 
-// SessionCWDAvailable informa si la asociación proceso↔sesión está
-// disponible en este OS/muestreo (doctor lo reporta, A2: si no está
-// disponible, el CRITICAL por sesión degrada a corroboración por harness).
+// SessionCWDAvailable reports whether the process↔session association is
+// available on this OS/sample (doctor reports it, A2: if it is not available,
+// the per-session CRITICAL degrades to per-harness corroboration).
 func (h HarnessProcs) SessionCWDAvailable() bool { return h.WithCWD > 0 }
 
-// procPatterns son los patrones de corroboración por harness (§2.1/§2.2/§2.3;
-// tolerantes a versión — R15). Substring sobre el nombre de ejecutable y la
-// línea de comando, en minúsculas:
-//   - claude-code: `claude`, `claude.exe`, node …/claude [A VERIFICAR]
+// procPatterns are the per-harness corroboration patterns (§2.1/§2.2/§2.3;
+// version-tolerant — R15). Substring over the executable name and the
+// command line, lowercased:
+//   - claude-code: `claude`, `claude.exe`, node …/claude [TO VERIFY]
 //   - opencode: opencode-cli.exe / OpenCode.exe / opencode-pty.exe (R15, D3)
-//   - hermes: proceso `hermes` (python; incluye `hermes acp`)
+//   - hermes: `hermes` process (python; includes `hermes acp`)
 var procPatterns = map[string][]string{
 	"claude-code": {"claude"},
 	"opencode":    {"opencode-cli", "opencode-pty", "opencode"},
 	"hermes":      {"hermes"},
 }
 
-// ProbeProcesses hace UN muestreo del árbol de procesos y devuelve la
-// corroboración por harness (solo los harnesses pedidos). El intervalo del
-// muestreo lo maneja el daemon (default 15 s, D3).
+// procIdentity is the cached identity of ONE pid: executable name and command
+// line. Both are IMMUTABLE for the life of a process, so a later sample can
+// reuse them instead of re-reading them (reading the command line is a PEB
+// read per process — the dominant cost of the 15 s corroboration tick, and
+// every wake of that tick shows up as idle CPU in the §9.4 budget).
+//
+// The creation time VALIDATES an entry: the OS reuses PIDs, and a reused PID
+// has a different creation time, which misses the cache and forces a fresh
+// read. An entry with createTime == 0 (creation time unavailable) never hits.
+type procIdentity struct {
+	createTime int64
+	name       string // lowercased
+	cmdline    string // lowercased
+}
+
+var (
+	identityMu    sync.Mutex
+	identityCache = map[int32]procIdentity{}
+)
+
+// ProbeProcesses performs ONE sampling of the process tree and returns
+// per-harness corroboration (only the requested harnesses). The daemon
+// manages the sampling interval (default 15 s, D3).
+//
+// The sampling reads each process's identity only ONCE per process lifetime
+// (procIdentity cache): the enumeration itself is the PID list of the
+// platform, not gopsutil's Processes(), which performs an existence check and
+// a creation-time read per PID (≈6 syscalls × every process on every tick).
 func ProbeProcesses(ctx context.Context, harnesses []string) (map[string]HarnessProcs, error) {
-	wanted := map[string]HarnessProcs{}
+	want := map[string]HarnessProcs{}
 	for _, h := range harnesses {
-		wanted[h] = HarnessProcs{Harness: h}
+		want[h] = HarnessProcs{Harness: h}
 	}
-	procs, err := gopsprocess.ProcessesWithContext(ctx)
+	pids, err := gopsprocess.PidsWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range procs {
-		name := ""
-		if n, err := p.Name(); err == nil {
-			name = strings.ToLower(n)
+
+	identityMu.Lock()
+	defer identityMu.Unlock()
+	// The cache is rebuilt on every sample: PIDs of dead processes drop out
+	// (bounded memory) and a reused PID misses on the creation time.
+	next := make(map[int32]procIdentity, len(pids))
+	for _, pid := range pids {
+		p := &gopsprocess.Process{Pid: pid}
+		ct, cerr := p.CreateTime()
+		if cerr != nil {
+			// The process died between the enumeration and the open, or the
+			// OS denies the handle: it cannot be corroborated this sample.
+			continue
 		}
-		cmdline := ""
-		if cl, err := p.Cmdline(); err == nil {
-			cmdline = strings.ToLower(cl)
+		id, ok := identityCache[pid]
+		if !ok || id.createTime != ct || id.createTime == 0 {
+			// New PID, reused PID, or creation time unavailable: read the
+			// identity fresh.
+			name, nerr := p.Name()
+			if nerr != nil || strings.TrimSpace(name) == "" {
+				// Unreadable identity (permissions): skip, do not cache an
+				// empty name that would hide a later readable one.
+				continue
+			}
+			cmdline, _ := p.Cmdline()
+			id = procIdentity{
+				createTime: ct,
+				name:       strings.ToLower(name),
+				cmdline:    strings.ToLower(cmdline),
+			}
 		}
-		hits := make([]string, 0, 1)
+		next[pid] = id
+
+		var hits []string
 		for harness, pats := range procPatterns {
-			if _, ok := wanted[harness]; !ok {
+			if _, ok := want[harness]; !ok {
 				continue
 			}
 			for _, pat := range pats {
-				if strings.Contains(name, pat) || strings.Contains(cmdline, pat) {
+				if strings.Contains(id.name, pat) || strings.Contains(id.cmdline, pat) {
 					hits = append(hits, harness)
 					break
 				}
@@ -84,21 +134,24 @@ func ProbeProcesses(ctx context.Context, harnesses []string) (map[string]Harness
 		if len(hits) == 0 {
 			continue
 		}
-		// Desktop app incluida en el muestreo (D3): name matchea OpenCode.exe.
+		// Desktop app included in the sampling (D3): name matches OpenCode.exe.
 		for _, harness := range hits {
-			h := wanted[harness]
+			h := want[harness]
 			h.Procs++
-			// A2/R12: cwd por proceso SOLO best-effort — puede no estar
-			// disponible (permisos/OS); su disponibilidad se reporta.
+			// A2/R12: per-process cwd is ONLY best-effort — it may be
+			// unavailable (permissions/OS); its availability is reported.
+			// The cwd is NEVER cached: unlike name/cmdline it can change
+			// (chdir) during the life of the process.
 			if cwd, err := p.Cwd(); err == nil && strings.TrimSpace(cwd) != "" {
 				h.WithCWD++
 				h.CWDs = append(h.CWDs, filepath.ToSlash(cwd))
 			}
-			wanted[harness] = h
+			want[harness] = h
 		}
 	}
-	return wanted, nil
+	identityCache = next
+	return want, nil
 }
 
-// ProbeIntervalMs es la granularidad mínima del muestreo (D3: default 15 s).
+// ProbeIntervalMs is the minimum sampling granularity (D3: default 15 s).
 var ProbeIntervalMs = (15 * time.Second).Milliseconds()

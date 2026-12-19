@@ -1,37 +1,37 @@
 package parse
 
-// Estrategia sqlite_table_scan (§3.1, v1.5 con C1–C5, G1–G2): SQLite de sesión
-// ajena (opencode.db) en SOLO LECTURA, con:
+// The sqlite_table_scan strategy (§3.1, v1.5 with C1–C5, G1–G2): session
+// SQLite owned by another harness (opencode.db) in READ-ONLY mode, with:
 //
-//   (a/k) introspección PRAGMA table_info en runtime + columnas-candidatas
-//         ordenadas → PLAN DE LECTURA; crítica faltante → UNKNOWN schema_drift;
-//         opcional faltante → campo vacío. Criterio de versión REEMPLAZADO por
-//         el HASH del schema observado contra fixtures (schema_unverified,
-//         A1/§9.5) — jamás por versión del harness (D7).
-//   (b/G1) reglas de lectura como TESTS: URI mode=ro + busy_timeout; acceso a
-//         -wal/-shm; immutable=1 PROHIBIDO (rechazo explícito); jamás copiar
-//         .db sin su -wal; jamás checkpoint/VACUUM/journal_mode.
-//   (p/G2) harness cerrado: -wal SIN -shm → UNKNOWN source_unreadable +
-//         reintento diferido; PROHIBIDO crear/recuperar el -shm; los datos del
-//         WAL jamás se reportan como frescos. Comportamiento elegido (fail-
-//         closed): ni siquiera se intenta abrir; lo que modernc haría con una
-//         apertura ro directa queda documentado [A VERIFICAR] en el test G2.
-//   (l/R16) extracción DENTRO de SQLite con json_extract EN la propia SQL; si
-//         el driver no lo soporta → fallback quirúrgico por defecto
-//         (proyección de columnas + parseo en Go de SOLO las claves declaradas
-//         con allowlist). El contenido jamás persiste.
-//   (m/C3) deny dura: la REGLA DE CARGA vive en manifest.Validate; aquí se
-//         re-verifica (defensa en profundidad) que no haya tablas de secretos.
-//   (n/C4) solo tablas v2 (opencode): session/message/part congeladas
-//         PROHIBIDAS (ids ses_ duplicados → no-duplicación, O3/R14).
-//   (o)    proyección explícita SIEMPRE (jamás SELECT *): hay JSON de 14 MB en
-//         kv y textos de 14k+ en part.data (O5).
-//   (j/O7) timestamps epoch-ms → conversión explícita (msToTime).
-//   E1/D5  estados derivados por sesión (OK/WARNING/CRITICAL agent_turn_failed/
-//         UNKNOWN) con umbrales de config (Thresholds).
-//   R14    tokens/costo: fuente de agregados = columnas de session_v2 ÚNICAMENTE;
-//         session_message solo serie temporal (nunca doble-contar).
-//   D6/X2  parent_agent_id desde parent_id (NULL = raíz).
+//   (a/k) runtime PRAGMA table_info introspection + ordered candidate columns
+//         → READING PLAN; missing critical → UNKNOWN schema_drift;
+//         missing optional → empty field. The version criterion is REPLACED by
+//         the HASH of the observed schema against fixtures (schema_unverified,
+//         A1/§9.5) — never by the harness version (D7).
+//   (b/G1) read rules as TESTS: URI mode=ro + busy_timeout; access to
+//         -wal/-shm; immutable=1 PROHIBITED (explicit rejection); never copy
+//         .db without its -wal; never checkpoint/VACUUM/journal_mode.
+//   (p/G2) closed harness: -wal WITHOUT -shm → UNKNOWN source_unreadable +
+//         deferred retry; PROHIBITED to create/recover the -shm; WAL data is
+//         never reported as fresh. Chosen behavior (fail-closed): it is not
+//         even attempted to open it; what modernc would do with a direct ro
+//         open is documented [TO VERIFY] in the G2 test.
+//   (l/R16) extraction INSIDE SQLite with json_extract IN the SQL itself; if
+//         the driver does not support it → surgical fallback by default
+//         (column projection + parsing in Go of ONLY the declared keys with
+//         an allowlist). Content is never persisted.
+//   (m/C3) hard deny: the LOAD RULE lives in manifest.Validate; here it is
+//         re-verified (defense in depth) that there are no secret tables.
+//   (n/C4) v2 tables only (opencode): frozen session/message/part tables are
+//         PROHIBITED (duplicate ses_ ids → no duplication, O3/R14).
+//   (o)    explicit projection ALWAYS (never SELECT *): there is 14 MB JSON in
+//         kv and 14k+ text in part.data (O5).
+//   (j/O7) epoch-ms timestamps → explicit conversion (msToTime).
+//   E1/D5  states derived per session (OK/WARNING/CRITICAL agent_turn_failed/
+//         UNKNOWN) with config thresholds (Thresholds).
+//   R14    tokens/cost: aggregate source = session_v2 columns ONLY;
+//         session_message is a time series only (never double-count).
+//   D6/X2  parent_agent_id from parent_id (NULL = root).
 
 import (
 	"context"
@@ -50,55 +50,55 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	_ "modernc.org/sqlite" // driver puro-Go (ADR-0001, D1); se registra side-effect
+	_ "modernc.org/sqlite" // pure-Go driver (ADR-0001, D1); registered for side effects
 
 	"github.com/mirlum/scout/internal/harness/manifest"
 	"github.com/mirlum/scout/internal/harness/model"
 	"github.com/mirlum/scout/internal/redact"
 )
 
-// busyTimeoutMsSQLite: default del diseño (§3.1 b): 2000 ms.
+// busyTimeoutMsSQLite: design default (§3.1 b): 2000 ms.
 const busyTimeoutMsSQLite = 2000
 
-// jsonModeXxx: modos de extracción JSON (R16/C2).
+// jsonModeXxx: JSON extraction modes (R16/C2).
 const (
-	JSONModeExtract  = "json_extract"      // json_extract EN la SQL (contenido jamás en memoria)
-	JSONModeSurgical = "surgical_fallback" // plan B: proyección + parseo quirúrgico en Go de solo claves declaradas
+	JSONModeExtract  = "json_extract"      // json_extract IN the SQL (content never enters memory)
+	JSONModeSurgical = "surgical_fallback" // plan B: projection + surgical parsing in Go of only the declared keys
 )
 
-// Thresholds son los umbrales del contrato de estados (§1.5/§7) que la
-// estrategia usa para derivar E1. Defaults del diseño; el wiring real llega de
-// config.toml (stale_after, active_threshold) con los pasos 4-5 (§12).
+// Thresholds are the thresholds of the state contract (§1.5/§7) that the
+// strategy uses to derive E1. Design defaults; the real wiring comes from
+// config.toml (stale_after, active_threshold) with steps 4-5 (§12).
 type Thresholds struct {
-	// ActiveAfter: actividad reciente de la fuente (§2.1: default 90 s).
+	// ActiveAfter: recent source activity (§2.1: default 90 s).
 	ActiveAfter time.Duration
-	// StaleAfter: ventana en la que un turno cuenta como "reciente"
-	// (WARNING por partes running sin avance; CRITICAL por idle_outcome=failed
-	// en turno reciente, E1; §1.5 C1).
+	// StaleAfter: window in which a turn counts as "recent"
+	// (WARNING for running parts without progress; CRITICAL for
+	// idle_outcome=failed in a recent turn, E1; §1.5 C1).
 	StaleAfter time.Duration
 }
 
-// DefaultThresholds: defaults del diseño (§2.1, §7).
+// DefaultThresholds: design defaults (§2.1, §7).
 func DefaultThresholds() Thresholds {
 	return Thresholds{ActiveAfter: 90 * time.Second, StaleAfter: 15 * time.Minute}
 }
 
-// SQLiteJSONKey es una clave quirúrgica declarada (C2): nombre de campo →
-// columna fuente (default "data") + ruta JSON (p. ej. "$.tokens.input").
+// SQLiteJSONKey is a declared surgical key (C2): field name →
+// source column (default "data") + JSON path (e.g. "$.tokens.input").
 type SQLiteJSONKey struct {
 	Column string
 	Path   string
 }
 
-// SQLiteTableSpec es la declaración de una tabla del manifiesto (§3.3 v1.5).
+// SQLiteTableSpec is a table declaration from the manifest (§3.3 v1.5).
 type SQLiteTableSpec struct {
-	Columns     map[string][]string      `yaml:"columns"`             // C1: dato → lista ORDENADA de columnas candidatas
-	Optional    []string                 `yaml:"optional,omitempty"`  // C1: lo NO listado aquí es CRÍTICO (falta → schema_drift)
-	JSONExtract map[string]SQLiteJSONKey `yaml:"-"`                   // C2: claves quirúrgicas (shorthand "$.p" = columna data)
-	JSONKeys    []string                 `yaml:"json_keys,omitempty"` // C2/C3: allowlist de claves (si solo se declara la lista)
+	Columns     map[string][]string      `yaml:"columns"`             // C1: data → ORDERED list of candidate columns
+	Optional    []string                 `yaml:"optional,omitempty"`  // C1: anything NOT listed here is CRITICAL (missing → schema_drift)
+	JSONExtract map[string]SQLiteJSONKey `yaml:"-"`                   // C2: surgical keys (shorthand "$.p" = data column)
+	JSONKeys    []string                 `yaml:"json_keys,omitempty"` // C2/C3: key allowlist (if only the list is declared)
 }
 
-// SQLiteScanParams son los params del manifiesto (§3.3).
+// SQLiteScanParams are the manifest params (§3.3).
 type SQLiteScanParams struct {
 	DB                  string                     `yaml:"db"`
 	ReadOnlyURI         string                     `yaml:"read_only_uri,omitempty"`
@@ -110,29 +110,29 @@ type SQLiteScanParams struct {
 	Tables              map[string]SQLiteTableSpec `yaml:"tables"`
 }
 
-// ScanOptions parametriza un Scan individual.
+// ScanOptions parameterizes an individual Scan.
 type ScanOptions struct {
-	// ForceJSONExtract fuerza el modo de extracción (R16: tests de
-	// equivalencia plan A / plan B). nil = autodetección con probe.
+	// ForceJSONExtract forces the extraction mode (R16: plan A / plan B
+	// equivalence tests). nil = autodetection with a probe.
 	ForceJSONExtract *bool
-	// KnownSchemaHashes: hashes de fixtures conocidos (schema_observations,
-	// A1/§9.5). nil = nada verificado aún → schema_unverified.
+	// KnownSchemaHashes: hashes of known fixtures (schema_observations,
+	// A1/§9.5). nil = nothing verified yet → schema_unverified.
 	KnownSchemaHashes map[string]struct{}
 }
 
-// SQLiteSession es la fila de sesión v2 con sus métricas (allowlist) y su
-// estado derivado E1.
+// SQLiteSession is the v2 session row with its metrics (allowlist) and its
+// derived E1 state.
 type SQLiteSession struct {
 	SessionID        string
-	ParentSessionID  string // parent_id bruto (D6); vacío = raíz
+	ParentSessionID  string // raw parent_id (D6); empty = root
 	ProjectID        string
-	Directory        string // FORWARD slashes incluso en Windows (O1) — no normalizar
+	Directory        string // FORWARD slashes even on Windows (O1) — do not normalize
 	Version          string
 	Agent            string
-	ModelID          string // de session_v2.model JSON (hallazgo real O5)
+	ModelID          string // from session_v2.model JSON (real-world finding O5)
 	ModelProvider    string
-	ModelVariant     string  // [A VERIFICAR] presencia de variant entre builds
-	Cost             float64 // D4: 0.0 es DATO VÁLIDO
+	ModelVariant     string  // [TO VERIFY] presence of variant across builds
+	Cost             float64 // D4: 0.0 is VALID DATA
 	TokensInput      int64
 	TokensOutput     int64
 	TokensReasoning  int64
@@ -146,52 +146,52 @@ type SQLiteSession struct {
 	PartsRunning     int
 	ToolCalls        int
 	SeqLast          int64
-	Par              model.EstadoConMotivo // estado+motivo inseparables (§1.5)
+	Par              model.EstadoConMotivo // inseparable state+reason (§1.5)
 	Confidence       model.Confidence
 }
 
-// SQLiteAgentRecord es lo que el paso 4 persistirá en agents (§5): la relación
-// raíz→subagente viaja en ParentAgentID (D6/X2; vacío = NULL = raíz).
+// SQLiteAgentRecord is what step 4 will persist in agents (§5): the
+// root→subagent relationship travels in ParentAgentID (D6/X2; empty = NULL = root).
 type SQLiteAgentRecord struct {
 	AgentID       string
 	Harness       string
 	Version       string
-	ProjectHash   string // HMAC local (§6.2): NUNCA project_id en claro
-	ParentAgentID string // vacío = NULL = sesión raíz (X2)
+	ProjectHash   string // local HMAC (§6.2): NEVER project_id in cleartext
+	ParentAgentID string // empty = NULL = root session (X2)
 	FirstSeen     int64  // epoch ms
 	LastSeen      int64
 }
 
-// SQLiteSidecars registra la observación de los sidecars de la BD viva (O7/D2).
+// SQLiteSidecars records the observation of the live DB's sidecars (O7/D2).
 type SQLiteSidecars struct {
 	DB  bool
 	WAL bool
 	SHM bool
 }
 
-// SQLiteScanResult es el resultado de un Scan de la estrategia.
+// SQLiteScanResult is the result of a Scan of the strategy.
 type SQLiteScanResult struct {
 	Root        string
-	DBPath      string // ABSOLUTA: SOLO diagnóstico en memoria del pipeline; JAMÁS persistida en claro (C4)
-	Filename    string // nombre relativo del .db dentro del root (fuente-segura, C4)
+	DBPath      string // ABSOLUTE: ONLY in-memory pipeline diagnostics; NEVER persisted in cleartext (C4)
+	Filename    string // relative name of the .db within the root (source-safe, C4)
 	Sidecars    SQLiteSidecars
 	SchemaHash  string
-	SchemaKnown bool // el hash matchea un fixture conocido (opts.KnownSchemaHashes)
-	// MissingCritical: "tabla" o "tabla.columna" críticos faltantes (C1).
+	SchemaKnown bool // the hash matches a known fixture (opts.KnownSchemaHashes)
+	// MissingCritical: missing critical "table" or "table.column" (C1).
 	MissingCritical []string
 	// SchemaIssue: "" | model.ReasonSchemaDrift | model.ReasonSchemaUnverified.
 	SchemaIssue      model.StatusReason
 	SourceUnreadable bool
 	UnreadableDetail string
-	DeferredRetry    bool // reintento diferido por la reconciliación (G2/R10)
+	DeferredRetry    bool // deferred retry during reconciliation (G2/R10)
 	JSONMode         string
 	Sessions         []SQLiteSession
 	Samples          []model.Sample
 	Agents           []SQLiteAgentRecord
-	Cursors          map[string]int64 // rowid máx por tabla leída (cursor por fuente, §5)
+	Cursors          map[string]int64 // maximum rowid per table read (cursor per source, §5)
 }
 
-// SQLiteScan es la estrategia parametrizada por un manifiesto validado.
+// SQLiteScan is the strategy parameterized by a validated manifest.
 type SQLiteScan struct {
 	manifest manifest.Manifest
 	params   SQLiteScanParams
@@ -200,25 +200,25 @@ type SQLiteScan struct {
 
 var jsonKeyNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// NewSQLiteScan construye la estrategia desde un manifiesto validado (§3.1).
-// El manifiesto ya pasó la regla de carga (deny dura C3, C4); aquí se
-// re-verifica (defensa en profundidad) y se decodifican los params.
+// NewSQLiteScan constructs the strategy from a validated manifest (§3.1).
+// The manifest has already passed the load rule (hard deny C3, C4); here it is
+// re-verified (defense in depth) and the params are decoded.
 func NewSQLiteScan(m manifest.Manifest, th Thresholds) (*SQLiteScan, error) {
 	if m.Strategy != StrategySQLiteTableScan {
-		return nil, fmt.Errorf("parse: manifiesto %s con strategy %q no es sqlite_table_scan", m.Harness, m.Strategy)
+		return nil, fmt.Errorf("parse: manifest %s with strategy %q is not sqlite_table_scan", m.Harness, m.Strategy)
 	}
-	// Deny dura (C3/m) y tablas congeladas (C4): re-verificación en profundidad.
+	// Hard deny (C3/m) and frozen tables (C4): in-depth re-verification.
 	if err := m.Validate(); err != nil {
-		return nil, fmt.Errorf("parse: manifiesto %s inválido: %w", m.Harness, err)
+		return nil, fmt.Errorf("parse: invalid manifest %s: %w", m.Harness, err)
 	}
 	if m.States != "" && m.States != manifest.StatesOpenCodeE1 {
-		return nil, fmt.Errorf("parse: states %q no soportado (v1.5 E1)", m.States)
+		return nil, fmt.Errorf("parse: unsupported states %q (v1.5 E1)", m.States)
 	}
 
-	// params: round-trip YAML para decodificar estrictamente.
+	// params: YAML round-trip for strict decoding.
 	pb, err := yaml.Marshal(m.Params)
 	if err != nil {
-		return nil, fmt.Errorf("parse: params no serializables: %w", err)
+		return nil, fmt.Errorf("parse: params not serializable: %w", err)
 	}
 	var raw struct {
 		DB                  string               `yaml:"db"`
@@ -233,32 +233,32 @@ func NewSQLiteScan(m manifest.Manifest, th Thresholds) (*SQLiteScan, error) {
 	dec := yaml.NewDecoder(strings.NewReader(string(pb)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&raw); err != nil {
-		return nil, fmt.Errorf("parse: params de sqlite_table_scan inválidos: %w", err)
+		return nil, fmt.Errorf("parse: invalid sqlite_table_scan params: %w", err)
 	}
 	if strings.TrimSpace(raw.DB) == "" {
-		return nil, fmt.Errorf("parse: params.db requerido (§3.3)")
+		return nil, fmt.Errorf("parse: params.db required (§3.3)")
 	}
 	if raw.Tables == nil || len(raw.Tables) == 0 {
-		return nil, fmt.Errorf("parse: params.tables requerido (§3.3)")
+		return nil, fmt.Errorf("parse: params.tables required (§3.3)")
 	}
-	// G1: la URI declarada exige mode=ro e immutable=1 está PROHIBIDO
-	// (rechazo explícito si aparece, §3.1 b/d).
+	// G1: the declared URI requires mode=ro and immutable=1 is PROHIBITED
+	// (explicit rejection if present, §3.1 b/d).
 	if raw.ReadOnlyURI != "" {
 		if !strings.Contains(raw.ReadOnlyURI, "mode=ro") {
-			return nil, fmt.Errorf("parse: read_only_uri %q sin mode=ro (G1: solo lectura, §3.1)", raw.ReadOnlyURI)
+			return nil, fmt.Errorf("parse: read_only_uri %q without mode=ro (G1: read-only, §3.1)", raw.ReadOnlyURI)
 		}
 		if strings.Contains(strings.ToLower(raw.ReadOnlyURI), "immutable") {
-			return nil, fmt.Errorf("parse: read_only_uri %q con immutable=1 — PROHIBIDO sobre BD vivas (G1/D2)", raw.ReadOnlyURI)
+			return nil, fmt.Errorf("parse: read_only_uri %q with immutable=1 — PROHIBITED on live DBs (G1/D2)", raw.ReadOnlyURI)
 		}
 	}
 	if raw.TokensSource != "" && raw.TokensSource != "session_v2_columns" {
-		return nil, fmt.Errorf("parse: tokens_source %q desconocido (R14: session_v2_columns)", raw.TokensSource)
+		return nil, fmt.Errorf("parse: unknown tokens_source %q (R14: session_v2_columns)", raw.TokensSource)
 	}
 	if raw.JSONExtractFallback != "" && raw.JSONExtractFallback != "surgical" {
-		return nil, fmt.Errorf("parse: json_extract_fallback %q desconocido (C2: surgical)", raw.JSONExtractFallback)
+		return nil, fmt.Errorf("parse: unknown json_extract_fallback %q (C2: surgical)", raw.JSONExtractFallback)
 	}
 	if _, ok := raw.Tables["session_v2"]; !ok && m.Harness == "opencode" {
-		return nil, fmt.Errorf("parse: opencode exige la tabla session_v2 (R14: fuente de agregados)")
+		return nil, fmt.Errorf("parse: opencode requires the session_v2 table (R14: aggregate source)")
 	}
 
 	tables := make(map[string]SQLiteTableSpec, len(raw.Tables))
@@ -268,7 +268,7 @@ func NewSQLiteScan(m manifest.Manifest, th Thresholds) (*SQLiteScan, error) {
 			return nil, err
 		}
 		if len(spec.Columns) == 0 {
-			return nil, fmt.Errorf("parse: tabla %s sin columns (C1)", name)
+			return nil, fmt.Errorf("parse: table %s without columns (C1)", name)
 		}
 		tables[name] = spec
 	}
@@ -283,9 +283,9 @@ func NewSQLiteScan(m manifest.Manifest, th Thresholds) (*SQLiteScan, error) {
 	}, th: th}, nil
 }
 
-// decodeTableSpec decodifica el spec de una tabla tolerando el shorthand de
-// json_extract del manifiesto: string "$.p" → {column: "data", path: "$.p"};
-// mapa {column, path}.
+// decodeTableSpec decodes a table spec while tolerating the manifest's
+// json_extract shorthand: string "$.p" → {column: "data", path: "$.p"};
+// map {column, path}.
 func decodeTableSpec(name string, node yaml.Node) (SQLiteTableSpec, error) {
 	var raw struct {
 		Columns     map[string][]string  `yaml:"columns"`
@@ -294,12 +294,12 @@ func decodeTableSpec(name string, node yaml.Node) (SQLiteTableSpec, error) {
 		JSONKeys    []string             `yaml:"json_keys"`
 	}
 	if err := node.Decode(&raw); err != nil {
-		return SQLiteTableSpec{}, fmt.Errorf("parse: tabla %s: %w", name, err)
+		return SQLiteTableSpec{}, fmt.Errorf("parse: table %s: %w", name, err)
 	}
 	spec := SQLiteTableSpec{Columns: raw.Columns, Optional: raw.Optional}
 	if len(raw.JSONKeys) > 0 && len(raw.JSONExtract) == 0 {
-		// C3: json_keys como allowlist de claves → quirúrgico con rutas
-		// identity ("$.key") sobre data.
+		// C3: json_keys as a key allowlist → surgical parsing with identity
+		// paths ("$.key") over data.
 		spec.JSONExtract = make(map[string]SQLiteJSONKey, len(raw.JSONKeys))
 		for _, k := range raw.JSONKeys {
 			spec.JSONExtract[k] = SQLiteJSONKey{Column: "data", Path: "$." + k}
@@ -310,7 +310,7 @@ func decodeTableSpec(name string, node yaml.Node) (SQLiteTableSpec, error) {
 	}
 	for field, n := range raw.JSONExtract {
 		if !jsonKeyNameRe.MatchString(field) {
-			return SQLiteTableSpec{}, fmt.Errorf("parse: tabla %s: clave json_extract %q no es un alias seguro", name, field)
+			return SQLiteTableSpec{}, fmt.Errorf("parse: table %s: json_extract key %q is not a safe alias", name, field)
 		}
 		var key SQLiteJSONKey
 		if n.Kind == yaml.ScalarNode {
@@ -318,7 +318,7 @@ func decodeTableSpec(name string, node yaml.Node) (SQLiteTableSpec, error) {
 		} else {
 			var m map[string]string
 			if err := n.Decode(&m); err != nil {
-				return SQLiteTableSpec{}, fmt.Errorf("parse: tabla %s: json_extract %q: %w", name, field, err)
+				return SQLiteTableSpec{}, fmt.Errorf("parse: table %s: json_extract %q: %w", name, field, err)
 			}
 			key = SQLiteJSONKey{Column: m["column"], Path: m["path"]}
 		}
@@ -326,24 +326,24 @@ func decodeTableSpec(name string, node yaml.Node) (SQLiteTableSpec, error) {
 			key.Column = "data"
 		}
 		if !strings.HasPrefix(key.Path, "$") {
-			return SQLiteTableSpec{}, fmt.Errorf("parse: tabla %s: json_extract %q: ruta %q no empieza por $", name, field, key.Path)
+			return SQLiteTableSpec{}, fmt.Errorf("parse: table %s: json_extract %q: path %q does not start with $", name, field, key.Path)
 		}
 		spec.JSONExtract[field] = key
 	}
 	return spec, nil
 }
 
-// Scan ejecuta un ciclo de extracción sobre el root dado (directorio raíz que
-// contiene el .db, §3.3). red es OBLIGATORIO (§6.2: nada entra al buffer sin
-// pasar por redact). now fija el "ahora" de la derivación de estados (los
-// fixtures usan un now congelado para ser deterministas).
+// Scan runs an extraction cycle over the given root (the root directory that
+// contains the .db, §3.3). red is MANDATORY (§6.2: nothing enters the buffer
+// without passing through redact). now fixes the "now" for state derivation
+// (fixtures use a frozen now for determinism).
 //
-// Los errores NO abortan el contrato: salvo errores internos (params/red),
-// una fuente ilegible produce un resultado con UNKNOWN source_unreadable y
-// reintento diferido (§1.5, R10) — la honestidad del UNKNOWN (ADR-0008).
+// Errors DO NOT abort the contract: except for internal errors (params/red),
+// an unreadable source produces a result with UNKNOWN source_unreadable and a
+// deferred retry (§1.5, R10) — the honesty of UNKNOWN (ADR-0008).
 func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *redact.Redactor, opts ScanOptions) (*SQLiteScanResult, error) {
 	if red == nil {
-		return nil, fmt.Errorf("parse: redactor obligatorio (§6.2: todo pasa por redact)")
+		return nil, fmt.Errorf("parse: redactor mandatory (§6.2: everything goes through redact)")
 	}
 	dbPath := filepath.Join(root, s.params.DB)
 	res := &SQLiteScanResult{
@@ -353,7 +353,7 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 		Cursors:  map[string]int64{},
 	}
 
-	// Observación de sidecars (O7/D2): la BD viva en WAL existe como trío.
+	// Sidecar observation (O7/D2): the live DB in WAL mode exists as a trio.
 	walExists := fileExists(dbPath + "-wal")
 	shmExists := fileExists(dbPath + "-shm")
 	res.Sidecars = SQLiteSidecars{DB: fileExists(dbPath), WAL: walExists, SHM: shmExists}
@@ -361,25 +361,25 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 	if !res.Sidecars.DB {
 		res.SourceUnreadable = true
 		res.DeferredRetry = true
-		res.UnreadableDetail = fmt.Sprintf("db ausente: %s", s.params.DB)
+		res.UnreadableDetail = fmt.Sprintf("missing db: %s", s.params.DB)
 		return res, nil
 	}
-	// G2 (harness cerrado): -wal presente SIN -shm → UNKNOWN source_unreadable
-	// + reintento diferido; PROHIBIDO crear/recuperar el -shm (sería escribir
-	// en el árbol del harness) y los datos del WAL jamás se reportan como
-	// frescos. Comportamiento elegido (fail-closed): ni siquiera se intenta
-	// abrir. [A VERIFICAR] RESUELTO EMPÍRICAMENTE (test TestG2HarnessCerrado,
-	// sondeo en copia temporal): modernc.org/sqlite con mode=ro directo sobre
-	// -wal sin -shm ABRE la BD, CREA el -shm (recuperación del wal-index) y
-	// LEE los 58 rows del WAL — es decir, escribiría en el árbol del harness
-	// y reportaría como legible una fuente cuyo proceso está muerto. Por eso
-	// la estrategia NO delega en el driver: el pre-check de sidecars es la
-	// barrera (nota: el C-SQLite upstream devuelve SQLITE_READONLY_RECOVERY;
-	// la diferencia es específica del driver y se re-verifica por CI).
+	// G2 (closed harness): -wal present WITHOUT -shm → UNKNOWN source_unreadable
+	// + deferred retry; PROHIBITED to create/recover the -shm (that would write
+	// to the harness tree), and WAL data is never reported as fresh. Chosen
+	// behavior (fail-closed): the file is not even opened. [TO VERIFY] RESOLVED
+	// EMPIRICALLY (test TestG2HarnessCerrado, probe in a temporary copy):
+	// modernc.org/sqlite with mode=ro directly over -wal without -shm OPENS the
+	// DB, CREATES the -shm (wal-index recovery), and READS the 58 WAL rows —
+	// in other words, it would write to the harness tree and report a source
+	// whose process is dead as readable. Therefore the strategy does NOT
+	// delegate to the driver: the sidecar pre-check is the barrier (note:
+	// upstream C-SQLite returns SQLITE_READONLY_RECOVERY; the difference is
+	// driver-specific and is re-verified by CI).
 	if walExists && !shmExists {
 		res.SourceUnreadable = true
 		res.DeferredRetry = true
-		res.UnreadableDetail = "-wal presente sin -shm (harness cerrado, G2): un lector readonly no puede abrir WAL sin wal-index y NO se recupera el -shm (PROHIBIDO escribir en el árbol del harness)"
+		res.UnreadableDetail = "-wal present without -shm (harness closed, G2): a readonly reader cannot open the WAL without a wal-index and the -shm is NOT recovered (writing in the harness tree is PROHIBITED)"
 		return res, nil
 	}
 
@@ -392,11 +392,11 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 	}
 	defer db.Close()
 
-	// R16/C2: probe de JSON1 en el driver. VERIFICADO en el host (el probe
-	// devuelve 1: la amalgamation de modernc compila con JSON1); el plan B
-	// quirúrgico queda como fallback y el test de CI re-verifica por
-	// plataforma. Sin JSON1 → plan B por defecto (el diseño NO depende del
-	// check sin verificarlo).
+	// R16/C2: JSON1 probe in the driver. VERIFIED on the host (the probe
+	// returns 1: the modernc amalgamation is compiled with JSON1); the
+	// surgical plan B remains as a fallback, and the CI test re-verifies it
+	// per platform. Without JSON1 → plan B by default (the design does NOT
+	// depend on the check without verifying it).
 	useJSON1 := false
 	if s.params.JSONExtract {
 		useJSON1 = probeJSON1(db)
@@ -410,7 +410,7 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 		res.JSONMode = JSONModeSurgical
 	}
 
-	// (a/k) Introspección + plan de lectura.
+	// (a/k) Introspection + reading plan.
 	plan, err := s.buildPlan(db)
 	if err != nil {
 		res.SourceUnreadable = true
@@ -422,23 +422,23 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 	_, res.SchemaKnown = opts.KnownSchemaHashes[res.SchemaHash]
 	switch {
 	case len(plan.MissingCritical) > 0:
-		res.SchemaIssue = model.ReasonSchemaDrift // C1: crítica faltante = rotura conocida
+		res.SchemaIssue = model.ReasonSchemaDrift // C1: missing critical = known breakage
 	case !res.SchemaKnown:
-		// A1: hash sin fixture conocido — también cuando NO se registró
-		// ningún hash (nil = nada verificado aún → schema_unverified).
+		// A1: hash without a known fixture — also when NO hash was
+		// registered (nil = nothing verified yet → schema_unverified).
 		res.SchemaIssue = model.ReasonSchemaUnverified
 	}
 
-	// (n/C4) doble control: jamás tablas congeladas de opencode.
+	// (n/C4) double check: never opencode frozen tables.
 	for name := range s.params.Tables {
 		for _, frozen := range manifest.FrozenTables() {
 			if s.manifest.Harness == "opencode" && name == frozen {
-				return nil, fmt.Errorf("parse: tabla congelada %q alcanzó el lector (C4)", name)
+				return nil, fmt.Errorf("parse: frozen table %q reached the reader (C4)", name)
 			}
 		}
 	}
 
-	// Lecturas (proyección explícita (o), cursor rowid, R14).
+	// Reads (explicit projection (o), rowid cursor, R14).
 	sessions, err := s.readSessions(ctx, db, plan, useJSON1)
 	if err != nil {
 		res.SourceUnreadable = true
@@ -453,21 +453,21 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 	}
 	res.Cursors = cursors
 
-	// Estado derivado E1 + muestras + registros de agents (D6/X2).
+	// Derived E1 state + samples + agent records (D6/X2).
 	nowMs := now.UnixMilli()
 	confidence := model.Confidence(s.manifest.Confidence)
 	if confidence == "" {
 		confidence = model.ConfidenceEstimated
 	}
-	// Identidad v1 (§5, Encargo 7/I1): agent_id = harness + ':' + id nativo.
-	// La fuente-segura (nombre relativo del .db, C4) dejó de ser parte de la
-	// identidad: la MISMA sesión nativa debe producir el MISMO agent_id en
-	// cualquier OS/versión — la PK de agents impide la segunda fila (I2) y
-	// el upsert fusiona. La fuente sigue viva como DATO (clave de cursors).
+	// v1 identity (§5, Assignment 7/I1): agent_id = harness + ':' + native id.
+	// The source-safe identifier (relative name of the .db, C4) is no longer
+	// part of the identity: the SAME native session must produce the SAME
+	// agent_id on any OS/version — the agents PK prevents the second row (I2)
+	// and the upsert merges. The source remains as DATA (cursors key).
 	agentIDOf := func(sessID string) string {
 		return s.manifest.Harness + ":" + sessID
 	}
-	parentAgent := map[string]string{} // session_id → agent_id (para D6)
+	parentAgent := map[string]string{} // session_id → agent_id (for D6)
 	for i := range sessions {
 		parentAgent[sessions[i].SessionID] = agentIDOf(sessions[i].SessionID)
 	}
@@ -476,10 +476,10 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 		applySeries(sess, series)
 		sess.Confidence = confidence
 		if res.SchemaIssue != "" {
-			// §1.5: UNKNOWN es honestidad — el estado derivado NO se inventa
-			// cuando el shape no es confiable; las métricas legibles siguen
-			// viajando (§1.1 principio 6). El motivo es el StatusReason
-			// tipado del issue (construcción imposible sin motivo).
+			// §1.5: UNKNOWN is honesty — the derived state is NOT invented
+			// when the shape is unreliable; readable metrics still travel
+			// (§1.1 principle 6). The reason is the issue's typed StatusReason
+			// (construction without a reason is impossible).
 			sess.Par = model.UnknownMotivado(res.SchemaIssue)
 		} else {
 			sess.Par = deriveEstadoE1(sess, nowMs, s.th)
@@ -495,12 +495,13 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 		res.Samples = append(res.Samples, sample)
 		res.Agents = append(res.Agents, agent)
 	}
-	// D6/X2: resolver parent_agent_id contra los agents leídos (NULL = raíz;
-	// parent colgante → NULL: la relación solo se declara con padre verificado).
+	// D6/X2: resolve parent_agent_id against the agents read (NULL = root;
+	// dangling parent → NULL: the relationship is declared only with a
+	// verified parent).
 	for i := range res.Agents {
 		sess := res.Sessions[i]
 		if sess.ParentSessionID == "" {
-			res.Agents[i].ParentAgentID = "" // NULL = raíz (X2)
+			res.Agents[i].ParentAgentID = "" // NULL = root (X2)
 			continue
 		}
 		if pid, ok := parentAgent[sess.ParentSessionID]; ok {
@@ -510,11 +511,11 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 	return res, nil
 }
 
-// sessionFields produce el mapa de campos (pre-redact) de la sesión: SOLO
-// campos de la allowlist del manifiesto (§6.2 capa 1) — el contenido jamás
-// está aquí (los json keys quirúrgicos del manifiesto nunca incluyen content).
-// Las columnas OPCIONALES ausentes (C1) producen campo VACÍO (ausente del
-// mapa), nunca un 0 falso: "opcional faltante → campo vacío".
+// sessionFields produces the session's field map (before redaction): ONLY
+// fields from the manifest allowlist (§6.2 layer 1) — content is never
+// present here (the manifest's surgical JSON keys never include content).
+// Missing OPTIONAL columns (C1) produce an EMPTY field (absent from the
+// map), never a false 0: "missing optional → empty field".
 func (s *SQLiteScan) sessionFields(sess SQLiteSession, res *SQLiteScanResult, plan *readingPlan) map[string]any {
 	hasCol := func(dataName string) bool {
 		_, ok := plan.chosen["session_v2"][dataName]
@@ -524,11 +525,11 @@ func (s *SQLiteScan) sessionFields(sess SQLiteSession, res *SQLiteScanResult, pl
 		"id":              sess.SessionID,
 		"version":         sess.Version,
 		"agent":           sess.Agent,
-		"model":           sess.ModelID, // nombre del modelo (allowlist §6.2)
+		"model":           sess.ModelID, // model name (allowlist §6.2)
 		"model_id":        sess.ModelID,
 		"model_provider":  sess.ModelProvider,
-		"model_variant":   sess.ModelVariant, // [A VERIFICAR] presencia entre builds
-		"cost_usd":        sess.Cost,         // D4: 0.0 = dato válido
+		"model_variant":   sess.ModelVariant, // [TO VERIFY] presence across builds
+		"cost_usd":        sess.Cost,         // D4: 0.0 = valid data
 		"tokens_input":    sess.TokensInput,
 		"tokens_output":   sess.TokensOutput,
 		"time_created":    sess.TimeCreated, // epoch ms (O7)
@@ -536,14 +537,14 @@ func (s *SQLiteScan) sessionFields(sess SQLiteSession, res *SQLiteScanResult, pl
 		"time_busy":       sess.TimeBusy,
 		"time_idle":       sess.TimeIdle,
 		"idle_outcome":    sess.IdleOutcome,
-		"parent_agent_id": "", // D6/X2: raíz → NULL
+		"parent_agent_id": "", // D6/X2: root → NULL
 		"parts_running":   sess.PartsRunning,
 		"tool_calls":      sess.ToolCalls,
 		"seq_last":        sess.SeqLast,
 		"schema_hash":     res.SchemaHash,
 		"tokens_source":   s.params.TokensSource, // R14
 	}
-	// Opcionales (C1): solo si la columna existe en el plan de lectura.
+	// Optional fields (C1): only if the column exists in the reading plan.
 	if hasCol("tokens_reasoning") {
 		f["tokens_reasoning"] = sess.TokensReasoning
 	}
@@ -553,21 +554,22 @@ func (s *SQLiteScan) sessionFields(sess SQLiteSession, res *SQLiteScanResult, pl
 	if hasCol("tokens_cache_write") {
 		f["tokens_cache_write"] = sess.TokensCacheWrite
 	}
-	// hash (§6.2): directory/project_id pasan por redact → *_hash (HMAC local;
-	// jamás en claro). directory con FORWARD slashes (O1) — no normalizar.
+	// hash (§6.2): directory/project_id pass through redact → *_hash (local
+	// HMAC; never in cleartext). directory uses FORWARD slashes (O1) — do not
+	// normalize.
 	f["directory"] = sess.Directory
 	f["project_id"] = sess.ProjectID
 	if sess.ParentSessionID != "" {
-		// D6/X2: parent_agent_id = id nativo del padre (permitido por §6.2:
-		// ids de sesión nativos); la resolución al agent_id del padre ocurre
-		// tras el scan (AgentRecord.ParentAgentID; NULL = raíz).
+		// D6/X2: parent_agent_id = native id of the parent (allowed by §6.2:
+		// native session ids); resolution to the parent's agent_id occurs
+		// after the scan (AgentRecord.ParentAgentID; NULL = root).
 		f["parent_agent_id"] = sess.ParentSessionID
 	}
 	return f
 }
 
-// assemble construye la muestra (§1.5/§5) y el registro de agents (§5) desde
-// la salida YA redactada (todo pasa por redact, §6.2).
+// assemble constructs the sample (§1.5/§5) and agent record (§5) from the
+// ALREADY redacted output (everything passes through redact, §6.2).
 func (s *SQLiteScan) assemble(sess SQLiteSession, res *SQLiteScanResult, now time.Time, redacted map[string]any, agentIDOf func(string) string) (model.Sample, SQLiteAgentRecord, error) {
 	agentID := agentIDOf(sess.SessionID)
 	sample := model.Sample{
@@ -576,19 +578,19 @@ func (s *SQLiteScan) assemble(sess SQLiteSession, res *SQLiteScanResult, now tim
 		Confidence: sess.Confidence,
 		Attrs:      map[string]any{},
 	}
-	sample.Aplicar(sess.Par) // estado+motivo del par tipado (§1.5)
+	sample.Aplicar(sess.Par) // state+reason of the typed pair (§1.5)
 	if v, ok := redacted["model"].(string); ok {
 		sample.Model = v
 	}
 	tin, _ := numOf(redacted, "tokens_input")
 	tout, _ := numOf(redacted, "tokens_output")
-	total := tin + tout // R14: tokens de la muestra = agregados de session_v2 (in+out)
+	total := tin + tout // R14: sample tokens = session_v2 aggregates (in+out)
 	if tin != 0 || tout != 0 {
 		sample.Tokens = &total
 	}
-	// attrs = redactado MENOS lo que vive en columnas propias (§5): model
-	// (samples.model) y los hashes (agents.project_hash / correlación local).
-	// El desglose de tokens SÍ queda en attrs (§5: desglose en attrs).
+	// attrs = redacted MINUS what lives in dedicated columns (§5): model
+	// (samples.model) and hashes (agents.project_hash / local correlation).
+	// The token breakdown DOES remain in attrs (§5: breakdown in attrs).
 	for k, v := range redacted {
 		switch k {
 		case "model", "directory_hash", "project_id_hash":
@@ -597,43 +599,44 @@ func (s *SQLiteScan) assemble(sess SQLiteSession, res *SQLiteScanResult, now tim
 		sample.Attrs[k] = v
 	}
 	if err := sample.Validate(); err != nil {
-		return model.Sample{}, SQLiteAgentRecord{}, fmt.Errorf("parse: muestra de %s viola el contrato: %w", agentID, err)
+		return model.Sample{}, SQLiteAgentRecord{}, fmt.Errorf("parse: sample from %s violates the contract: %w", agentID, err)
 	}
 	agent := SQLiteAgentRecord{
 		AgentID:     agentID,
 		Harness:     s.manifest.Harness,
 		Version:     sess.Version,
-		ProjectHash: strOf(redacted, "project_id_hash"), // §6.2: jamás project_id en claro
+		ProjectHash: strOf(redacted, "project_id_hash"), // §6.2: never project_id in cleartext
 		FirstSeen:   sess.TimeCreated,
 		LastSeen:    sess.TimeUpdated,
 	}
 	return sample, agent, nil
 }
 
-// --- Derivación de estado E1 (v1.5, D5/C5, §2.2) ---
+// --- E1 state derivation (v1.5, D5/C5, §2.2) ---
 
-// deriveEstadoE1 deriva el estado de una sesión de opencode de sus propios
-// datos medidos (confidence: measured, D4). Los umbrales vienen de
+// deriveEstadoE1 derives the state of an opencode session from its own
+// measured data (confidence: measured, D4). The thresholds come from
 // Thresholds (config: stale_after / active_threshold, §7):
 //
-//	OK       partes running con avance reciente, actividad reciente, o
-//	         turno terminado succeeded (o sesión histórica en reposo).
-//	WARNING  partes running sin avance (time_updated) por más de stale_after.
-//	CRITICAL idle_outcome=failed en un turno reciente — motivo PROPIO
-//	         agent_turn_failed (fallo del AGENTE, no del observador; base
-//	         medida en la BD del harness, NO depende del vínculo proceso↔sesión
-//	         de R12).
-//	UNKNOWN  lo deciden los schema issues ANTES de llamar aquí (§1.5).
+//	OK       running parts with recent progress, recent activity, or a
+//	         turn that ended with succeeded (or a historical session at rest).
+//	WARNING  running parts without progress (time_updated) for more than
+//	         stale_after.
+//	CRITICAL idle_outcome=failed in a recent turn — its OWN reason
+//	         agent_turn_failed (failure of the AGENT, not the observer; the
+//	         basis is measured in the harness DB and does NOT depend on the
+//	         R12 process↔session link).
+//	UNKNOWN  decided by schema issues BEFORE calling here (§1.5).
 //
-// ORDEN DE EVALUACIÓN (nota de revisión): PartsRunning se evalúa ANTES que
-// idle_outcome=failed → un turno fallido reciente con partes colgadas reporta
-// WARNING (running_sin_avance) y enmascara el CRITICAL agent_turn_failed.
-// Trade-off aceptado a propósito: mientras haya partes running la sesión
-// "sigue en curso", y el fallo previo no se eleva por encima de esa señal.
-// El reorden (CRITICAL primero) se decide en el paso 4 SOLO si los fixtures
-// lo justifican; hoy se documenta el comportamiento, no se cambia.
-// El retorno es model.EstadoConMotivo: un estado no-OK SIN motivo es
-// imposible de construir (§1.5).
+// EVALUATION ORDER (review note): PartsRunning is evaluated BEFORE
+// idle_outcome=failed → a recent failed turn with stuck parts reports
+// WARNING (running_sin_avance) and masks the CRITICAL agent_turn_failed.
+// Trade-off accepted deliberately: while there are running parts, the session
+// is "still in progress", and the earlier failure is not elevated above that
+// signal. The reordering (CRITICAL first) is decided in step 4 ONLY if the
+// fixtures justify it; today the behavior is documented, not changed.
+// The return value is model.EstadoConMotivo: a non-OK state WITHOUT a reason
+// is impossible to construct (§1.5).
 func deriveEstadoE1(sess *SQLiteSession, nowMs int64, th Thresholds) model.EstadoConMotivo {
 	fresh := func(ts int64) bool { return ts > 0 && nowMs-ts <= th.StaleAfter.Milliseconds() }
 	switch {
@@ -641,36 +644,36 @@ func deriveEstadoE1(sess *SQLiteSession, nowMs int64, th Thresholds) model.Estad
 		if fresh(sess.TimeUpdated) {
 			return model.OKMotivado("turno_en_curso")
 		}
-		// Partes running sin avance del WAL/sesión sobre el umbral.
+		// Running parts without WAL/session progress beyond the threshold.
 		return model.WarningMotivado("running_sin_avance")
 	case sess.IdleOutcome == "failed" && (fresh(sess.TimeIdle) || fresh(sess.TimeUpdated)):
-		return model.CriticalMotivado("agent_turn_failed") // motivo propio E1 (D5)
+		return model.CriticalMotivado("agent_turn_failed") // own E1 reason (D5)
 	case fresh(sess.TimeUpdated) && sess.IdleOutcome == "":
 		return model.OKMotivado("actividad_reciente")
 	case sess.IdleOutcome == "succeeded":
 		return model.OKMotivado("turno_succeeded")
 	default:
-		// Sesión histórica sin nada en curso: reposo legítimo (§1.5 OK).
+		// Historical session with nothing in progress: legitimate rest (§1.5 OK).
 		return model.OKMotivado("historica")
 	}
 }
 
-// --- Acceso readonly (G1) ---
+// --- Read-only access (G1) ---
 
-// openReadOnlySQLite abre la BD ajena EXCLUSIVAMENTE en modo ro con
-// busy_timeout (§3.1 a-b). La URI que se usa SIEMPRE la construye esta
-// función; la declarada en el manifiesto es documental y se validó en New
-// (mode=ro presente, immutable ausente).
+// openReadOnlySQLite opens the foreign DB EXCLUSIVELY in ro mode with
+// busy_timeout (§3.1 a-b). The URI that is used is ALWAYS constructed by this
+// function; the one declared in the manifest is documentary and was validated
+// in New (mode=ro present, immutable absent).
 func openReadOnlySQLite(dbPath string) (*sql.DB, string, error) {
-	// Absolutiza SIEMPRE: la forma autoritativa de la URI es /C:/... y una
-	// ruta relativa con "/" prefijo se resolvería mal (CANTOPEN 14).
+	// ALWAYS make it absolute: the authoritative URI form is /C:/... and a
+	// relative path prefixed with "/" would resolve incorrectly (CANTOPEN 14).
 	abs, aerr := filepath.Abs(dbPath)
 	if aerr != nil {
-		return nil, "", fmt.Errorf("parse: ruta de BD no absolutizable %q: %w", dbPath, aerr)
+		return nil, "", fmt.Errorf("parse: DB path cannot be made absolute %q: %w", dbPath, aerr)
 	}
-	u := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(abs)} // forma autoritativa en Windows (store §5)
+	u := url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(abs)} // authoritative form on Windows (store §5)
 	q := url.Values{}
-	q.Set("mode", "ro") // (a) SOLO lectura — jamás rw
+	q.Set("mode", "ro") // (a) READ ONLY — never rw
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMsSQLite))
 	u.RawQuery = q.Encode()
 	uri := u.String()
@@ -681,40 +684,40 @@ func openReadOnlySQLite(dbPath string) (*sql.DB, string, error) {
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
 		db.Close()
-		return nil, uri, fmt.Errorf("parse: BD %s no legible en mode=ro (¿BD viva sin -wal/-shm accesibles?, D2/R10): %w", filepath.Base(dbPath), err)
+		return nil, uri, fmt.Errorf("parse: DB %s not readable in mode=ro (live DB without accessible -wal/-shm?, D2/R10): %w", filepath.Base(dbPath), err)
 	}
 	return db, uri, nil
 }
 
-// assertReadOnlySQL es el guard G1 (§3.1 c): TODA sentencia que la estrategia
-// ejecuta pasa por aquí. Solo SELECT y PRAGMA table_info; jamás pragmas que
-// escriben ni checkpoints ni VACUUM/journal_mode (prohibición (c)). Las
-// palabras de escritura se chequean por PREFIJO (los identificadores del
-// manifiesto pueden contener "update"/"create" como parte del nombre: p. ej.
-// la columna time_updated) y los SELECT, además, por cláusulas de riesgo
-// (RETURNING / INTO / multi-sentencia).
+// assertReadOnlySQL is the G1 guard (§3.1 c): EVERY statement executed by the
+// strategy passes through here. Only SELECT and PRAGMA table_info; never
+// pragmas that write, checkpoints, or VACUUM/journal_mode (prohibition (c)).
+// Write keywords are checked by PREFIX (manifest identifiers may contain
+// "update"/"create" as part of a name: e.g. the time_updated column), and
+// SELECTs are additionally checked for risky clauses
+// (RETURNING / INTO / multi-statement).
 func assertReadOnlySQL(q string) error {
 	if strings.TrimSpace(q) == "" {
-		return fmt.Errorf("parse: sentencia vacía (G1 §3.1 c)")
+		return fmt.Errorf("parse: empty statement (G1 §3.1 c)")
 	}
 	s := strings.ToLower(strings.TrimSpace(q))
 	if strings.Contains(s, ";") {
-		return fmt.Errorf("parse: multi-sentencia prohibida (G1 §3.1 c)")
+		return fmt.Errorf("parse: prohibited multi-statement (G1 §3.1 c)")
 	}
 	switch {
 	case strings.HasPrefix(s, "pragma table_info("):
-		return nil // introspección (a/k): única forma de PRAGMA permitida
+		return nil // introspection (a/k): the only permitted PRAGMA form
 	case strings.HasPrefix(s, "select"):
 		for _, frag := range []string{
 			"wal_checkpoint", "vacuum", "journal_mode", "returning", " into ",
 		} {
 			if strings.Contains(s, frag) {
-				return fmt.Errorf("parse: sentencia prohibida (G1 §3.1 c: jamás escrituras/checkpoints) — contiene %q", frag)
+				return fmt.Errorf("parse: prohibited statement (G1 §3.1 c: never writes/checkpoints) — contains %q", frag)
 			}
 		}
 		return nil
 	}
-	return fmt.Errorf("parse: sentencia fuera del vocabulario readonly (solo SELECT / PRAGMA table_info): %q", truncForError(q))
+	return fmt.Errorf("parse: statement outside the readonly vocabulary (only SELECT / PRAGMA table_info): %q", truncForError(q))
 }
 
 func truncForError(q string) string {
@@ -724,11 +727,11 @@ func truncForError(q string) string {
 	return q
 }
 
-// probeJSON1 (R16/C2): ¿el driver expone las funciones JSON de SQLite?
-// modernc.org/sqlite compila la amalgamation con JSON1 — VERIFICADO en el
-// host (probe devuelve 1; el test R16 lo re-verifica por plataforma); el plan
-// B quirúrgico queda como fallback por defecto hasta confirmar en las 3
-// plataformas de CI.
+// probeJSON1 (R16/C2): does the driver expose SQLite's JSON functions?
+// modernc.org/sqlite compiles the amalgamation with JSON1 — VERIFIED on the
+// host (the probe returns 1; the R16 test re-verifies it per platform); the
+// surgical plan B remains the default fallback until confirmed on the 3 CI
+// platforms.
 func probeJSON1(db *sql.DB) bool {
 	var v sql.NullString
 	err := db.QueryRow(`SELECT json_extract('{}','$.a')`).Scan(&v)
@@ -740,36 +743,37 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// CopySQLiteSnapshot copia una BD SQLite ajena JUNTO con sus sidecars (G1,
-// O7): si existe -wal, se copia SIEMPRE junto con el .db — jamás un snapshot
-// .db-only (pierde TODO el WAL: 17 MB de datos recientes en el host real, O7).
-// El -shm se copia solo si existe (su ausencia es el caso G2 del destino, no
-// del snapshot). Es la utilidad para captura de fixtures/doctor; el parser en
-// vivo NUNCA copia: lee la BD in situ en mode=ro.
+// CopySQLiteSnapshot copies a foreign SQLite DB TOGETHER with its sidecars
+// (G1, O7): if -wal exists, it is ALWAYS copied with the .db — never a
+// .db-only snapshot (that loses ALL the WAL: 17 MB of recent data on the
+// real host, O7). The -shm is copied only if it exists (its absence is the
+// destination's G2 case, not the snapshot's). This is the utility for
+// fixture/doctor capture; the live parser NEVER copies: it reads the DB in
+// situ in mode=ro.
 //
-// RIESGO (nota de revisión): la copia NO es atómica — los TRES archivos se
-// copian secuencialmente, de modo que un escritor vivo del harness ENTRE
-// copias puede desincronizar .db/-wal (frontera de commits distinta en cada
-// archivo). Por eso solo se usa en captura de fixtures/doctor (momento
-// controlado), jamás en la ruta del parser en vivo; el snapshot resultante se
-// valida por shape/cardinalidad, no por equivalencia byte a byte.
+// RISK (review note): the copy is NOT atomic — the THREE files are copied
+// sequentially, so a live harness writer BETWEEN copies can desynchronize
+// .db/-wal (a different commit boundary in each file). Therefore it is used
+// only for fixture/doctor capture (a controlled moment), never in the live
+// parser path; the resulting snapshot is validated by shape/cardinality, not
+// by byte-for-byte equivalence.
 func CopySQLiteSnapshot(srcDir, dstDir, dbName string) error {
 	src := filepath.Join(srcDir, dbName)
 	if !fileExists(src) {
-		return fmt.Errorf("parse: snapshot: %s no existe", src)
+		return fmt.Errorf("parse: snapshot: %s does not exist", src)
 	}
 	if !fileExists(src + "-wal") {
-		// BD ya checkpointeada: el .db es completo; copia directa.
+		// DB already checkpointed: the .db is complete; direct copy.
 		return copyFile(filepath.Join(dstDir, dbName), src)
 	}
-	// BD viva en WAL: los TRES archivos viajan juntos (G1: jamás .db sin -wal).
+	// Live DB in WAL mode: the THREE files travel together (G1: never .db without -wal).
 	for _, suf := range []string{"", "-wal", "-shm"} {
 		path := src + suf
 		if suf == "-shm" && !fileExists(path) {
-			continue // G2 del origen: -shm ausente; el snapshot hereda ese estado
+			continue // source's G2: -shm absent; the snapshot inherits that state
 		}
 		if !fileExists(path) {
-			return fmt.Errorf("parse: snapshot: falta %s%s (BD viva exige .db/-wal/-shm, D2)", dbName, suf)
+			return fmt.Errorf("parse: snapshot: missing %s%s (live DB requires .db/-wal/-shm, D2)", dbName, suf)
 		}
 		if err := copyFile(filepath.Join(dstDir, dbName+suf), path); err != nil {
 			return fmt.Errorf("parse: snapshot %s%s: %w", dbName, suf, err)
@@ -795,8 +799,8 @@ func copyFile(dst, src string) error {
 	return out.Sync()
 }
 
-// msToTime convierte un timestamp epoch-ms (O7: todas las columnas time_* de
-// opencode son epoch-ms) a time.Time. ts <= 0 → zero (no poblado).
+// msToTime converts an epoch-ms timestamp (O7: all time_* columns in
+// opencode are epoch-ms) to time.Time. ts <= 0 → zero (not populated).
 func msToTime(ts int64) time.Time {
 	if ts <= 0 {
 		return time.Time{}
@@ -804,18 +808,18 @@ func msToTime(ts int64) time.Time {
 	return time.UnixMilli(ts)
 }
 
-// --- Plan de lectura (a/k, C1/D7) ---
+// --- Reading plan (a/k, C1/D7) ---
 
 type readingPlan struct {
-	// observed: tabla → columna → tipo declarado (PRAGMA table_info).
+	// observed: table → column → declared type (PRAGMA table_info).
 	observed map[string]map[string]string
-	// chosen: tabla → dato → columna resuelta (primera candidata existente).
+	// chosen: table → data → resolved column (first existing candidate).
 	chosen map[string]map[string]string
-	// missingCritical: "tabla" o "tabla.columna" (C1).
+	// missingCritical: "table" or "table.column" (C1).
 	MissingCritical []string
-	// SchemaHash: SHA-256 del shape observado de las tablas DECLARADAS
-	// (nombre + columnas:tipo ordenadas) — el criterio que REEMPLAZA a
-	// `versions` (C1/A1; jamás por versión del harness).
+	// SchemaHash: SHA-256 of the observed shape of the DECLARED tables
+	// (name + sorted columns:type) — the criterion that REPLACES
+	// `versions` (C1/A1; never by the harness version).
 	SchemaHash string
 }
 
@@ -854,7 +858,7 @@ func (s *SQLiteScan) buildPlan(db *sql.DB) (*readingPlan, error) {
 		}
 		plan.observed[table] = cols
 
-		// Hash del schema observado (A1): columnas ordenadas con su tipo.
+		// Hash of the observed schema (A1): columns sorted with their type.
 		colNames := make([]string, 0, len(cols))
 		for c := range cols {
 			colNames = append(colNames, c)
@@ -869,7 +873,7 @@ func (s *SQLiteScan) buildPlan(db *sql.DB) (*readingPlan, error) {
 			hashInput.WriteString("\x01")
 		}
 
-		// C1: resolución de columnas-candidatas → plan de lectura.
+		// C1: candidate-column resolution → reading plan.
 		spec := s.params.Tables[table]
 		chosen := map[string]string{}
 		dataNames := make([]string, 0, len(spec.Columns))
@@ -886,12 +890,12 @@ func (s *SQLiteScan) buildPlan(db *sql.DB) (*readingPlan, error) {
 			}
 			if chosen[dataName] == "" {
 				if isOptional(spec.Optional, dataName) {
-					continue // C1: opcional faltante → campo vacío
+					continue // C1: missing optional → empty field
 				}
 				plan.MissingCritical = append(plan.MissingCritical, table+"."+dataName)
 			}
 		}
-		// Las columnas fuente de json_extract también deben existir (C2).
+		// The json_extract source columns must also exist (C2).
 		jsonFields := make([]string, 0, len(spec.JSONExtract))
 		for f := range spec.JSONExtract {
 			jsonFields = append(jsonFields, f)

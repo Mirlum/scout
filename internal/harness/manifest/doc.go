@@ -1,4 +1,4 @@
-// Package manifest carga y valida los manifiestos declarativos de harnesses
-// (§3.1): embebidos vía go:embed + overrides en ~/.config/scout/manifests.d
-// (ADR-0007). Un manifiesto inválido deshabilita solo ese harness.
+// Package manifest loads and validates the declarative harness manifests
+// (§3.1): embedded via go:embed + overrides in ~/.config/scout/manifests.d
+// (ADR-0007). An invalid manifest disables only that harness.
 package manifest

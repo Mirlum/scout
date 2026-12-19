@@ -1,8 +1,9 @@
 package store
 
-// agent_locations (§5 v1.6, punto 3): persistencia LOCAL-ONLY (upsert que
-// conserva lo previo ante un ciclo sin dato), lectura tolerante a buffers
-// "1.2" sin migrar y migración ligera 1.2 → 1.3 del escritor.
+// Tests for agent_locations (§5 v1.6, point 3): LOCAL-ONLY persistence
+// (upsert preserves the previous value when a cycle has no data), reads that
+// tolerate unmigrated "1.2" buffers, and the writer's light 1.2 → 1.3
+// migration.
 
 import (
 	"context"
@@ -14,10 +15,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func TestAgentLocationsUpsertConservaPrevio(t *testing.T) {
+func TestAgentLocationsUpsertPreservesPrevious(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
-	// Ciclo 1: ruta conocida.
+	// Cycle 1: known path.
 	if err := s.PersistCycle(ctx,
 		[]AgentRow{{AgentID: "opencode:opencode.db:ses_a", Harness: "opencode", FirstSeen: 1, LastSeen: 1}},
 		nil, nil, nil, nil, nil,
@@ -30,8 +31,8 @@ func TestAgentLocationsUpsertConservaPrevio(t *testing.T) {
 		}); err != nil {
 		t.Fatalf("persist locations 1: %v", err)
 	}
-	// Ciclo 2: el parser no trae ruta (sin directory en esta pasada) y
-	// display_name vacío → el upsert CONSERVA la ubicación y el nombre.
+	// Cycle 2: the parser has no path (no directory in this pass) and the
+	// display name is empty → the upsert PRESERVES the location and name.
 	if err := s.PersistCycle(ctx, nil, nil, nil, nil, nil, nil,
 		AgentLocationRow{AgentID: "opencode:opencode.db:ses_a", Host: "host-x", UpdatedAt: 200}); err != nil {
 		t.Fatalf("persist locations 2: %v", err)
@@ -42,33 +43,34 @@ func TestAgentLocationsUpsertConservaPrevio(t *testing.T) {
 	}
 	loc, ok := locs["opencode:opencode.db:ses_a"]
 	if !ok {
-		t.Fatal("fila de agent_locations ausente")
+		t.Fatal("agent_locations row is absent")
 	}
 	if loc.WorkingDirectory != "C:/Users/dev/mi-proyecto" {
-		t.Errorf("working_directory = %q, want conservado (un ciclo sin dato no borra, v1.6)", loc.WorkingDirectory)
+		t.Errorf("working_directory = %q, want preserved (a cycle without data does not delete it, v1.6)", loc.WorkingDirectory)
 	}
 	if loc.DisplayName != "mi-proyecto ses_a" {
-		t.Errorf("display_name = %q, want conservado", loc.DisplayName)
+		t.Errorf("display_name = %q, want preserved", loc.DisplayName)
 	}
 	if loc.UpdatedAt != 200 {
-		t.Errorf("updated_at = %d, want 200 (el latido se refresca)", loc.UpdatedAt)
+		t.Errorf("updated_at = %d, want 200 (the heartbeat is refreshed)", loc.UpdatedAt)
 	}
 	if loc.Host != "host-x" {
 		t.Errorf("host = %q, want host-x", loc.Host)
 	}
 }
 
-func TestAgentLocationsSinHostRechazado(t *testing.T) {
+func TestAgentLocationsWithoutHostRejected(t *testing.T) {
 	s := openWriter(t)
 	err := s.PersistCycle(context.Background(), nil, nil, nil, nil, nil, nil,
 		AgentLocationRow{AgentID: "a", UpdatedAt: 1})
 	if err == nil {
-		t.Fatal("fila sin host aceptada (v1.6: host NOT NULL de agent_locations)")
+		t.Fatal("row without host accepted (v1.6: agent_locations host is NOT NULL)")
 	}
 }
 
-func TestAgentLocationsLecturaBufferSinMigrar(t *testing.T) {
-	// Simular un buffer "1.2": DDL viejo (sin agent_locations) + version 1.2.
+func TestAgentLocationsReadsUnmigratedBuffer(t *testing.T) {
+	// Simulate a "1.2" buffer: old DDL (without agent_locations) + version
+	// 1.2.
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "buffer.db")
 	db, err := sql.Open("sqlite", dbPath)
@@ -84,25 +86,26 @@ func TestAgentLocationsLecturaBufferSinMigrar(t *testing.T) {
 	}
 	db.Close()
 
-	// LECTOR: tolera 1.2 y devuelve mapa vacío sin error (LoadAgentLocations).
+	// READER: tolerates 1.2 and returns an empty map without error
+	// (LoadAgentLocations).
 	rd, err := Open(dbPath, ModeReadOnly)
 	if err != nil {
-		t.Fatalf("lector sobre buffer 1.2: %v", err)
+		t.Fatalf("reader over 1.2 buffer: %v", err)
 	}
 	locs, err := rd.LoadAgentLocations(context.Background())
 	if err != nil {
-		t.Fatalf("LoadAgentLocations sobre buffer 1.2: %v", err)
+		t.Fatalf("LoadAgentLocations over 1.2 buffer: %v", err)
 	}
 	if len(locs) != 0 {
-		t.Fatalf("locations = %d, want 0 (tabla ausente en 1.2)", len(locs))
+		t.Fatalf("locations = %d, want 0 (table absent in 1.2)", len(locs))
 	}
 	rd.Close()
 
-	// ESCRITOR: la migración ligera 1.2 → 1.3 crea agent_locations y sube la
-	// versión; ningún dato previo se toca.
+	// WRITER: the light 1.2 → 1.3 migration creates agent_locations and
+	// advances the version; no previous data is touched.
 	wr, err := Open(dbPath, ModeWriter)
 	if err != nil {
-		t.Fatalf("migración del escritor sobre buffer 1.2: %v", err)
+		t.Fatalf("writer migration over 1.2 buffer: %v", err)
 	}
 	defer wr.Close()
 	var v string
@@ -110,26 +113,26 @@ func TestAgentLocationsLecturaBufferSinMigrar(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v != SchemaVersion {
-		t.Fatalf("schema_version tras migración = %q, want %q", v, SchemaVersion)
+		t.Fatalf("schema_version after migration = %q, want %q", v, SchemaVersion)
 	}
 	var n int
 	if err := wr.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'agent_locations'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
-		t.Fatal("agent_locations ausente tras la migración 1.2 → 1.3 (§5 v1.6)")
+		t.Fatal("agent_locations is absent after the 1.2 → 1.3 migration (§5 v1.6)")
 	}
 	if err := wr.PersistCycle(context.Background(), nil, nil, nil, nil, nil, nil,
 		AgentLocationRow{AgentID: "opencode:opencode.db:ses_b", WorkingDirectory: "C:/p", Host: "h", DisplayName: "p ses_b", UpdatedAt: 1}); err != nil {
-		t.Fatalf("persist locations tras migración: %v", err)
+		t.Fatalf("persist locations after migration: %v", err)
 	}
 }
 
-func TestAgentLocationsPodaCompact(t *testing.T) {
+func TestAgentLocationsPrunedByCompaction(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	now := time.Now()
-	// Fila fresca (agente vivo) + fila vieja (agente podado).
+	// Fresh row (live agent) + old row (pruned agent).
 	if err := s.PersistCycle(ctx,
 		[]AgentRow{{AgentID: "a:vivo:x", Harness: "h", FirstSeen: 1, LastSeen: 1}},
 		nil, nil, nil, nil, nil,
@@ -145,27 +148,27 @@ func TestAgentLocationsPodaCompact(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := locs["a:muerto:y"]; ok {
-		t.Fatal("fila de agent_locations sin refresco sobrevivió a la poda (v1.6 §5)")
+		t.Fatal("agent_locations row without a refresh survived pruning (v1.6 §5)")
 	}
 	if _, ok := locs["a:vivo:x"]; !ok {
-		t.Fatal("fila fresca de agent_locations borrada por error")
+		t.Fatal("fresh agent_locations row was deleted by mistake")
 	}
 }
 
-// TestAgentLocationsUpsertCasoVarianteRuta (Encargo 7, req 4): con la
-// identidad v1 la clave de agent_locations es el agent_id — el upsert de la
-// MISMA sesión con la ruta variada en MAYÚSCULAS/caso NO crea una segunda
-// fila (una sesión, una fila de ubicación; la ruta es DATO, no clave).
-func TestAgentLocationsUpsertCasoVarianteRuta(t *testing.T) {
+// TestAgentLocationsUpsertPathCaseVariant (Task 7, requirement 4): with the
+// v1 identity, the agent_locations key is the agent_id — upserting the SAME
+// session with the path in different UPPERCASE/case does not create a second
+// row (one session, one location row; the path is DATA, not a key).
+func TestAgentLocationsUpsertPathCaseVariant(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	agent := "opencode:ses_ec7c4bdb8ffeSso5B3edx15gxl"
-	agente := func() AgentRow { return AgentRow{AgentID: agent, Harness: "opencode", FirstSeen: 1, LastSeen: 1} }
-	if err := s.PersistCycle(ctx, []AgentRow{agente()}, nil, nil, nil, nil, nil,
+	agentRow := func() AgentRow { return AgentRow{AgentID: agent, Harness: "opencode", FirstSeen: 1, LastSeen: 1} }
+	if err := s.PersistCycle(ctx, []AgentRow{agentRow()}, nil, nil, nil, nil, nil,
 		AgentLocationRow{AgentID: agent, WorkingDirectory: "C:/Users/Casa/Documents/Terapp", Host: "host-x", DisplayName: "Terapp 15gxl", UpdatedAt: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PersistCycle(ctx, []AgentRow{agente()}, nil, nil, nil, nil, nil,
+	if err := s.PersistCycle(ctx, []AgentRow{agentRow()}, nil, nil, nil, nil, nil,
 		AgentLocationRow{AgentID: agent, WorkingDirectory: "c:/users/casa/documents/TERAPP", Host: "host-x", DisplayName: "Terapp 15gxl", UpdatedAt: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +177,6 @@ func TestAgentLocationsUpsertCasoVarianteRuta(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n != 1 {
-		t.Fatalf("filas de agent_locations para la misma sesión = %d, want 1 (upsert por agent_id, I5)", n)
+		t.Fatalf("agent_locations rows for the same session = %d, want 1 (upsert by agent_id, I5)", n)
 	}
 }

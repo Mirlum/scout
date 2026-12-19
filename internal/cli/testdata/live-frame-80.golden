@@ -1,16 +1,16 @@
-[Hscout status --live — cada 2s — ventana 24h — daemon: vivo (PID 999999) · última[K
-3 agentes (raíz) (+1 hijos anidados) — por estado: OK 2 · WARNING 1 · UNKNOWN 1[K
-tokens ventana: 15.9k — costo ventana: $0.0123[K
+[Hscout status --live — every 2s — window 24h — daemon: alive (PID 999999) · last [K
+3 agents (root) (+1 nested children) — by state: OK 2 · WARNING 1 · UNKNOWN 1[K
+window tokens: 15.9k — window cost: $0.0123[K
 [K
-SESIÓN    HARNESS   ESTADO                   MOTIVO              CONF[K
---------  --------  -----------------------  ------------------  --------[K
-mi-proy…  opencode  OK                       actividad_reciente  medido[K
-terapp …  opencode  WARNING                  sin procesos vivos  estimado[K
-└─ plan…  opencode  OK                       actividad_reciente  medido[K
-proyect…  opencode  UNKNOWN (OK hace 20.0h)  stale               medido[K
+SESSION   HARNESS   STATE                   REASON              CONF[K
+--------  --------  ----------------------  ------------------  ---------[K
+mi-proy…  opencode  OK                      actividad_reciente  measured[K
+terapp …  opencode  WARNING                 sin procesos vivos  estimated[K
+└─ plan…  opencode  OK                      actividad_reciente  measured[K
+proyect…  opencode  UNKNOWN (OK 20.0h ago)  stale               measured[K
 [K
-eventos:[K
-  hace 4s: terapp 15gxl pasó a WARNING[K
+events:[K
+  4s ago: terapp 15gxl is now WARNING[K
 [K
-(datos de hace 0s · Ctrl+C para salir)[K
+(data from 0s ago · Ctrl+C to exit)[K
 [0J

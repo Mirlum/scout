@@ -4,10 +4,10 @@ package cli
 
 import "os"
 
-// POSIX (Linux/macOS): no hay modo de consola por API que guardar — los
-// terminales procesan VT de forma nativa y la restauración es por secuencias
-// (liveScreen.restore: cursor visible + buffer primario). La CI de mac/linux
-// cubre el comportamiento del --live en esas plataformas (§9.3).
+// POSIX (Linux/macOS): there is no API console mode to save — the
+// terminals process VT natively and restoration is by sequences
+// (liveScreen.restore: visible cursor + primary buffer). The mac/linux CI
+// covers the --live behavior on those platforms (§9.3).
 
 func saveConsoleMode(*os.File) (uint32, bool) { return 0, false }
 

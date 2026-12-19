@@ -1,7 +1,7 @@
 //go:build !windows
 
-// Protección de hash.key en POSIX (§6.2): 0600 (solo el usuario dueño).
-// La creación con OpenFile 0600 + chmod redundante cubre umasks laxas.
+// Protection of hash.key on POSIX (§6.2): 0600 (owner user only).
+// Creation with OpenFile 0600 plus a redundant chmod covers permissive umasks.
 package redact
 
 import "os"

@@ -1,27 +1,27 @@
-// Package winpath: normalización de rutas para USO COMO CLAVE (Encargo 7,
-// §5 I5). Una ruta de Windows puede llegar en variantes que el FS considera
-// LA MISMA pero que, hasheadas en crudo, producen claves DISTINTAS:
+// Package winpath provides path normalization for USE AS A KEY (Assignment 7,
+// §5 I5). A Windows path may arrive in variants that the FS considers
+// THE SAME but that, when hashed raw, produce DIFFERENT keys:
 //
-//   - separadores: `C:\a\b` vs `C:/a/b` (backslash vs forward-slash);
-//   - mayúsculas: `C:\Users\Casa` vs `c:\users\casa` (FS case-insensitive);
-//   - formas cortas 8.3: `RUNNER~1` vs el nombre largo real.
+//   - separators: `C:\a\b` vs `C:/a/b` (backslash vs forward slash);
+//   - letter case: `C:\Users\Casa` vs `c:\users\casa` (FS is case-insensitive);
+//   - short 8.3 forms: `RUNNER~1` vs the actual long name.
 //
-// Normalize canonicaliza ANTES de hashear: dos variantes de la misma ruta
-// producen la MISMA clave (cursors.fuente C4 — el upsert jamás crea filas
-// distintas por la forma de la ruta). La normalización es SOLO-LECTURA: la
-// expansión 8.3 consulta el FS (GetLongPathName) pero jamás escribe.
+// Normalize canonicalizes BEFORE hashing: two variants of the same path
+// produce the SAME key (cursors.fuente C4 — the upsert never creates separate
+// rows due to the path's form). Normalization is READ-ONLY: 8.3 expansion
+// queries the FS (GetLongPathName) but never writes.
 //
-// Alcance documentado (DESIGN §6.2 v1.7): aplica a las CLAVES derivadas de
-// rutas; los VALORES hash-eados (cwd/directory → project_hash) conservan el
-// valor que la fuente dio (normalizarlos cambiaría en bloque todos los
-// project_hash históricos por una variación que la identidad v1 ya no puede
-// producir: dos filas del mismo agente).
+// Documented scope (DESIGN §6.2 v1.7): it applies to path-derived KEYS;
+// hashed VALUES (cwd/directory → project_hash) preserve the value supplied by
+// the source (normalizing them would change all historical project_hash values
+// in bulk for a variation that the v1 identity can no longer produce: two
+// rows for the same agent).
 package winpath
 
-// Normalize devuelve la forma canónica de p para uso como clave hasheable.
-// Vacío → vacío. Nunca falla: si la expansión 8.3 no está disponible, la
-// entrada normalizada sigue siendo estable (ToSlash + plegado de mayúsculas
-// en Windows; solo ToSlash en POSIX, donde el FS SÍ distingue mayúsculas).
+// Normalize returns the canonical form of p for use as a hashable key.
+// Empty → empty. It never fails: if 8.3 expansion is unavailable, the
+// normalized input remains stable (ToSlash + case folding on Windows; only
+// ToSlash on POSIX, where the FS IS case-sensitive).
 func Normalize(p string) string {
 	return normalize(p)
 }

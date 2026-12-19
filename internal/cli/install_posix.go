@@ -1,8 +1,8 @@
 //go:build !windows
 
-// Instalación por USUARIO en POSIX (§1.4: servicio del usuario, nunca del
-// sistema): PATH vía rc del shell (jamás /etc ni sudo), stop del daemon por
-// señal, y arranque automático por OS (systemd --user / LaunchAgent).
+// Per-USER install on POSIX (§1.4: the user's service, never the
+// system's): PATH via the shell's rc (never /etc nor sudo), daemon stop by
+// signal, and per-OS autostart (systemd --user / LaunchAgent).
 package cli
 
 import (
@@ -15,22 +15,22 @@ import (
 	"syscall"
 )
 
-// ---------------------------------------------------------------- PATH de usuario (rc del shell)
+// ---------------------------------------------------------------- user PATH (shell rc)
 
-// homeDirOrErr resuelve el home del usuario (HOME; fallback USERPROFILE).
+// homeDirOrErr resolves the user's home (HOME; fallback USERPROFILE).
 func homeDirOrErr() (string, error) {
 	home := strings.TrimSpace(os.Getenv("HOME"))
 	if home == "" {
 		home = strings.TrimSpace(os.Getenv("USERPROFILE"))
 	}
 	if home == "" {
-		return "", fmt.Errorf("install: HOME no definida: no se puede resolver el home del usuario")
+		return "", fmt.Errorf("install: HOME not set: cannot resolve the user's home")
 	}
 	return home, nil
 }
 
-// rcCandidates: los rc donde puede vivir el PATH anotado (uninstall los
-// escanea TODOS; install escribe en el del shell de la sesión).
+// rcCandidates: the rcs where the written PATH may live (uninstall
+// scans ALL of them; install writes into the session's shell rc).
 func rcCandidates() []string {
 	home, err := homeDirOrErr()
 	if err != nil {
@@ -43,7 +43,7 @@ func rcCandidates() []string {
 	}
 }
 
-// rcFileForShell: el rc del shell de la sesión (zsh → ~/.zshrc; resto →
+// rcFileForShell: the session's shell rc (zsh → ~/.zshrc; otherwise →
 // ~/.profile).
 func rcFileForShell() (string, error) {
 	home, err := homeDirOrErr()
@@ -56,20 +56,20 @@ func rcFileForShell() (string, error) {
 	return filepath.Join(home, ".profile"), nil
 }
 
-// readRcLines lee las líneas de un rc (inexistente → vacío).
+// readRcLines reads an rc's lines (nonexistent → empty).
 func readRcLines(path string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("install: leyendo %s: %w", path, err)
+		return nil, fmt.Errorf("install: reading %s: %w", path, err)
 	}
 	return strings.Split(string(b), "\n"), nil
 }
 
-// writeRcLines reescribe un rc (permisos preservados por OpenFile con el
-// modo original si existe, 0644 si es nuevo).
+// writeRcLines rewrites an rc (permissions preserved by OpenFile with the
+// original mode if it exists, 0644 if new).
 func writeRcLines(path string, lines []string) error {
 	mode := os.FileMode(0o644)
 	if st, err := os.Stat(path); err == nil {
@@ -82,12 +82,12 @@ func writeRcLines(path string, lines []string) error {
 	return os.WriteFile(path, []byte(content), mode)
 }
 
-// userPathInstall añade ~/.<bin dir> al PATH del usuario vía rc del shell:
-// si ya está en el PATH de la sesión o ya está anotado en un rc → no-op
-// (idempotente).
+// userPathInstall adds ~/.<bin dir> to the user's PATH via the shell's rc:
+// if it is already in the session's PATH or already written in an rc → no-op
+// (idempotent).
 func userPathInstall(dir string) (changed bool, detail string, err error) {
 	if pathContainsDir(os.Getenv("PATH"), dir) {
-		return false, fmt.Sprintf("%s ya está en el PATH de la sesión: sin cambios", dir), nil
+		return false, fmt.Sprintf("%s already in the session's PATH: no changes", dir), nil
 	}
 	for _, rc := range rcCandidates() {
 		lines, rerr := readRcLines(rc)
@@ -95,7 +95,7 @@ func userPathInstall(dir string) (changed bool, detail string, err error) {
 			return false, "", rerr
 		}
 		if rcHasDir(lines, dir) {
-			return false, fmt.Sprintf("%s ya está anotado en %s: sin cambios (idempotente)", dir, rc), nil
+			return false, fmt.Sprintf("%s already written in %s: no changes (idempotent)", dir, rc), nil
 		}
 	}
 	rc, err := rcFileForShell()
@@ -108,15 +108,15 @@ func userPathInstall(dir string) (changed bool, detail string, err error) {
 	}
 	newLines, changed := rcWithLine(lines, dir)
 	if !changed {
-		return false, fmt.Sprintf("%s ya está anotado en %s: sin cambios", dir, rc), nil
+		return false, fmt.Sprintf("%s already written in %s: no changes", dir, rc), nil
 	}
 	if err := writeRcLines(rc, newLines); err != nil {
-		return false, "", fmt.Errorf("install: escribiendo %s: %w", rc, err)
+		return false, "", fmt.Errorf("install: writing %s: %w", rc, err)
 	}
-	return true, fmt.Sprintf("añadido al PATH del usuario vía %s — el PATH nuevo vale al reabrir el terminal", rc), nil
+	return true, fmt.Sprintf("added to the user's PATH via %s — the new PATH takes effect when the terminal is reopened", rc), nil
 }
 
-// userPathHas: ¿la carpeta está en el PATH de la sesión o anotada en un rc?
+// userPathHas: is the folder in the session's PATH or written in an rc?
 func userPathHas(dir string) bool {
 	if pathContainsDir(os.Getenv("PATH"), dir) {
 		return true
@@ -130,10 +130,10 @@ func userPathHas(dir string) bool {
 	return false
 }
 
-// userPathRemove quita de los rc SOLO las líneas que referencian la carpeta
-// (jamás limpiar el rc entero ni otras entradas del PATH).
+// userPathRemove removes from the rcs ONLY the lines that reference the
+// folder (never cleans the whole rc nor other PATH entries).
 func userPathRemove(dir string) (removed bool, detail string, err error) {
-	var tocados []string
+	var touched []string
 	for _, rc := range rcCandidates() {
 		lines, rerr := readRcLines(rc)
 		if rerr != nil {
@@ -144,20 +144,20 @@ func userPathRemove(dir string) (removed bool, detail string, err error) {
 			continue
 		}
 		if werr := writeRcLines(rc, newLines); werr != nil {
-			return false, "", fmt.Errorf("uninstall: escribiendo %s: %w", rc, werr)
+			return false, "", fmt.Errorf("uninstall: writing %s: %w", rc, werr)
 		}
-		tocados = append(tocados, rc)
+		touched = append(touched, rc)
 	}
-	if len(tocados) == 0 {
-		return false, fmt.Sprintf("%s no estaba anotado en ningún rc del shell: sin cambios (idempotente)", dir), nil
+	if len(touched) == 0 {
+		return false, fmt.Sprintf("%s was not written in any shell rc: no changes (idempotent)", dir), nil
 	}
-	return true, fmt.Sprintf("quitado del PATH del usuario SOLO el entry %s de %s (el resto de los rc intacto)", dir, strings.Join(tocados, ", ")), nil
+	return true, fmt.Sprintf("removed from the user's PATH only the entry %s from %s (the rest of the rcs untouched)", dir, strings.Join(touched, ", ")), nil
 }
 
-// ---------------------------------------------------------------- stop del daemon (señales)
+// ---------------------------------------------------------------- daemon stop (signals)
 
-// stopDaemonPID: shutdown elegante (SIGTERM; el daemon cierra limpio y libera
-// el lock al recibir señal, §1.4).
+// stopDaemonPID: graceful shutdown (SIGTERM; the daemon closes cleanly and
+// releases the lock on signal, §1.4).
 func stopDaemonPID(pid int) error {
 	p, err := os.FindProcess(pid)
 	if err != nil {
@@ -176,8 +176,8 @@ func forceKillDaemonPID(pid int) error {
 
 // ---------------------------------------------------------------- run-now
 
-// startWatchDetached lanza `<exe> watch` en su propia sesión (Setsid) y no
-// espera: el daemon queda en background.
+// startWatchDetached launches `<exe> watch` in its own session (Setsid) and
+// does not wait: the daemon stays in the background.
 func startWatchDetached(exe string) error {
 	cmd := exec.Command(exe, "watch")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -188,35 +188,36 @@ func startWatchDetached(exe string) error {
 	return nil
 }
 
-// ---------------------------------------------------------------- autostart (escritura común)
+// ---------------------------------------------------------------- autostart (common write)
 
-// writeAutostartPOSIX escribe el ARCHIVO de autostart del usuario (§1.4) y
-// devuelve su ruta ("" si falló, con el paso ya registrado). La ACTIVACIÓN
-// (systemctl --user / launchctl) es por-OS. Escritura testeable en las tres
-// plataformas; la ejecución real del supervisor queda [A VERIFICAR por CI].
+// writeAutostartPOSIX writes the user's autostart FILE (§1.4) and returns
+// its path ("" if it failed, with the step already recorded). The
+// ACTIVATION (systemctl --user / launchctl) is per-OS. Testable write on
+// the three platforms; the real execution of the supervisor remains
+// [TO BE VERIFIED by CI].
 func writeAutostartPOSIX(b *checkBuilder, exe string) string {
 	switch runtime.GOOS {
 	case "linux":
 		unit, err := unitPath()
 		if err != nil {
-			b.add("install", "unidad systemd --user", CheckFAIL, err.Error())
+			b.add("install", "systemd --user unit", CheckFAIL, err.Error())
 			return ""
 		}
 		home, err := homeDirOrErr()
 		if err != nil {
-			b.add("install", "unidad systemd --user", CheckFAIL, err.Error())
+			b.add("install", "systemd --user unit", CheckFAIL, err.Error())
 			return ""
 		}
 		dir := filepath.Dir(unit)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			b.add("install", "unidad systemd --user", CheckFAIL, fmt.Sprintf("creando %s: %v", dir, err))
+			b.add("install", "systemd --user unit", CheckFAIL, fmt.Sprintf("creating %s: %v", dir, err))
 			return ""
 		}
 		if err := os.WriteFile(unit, []byte(systemdUnitContent(exe, home)), 0o644); err != nil {
-			b.add("install", "unidad systemd --user", CheckFAIL, fmt.Sprintf("escribiendo %s: %v", unit, err))
+			b.add("install", "systemd --user unit", CheckFAIL, fmt.Sprintf("writing %s: %v", unit, err))
 			return ""
 		}
-		b.add("install", "unidad systemd --user", CheckOK, fmt.Sprintf("unidad escrita: %s (ExecStart=%s watch, Restart=on-failure + RestartSec — Encargo 6: si el daemon muere, systemd lo relanza; sesión del usuario, sin elevación)", unit, exe))
+		b.add("install", "systemd --user unit", CheckOK, fmt.Sprintf("unit written: %s (ExecStart=%s watch, Restart=on-failure + RestartSec — Task 6: if the daemon dies, systemd relaunches it; the user's session, no elevation)", unit, exe))
 		return unit
 	case "darwin":
 		plist, err := plistPath()
@@ -226,20 +227,20 @@ func writeAutostartPOSIX(b *checkBuilder, exe string) string {
 		}
 		dir := filepath.Dir(plist)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			b.add("install", "LaunchAgent", CheckFAIL, fmt.Sprintf("creando %s: %v", dir, err))
+			b.add("install", "LaunchAgent", CheckFAIL, fmt.Sprintf("creating %s: %v", dir, err))
 			return ""
 		}
 		if err := os.WriteFile(plist, []byte(launchdPlistContent(exe)), 0o644); err != nil {
-			b.add("install", "LaunchAgent", CheckFAIL, fmt.Sprintf("escribiendo %s: %v", plist, err))
+			b.add("install", "LaunchAgent", CheckFAIL, fmt.Sprintf("writing %s: %v", plist, err))
 			return ""
 		}
-		b.add("install", "LaunchAgent", CheckOK, fmt.Sprintf("plist escrito: %s (RunAtLoad + KeepAlive con reinicio al fallar — Encargo 6: si el daemon muere, launchd lo relanza; sesión del usuario, sin elevación — jamás /Library/LaunchDaemons)", plist))
+		b.add("install", "LaunchAgent", CheckOK, fmt.Sprintf("plist written: %s (RunAtLoad + KeepAlive with restart-on-failure — Task 6: if the daemon dies, launchd relaunches it; the user's session, no elevation — never /Library/LaunchDaemons)", plist))
 		return plist
 	}
 	return ""
 }
 
-// unitPath: ruta de la unidad systemd --user.
+// unitPath: the systemd --user unit's path.
 func unitPath() (string, error) {
 	home, err := homeDirOrErr()
 	if err != nil {
@@ -248,7 +249,7 @@ func unitPath() (string, error) {
 	return filepath.Join(home, ".config", "systemd", "user", "scout.service"), nil
 }
 
-// plistPath: ruta del LaunchAgent.
+// plistPath: the LaunchAgent's path.
 func plistPath() (string, error) {
 	home, err := homeDirOrErr()
 	if err != nil {
@@ -257,5 +258,5 @@ func plistPath() (string, error) {
 	return filepath.Join(home, "Library", "LaunchAgents", "com.scout.plist"), nil
 }
 
-// processIsElevated: en POSIX la elevación se mira con euid (warnElevation).
+// processIsElevated: on POSIX elevation is checked with euid (warnElevation).
 func processIsElevated() (bool, error) { return false, nil }

@@ -1,36 +1,36 @@
 package main
 
-// Generador de fixtures DOCUMENTALES de claude-code (§9.1/§9.2 v1.5, §12
-// paso 7). El host de desarrollo NO tiene claude-code instalado (ORD v1.3):
-// los SHAPES provienen del análisis documental del diseño (§2.1, H1–H6) y de
-// fuentes verificadas públicas del formato del transcript JSONL (ver README
-// de cada caso). El CONTENIDO es 100 % sintético; los secretos son FALSOS y
-// están sembrados a propósito para el canario D1 (§9.2).
+// Generator of DOCUMENTARY claude-code fixtures (§9.1/§9.2 v1.5, §12 step
+// 7). The development host does NOT have claude-code installed (ORD v1.3):
+// the SHAPES come from the design's documentary analysis (§2.1, H1–H6) and
+// from verified public sources of the JSONL transcript format (see each
+// case's README). The CONTENT is 100 % synthetic; the secrets are FAKE and
+// are planted on purpose for the D1 canary (§9.2).
 //
-// Los fixtures quedan marcados `schema_unverified` hasta captura real:
-// `doctor` lo reporta (§9.3, nota honesta). El golden
-// (manifest-expected.json) NO lo escribe este generador: lo genera el test
-// con SCOUT_GOLDEN_UPDATE=1 (patrón del repo).
+// The fixtures stay marked `schema_unverified` until a real capture:
+// `doctor` reports it (§9.3, honest note). The golden
+// (manifest-expected.json) is NOT written by this generator: the test
+// generates it with SCOUT_GOLDEN_UPDATE=1 (repo pattern).
 //
-// Casos (§9.1/§9.2):
-//   base          transcript completo: assistant/user/system + bookkeeping
-//                 (known_discarded H5), turnos con usage dedupable (H1).
-//   h1-dedup      el MISMO message.id en N líneas con usage que evoluciona →
-//                 ÚLTIMO valor gana (H1, aserción estrella).
-//   h2-subagents  sesión con subagents/ (2 archivos de subagente, isSidechain
-//                 true, vínculo toolUseResult.agentId) + otra sesión SIN
-//                 subagents/ (ausencia = dato, H6e).
-//   r13-robustez  BOM + CRLF, línea gigante, línea malformada CON secreto
-//                 (canario D1), tipo desconocido (unknown_lines), non-
-//                 transcripts tolerados en el dir del slug (H6d) y ÚLTIMA
-//                 línea truncada (append concurrente, R13d).
-//   resume        el MISMO session-uuid con timestamps a días de distancia
-//                 (H5: resume REABRE el archivo; sin registro terminal).
-//   h2-sessionid-ajeno  subagente cuyas líneas llevan un sessionId DISTINTO
-//                 al uuid del dir (copias/reanudaciones del transcript): la
-//                 identidad sale del LAYOUT H2, jamás de la línea.
+// Cases (§9.1/§9.2):
+//   base          full transcript: assistant/user/system + bookkeeping
+//                 (known_discarded H5), turns with dedupable usage (H1).
+//   h1-dedup      the SAME message.id on N lines with usage that evolves →
+//                 LAST value wins (H1, star assertion).
+//   h2-subagents  session with subagents/ (2 subagent files, isSidechain
+//                 true, toolUseResult.agentId link) + another session WITHOUT
+//                 subagents/ (absence = data, H6e).
+//   r13-robustez  BOM + CRLF, giant line, malformed line WITH secret
+//                 (D1 canary), unknown type (unknown_lines), non-
+//                 transcripts tolerated in the slug dir (H6d) and LAST
+//                 truncated line (concurrent append, R13d).
+//   resume        the SAME session-uuid with timestamps days apart
+//                 (H5: resume REOPENS the file; no terminal record).
+//   h2-sessionid-ajeno  subagent whose lines carry a sessionId DIFFERENT
+//                 from the dir uuid (transcript copies/resumes): the
+//                 identity comes from the H2 LAYOUT, never from the line.
 //
-// Ejecutar:  go run testdata/fixtures/claude-code/0.0.0-doc/gen/gen.go
+// Run:  go run testdata/fixtures/claude-code/0.0.0-doc/gen/gen.go
 
 import (
 	"encoding/json"
@@ -50,18 +50,18 @@ const (
 	r13UUID    = "e5f6a7b8-c9d0-4e5f-8a6b-7c8d9e0a1b2c"
 	resumeUUID = "f6a7b8c9-d0e1-4f6a-8b7c-8d9e0a1b2c3d"
 
-	agentA = "7f3a9b01" // agentId de subagente (nombre de archivo, H2)
+	agentA = "7f3a9b01" // subagent agentId (file name, H2)
 	agentB = "2c8e4d55"
-	agentC = "5e4d3c2b" // agentId del subagente del caso h2-sessionid-ajeno
+	agentC = "5e4d3c2b" // agentId of the subagent in the h2-sessionid-ajeno case
 
-	h2Mentiroso = "a7b8c9d0-e1f2-4a7b-8c9d-0e1f2a3b4c5d" // uuid del DIR de la raíz (identidad NATIVA, H2)
-	h2Ajeno     = "0a1b2c3d-4e5f-4a6b-8c9d-7e6f5a4b3c2d" // sessionId MENTIROSO de las líneas del subagente (copia/resume)
+	h2Mentiroso = "a7b8c9d0-e1f2-4a7b-8c9d-0e1f2a3b4c5d" // uuid of the root DIR (NATIVE identity, H2)
+	h2Ajeno     = "0a1b2c3d-4e5f-4a6b-8c9d-7e6f5a4b3c2d" // LIAR sessionId of the subagent's lines (copy/resume)
 
-	version = "2.1.9" // del CLI que escribe las líneas (insumo de drift, H3)
+	version = "2.1.9" // of the CLI that writes the lines (drift input, H3)
 	cwdDemo = "/home/dev/CLIENTES/proyecto-demo"
 
-	// Marcadores del canario D1 (§9.2): secretos FALSOS sembrados a propósito;
-	// el test aserciona que JAMÁS aparecen en salida del parser, buffer o logs.
+	// Markers of the D1 canary (§9.2): FAKE secrets planted on purpose;
+	// the test asserts they NEVER appear in parser output, buffer or logs.
 	markerSK     = "sk-fake-CANARY_Kj8mQ2xZ"
 	markerMGF    = "mgf_fake_CANARIO_xR9s"
 	markerPass   = "p4ssCANARIO-7k2mQ"
@@ -79,7 +79,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "gen:", err)
 		os.Exit(1)
 	}
-	fmt.Println("fixtures documentales generados en", outRoot)
+	fmt.Println("documentary fixtures generated in", outRoot)
 }
 
 func run() error {
@@ -104,7 +104,7 @@ func run() error {
 	return writeResume()
 }
 
-// --- constructores de líneas (shape documental, §2.1 H3/H5) ---
+// --- line constructors (documentary shape, §2.1 H3/H5) ---
 
 func line(v any) []byte {
 	b, err := json.Marshal(v)
@@ -164,8 +164,9 @@ func toolUseBlock(id, name string) map[string]any {
 	return map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{"cmd": "sintetico"}}
 }
 
-// writeJSONL escribe un transcript: BOM opcional al inicio, separador LF o
-// CRLF, y un fragmento final truncado opcional (SIN terminador, R13d).
+// writeJSONL writes a transcript: optional BOM at the start, LF or CRLF
+// separator, and an optional final truncated fragment (WITHOUT terminator,
+// R13d).
 func writeJSONL(path string, lines [][]byte, bom, crlf bool, truncatedTail []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -185,7 +186,7 @@ func writeJSONL(path string, lines [][]byte, bom, crlf bool, truncatedTail []byt
 		b.Write(ln)
 	}
 	if truncatedTail != nil {
-		// Última línea truncada: SIN terminador (append concurrente, R13d).
+		// Last truncated line: WITHOUT terminator (concurrent append, R13d).
 		if len(lines) > 0 {
 			b.WriteString(sep)
 		}
@@ -194,12 +195,12 @@ func writeJSONL(path string, lines [][]byte, bom, crlf bool, truncatedTail []byt
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
-// --- caso base ---
+// --- base case ---
 
 func writeBase() error {
 	dir := filepath.Join(outRoot, "base")
 	var lines [][]byte
-	// Bookkeeping conocido-pero-descartado (H5): NO inflan unknown_lines.
+	// Known-but-discarded bookkeeping (H5): does NOT inflate unknown_lines.
 	lines = append(lines, line(map[string]any{
 		"type": "file-history-snapshot", "timestamp": "2026-11-20T09:59:58.000Z",
 		"sessionId": baseUUID, "cwd": cwdDemo, "version": version,
@@ -207,12 +208,12 @@ func writeBase() error {
 	lines = append(lines, line(map[string]any{
 		"type": "summary", "summary": "Plan del turno demo", "leafUuid": baseUUID,
 	}))
-	// Prompt humano (doble semántica user, H5).
+	// Human prompt (double user semantics, H5).
 	lines = append(lines, line(ctxObj(map[string]any{
 		"type": "user", "message": map[string]any{"role": "user", "content": "Corrige el test que falla y explica el cambio"},
 	})))
-	// Turno msg_01: TRES líneas assistant con el MISMO usage (H1 real: una
-	// por bloque de stream) — el dedup cuenta el usage UNA vez.
+	// Turn msg_01: THREE assistant lines with the SAME usage (real H1: one
+	// per stream block) — the dedup counts the usage ONCE.
 	for i, block := range []any{
 		textBlock("Reviso el test fallido y aplico el fix"),
 		toolUseBlock("toolu_01", "Bash"),
@@ -225,7 +226,7 @@ func writeBase() error {
 		msg["usage"] = usageObj(120, 45, 3000, 1500)
 		lines = append(lines, line(o))
 	}
-	// tool_result (doble semántica user, H5): toolUseResult top-level.
+	// tool_result (double user semantics, H5): top-level toolUseResult.
 	lines = append(lines, line(ctxObj(map[string]any{
 		"type": "user",
 		"message": map[string]any{"role": "user", "content": []any{
@@ -233,26 +234,26 @@ func writeBase() error {
 		}},
 		"toolUseResult": map[string]any{"stdout": "2 passed", "exitCode": 0},
 	})))
-	// Turno msg_02: una línea, otro usage (otro message.id → se acumula).
+	// Turn msg_02: one line, another usage (another message.id → accumulates).
 	o := assistantObj(map[string]any{"uuid": "u-assist-02"})
 	msg := o["message"].(map[string]any)
 	msg["id"] = "msg_02_turn_api"
 	msg["content"] = []any{textBlock("Fix aplicado; el test pasa")}
 	msg["usage"] = usageObj(80, 30, 100, 50)
 	lines = append(lines, line(o))
-	// system (estructural, sin métricas).
+	// system (structural, no metrics).
 	lines = append(lines, line(map[string]any{
 		"type": "system", "subtype": "hook", "level": "info", "durationMs": 12,
 		"timestamp": "2026-11-20T10:01:30.000Z", "sessionId": baseUUID, "version": version,
 	}))
-	// Resto de bookkeeping documentado (H5).
+	// Remaining documented bookkeeping (H5).
 	for _, t := range []string{"attachment", "ai-title", "custom-title", "agent-name", "permission-mode"} {
 		lines = append(lines, line(map[string]any{"type": t, "timestamp": "2026-11-20T10:01:31.000Z", "sessionId": baseUUID}))
 	}
 	return writeJSONL(filepath.Join(dir, baseUUID+".jsonl"), lines, false, false, nil)
 }
 
-// --- caso H1: dedup por message.id (último valor gana) ---
+// --- case H1: dedup by message.id (last value wins) ---
 
 func writeH1() error {
 	dir := filepath.Join(outRoot, "h1-dedup")
@@ -261,8 +262,8 @@ func writeH1() error {
 		"type": "user", "sessionId": h1UUID,
 		"message": map[string]any{"role": "user", "content": "Dame el estado del build"},
 	})))
-	// El MISMO message.id en 3 líneas assistant con usage que EVOLUCIONA
-	// (los contadores se finaliza al completar el turno): ÚLTIMO valor gana.
+	// The SAME message.id on 3 assistant lines with usage that EVOLVES
+	// (counters are finalized when the turn completes): LAST value wins.
 	evolution := []struct{ in, out, cr, cc int64 }{
 		{100, 10, 5, 1},
 		{200, 20, 6, 2},
@@ -284,16 +285,16 @@ func writeH1() error {
 			})))
 		}
 	}
-	// Una suma naive daría in=600/out=60: el dedup da in=300/out=30.
+	// A naive sum would give in=600/out=60: the dedup gives in=300/out=30.
 	return writeJSONL(filepath.Join(dir, h1UUID+".jsonl"), lines, false, false, nil)
 }
 
-// --- caso H2: subagentes (+ ausencia de subagents/ = dato) ---
+// --- case H2: subagents (+ absence of subagents/ = data) ---
 
 func writeH2() error {
 	dir := filepath.Join(outRoot, "h2-subagents")
 
-	// Raíz A: siembra DOS subagentes (vínculo toolUseResult.agentId, H2).
+	// Root A: plants TWO subagents (toolUseResult.agentId link, H2).
 	var a [][]byte
 	a = append(a, line(ctxObj(map[string]any{
 		"type": "user", "sessionId": h2RootA,
@@ -335,7 +336,7 @@ func writeH2() error {
 		return err
 	}
 
-	// Subagente A (isSidechain true; agentId = nombre de archivo, H2).
+	// Subagent A (isSidechain true; agentId = file name, H2).
 	var sa [][]byte
 	sa = append(sa, line(ctxObj(map[string]any{
 		"type": "user", "sessionId": h2RootA, "agentId": agentA, "isSidechain": true, "sourceToolAssistantUUID": nil,
@@ -351,7 +352,7 @@ func writeH2() error {
 		return err
 	}
 
-	// Subagente B.
+	// Subagent B.
 	var sb [][]byte
 	o = assistantObj(map[string]any{"uuid": "u-sb1", "agentId": agentB, "isSidechain": true, "sessionId": h2RootA, "cwd": cwdDemo})
 	msg = o["message"].(map[string]any)
@@ -363,7 +364,7 @@ func writeH2() error {
 		return err
 	}
 
-	// Raíz B: SIN subagents/ — la ausencia es DATO (H6e), no error.
+	// Root B: WITHOUT subagents/ — the absence is DATA (H6e), not an error.
 	var b [][]byte
 	b = append(b, line(ctxObj(map[string]any{
 		"type": "user", "sessionId": h2RootB,
@@ -378,15 +379,15 @@ func writeH2() error {
 	return writeJSONL(filepath.Join(dir, h2RootB+".jsonl"), b, false, false, nil)
 }
 
-// --- caso H2-sessionId: sessionId de las líneas del subagente ≠ uuid del
-// dir (copias/reanudaciones del transcript): la identidad sale del LAYOUT
-// H2 (uuid del dir padre), JAMÁS de la línea ---
+// --- case H2-sessionId: the subagent lines' sessionId ≠ the dir uuid
+// (transcript copies/resumes): the identity comes from the H2 LAYOUT
+// (parent dir uuid), NEVER from the line ---
 
 func writeH2SessionIdAjeno() error {
 	dir := filepath.Join(outRoot, "h2-sessionid-ajeno")
 
-	// Raíz: TODAS sus líneas llevan sessionId = uuid del archivo (lo normal);
-	// spawn del subagente con el vínculo VERIFICADO (toolUseResult.agentId).
+	// Root: ALL its lines carry sessionId = the file's uuid (the normal
+	// case); subagent spawn with the VERIFIED link (toolUseResult.agentId).
 	var r [][]byte
 	r = append(r, line(ctxObj(map[string]any{
 		"type": "user", "sessionId": h2Mentiroso,
@@ -409,9 +410,9 @@ func writeH2SessionIdAjeno() error {
 		return err
 	}
 
-	// Subagente bajo el dir <h2Mentiroso>/subagents/: SUS líneas llevan un
-	// sessionId DISTINTO al uuid del dir (copia/reanudación del transcript).
-	// La identidad NO lo usa: el id-nativo es '<uuid-del-dir>/<agentId>'.
+	// Subagent under the dir <h2Mentiroso>/subagents/: ITS lines carry a
+	// sessionId DIFFERENT from the dir uuid (transcript copy/resume).
+	// Identity does NOT use it: the native id is '<dir-uuid>/<agentId>'.
 	var s [][]byte
 	s = append(s, line(ctxObj(map[string]any{
 		"type": "user", "sessionId": h2Ajeno, "agentId": agentC, "isSidechain": true, "sourceToolAssistantUUID": nil,
@@ -426,22 +427,22 @@ func writeH2SessionIdAjeno() error {
 	return writeJSONL(filepath.Join(dir, h2Mentiroso, "subagents", "agent-"+agentC+".jsonl"), s, false, false, nil)
 }
 
-// --- caso R13: robustez del parser JSONL (BOM/CRLF/gigante/malformada/
-// truncada/unknown/non-transcripts) + canario D1 ---
+// --- case R13: JSONL parser robustness (BOM/CRLF/giant/malformed/
+// truncated/unknown/non-transcripts) + D1 canary ---
 
 func writeR13() error {
 	dir := filepath.Join(outRoot, "r13-robustez")
 	var lines [][]byte
 
-	// 1) Prompt humano con marcadores en el CONTENT (jamás extraído, §6.2):
-	// el canario barre que NADA sobreviva al pipeline.
+	// 1) Human prompt with markers in the CONTENT (never extracted, §6.2):
+	// the canary sweeps that NOTHING survives the pipeline.
 	u := ctxObj(map[string]any{
 		"type": "user", "sessionId": r13UUID, "cwd": markerCWD, "gitBranch": markerGit,
 		"message": map[string]any{"role": "user", "content": "Revisa esto: " + markerPrompt + " y escribe a " + markerMail},
 	})
 	lines = append(lines, line(u))
 
-	// 2) Turno msg_01 con texto con marcadores (content — jamás extraído).
+	// 2) Turn msg_01 with text containing markers (content — never extracted).
 	o := assistantObj(map[string]any{"uuid": "u-r1", "sessionId": r13UUID})
 	msg := o["message"].(map[string]any)
 	msg["id"] = "msg_r1"
@@ -449,7 +450,7 @@ func writeR13() error {
 	msg["usage"] = usageObj(150, 40, 800, 300)
 	lines = append(lines, line(o))
 
-	// 3) tool_result con secreto en toolUseResult.stdout (jamás extraído).
+	// 3) tool_result with a secret in toolUseResult.stdout (never extracted).
 	lines = append(lines, line(ctxObj(map[string]any{
 		"type": "user", "sessionId": r13UUID,
 		"message": map[string]any{"role": "user", "content": []any{
@@ -458,8 +459,8 @@ func writeR13() error {
 		"toolUseResult": map[string]any{"stdout": "token: " + markerPass, "exitCode": 0},
 	})))
 
-	// 4) LÍNEA GIGANTE (~600 KB con contenido ficticio dentro — R13a: el
-	// parser NUNCA carga el archivo entero; solo la línea actual).
+	// 4) GIANT LINE (~600 KB with fictional content inside — R13a: the
+	// parser NEVER loads the whole file; only the current line).
 	giant := assistantObj(map[string]any{"uuid": "u-r2", "sessionId": r13UUID})
 	msg = giant["message"].(map[string]any)
 	msg["id"] = "msg_r2"
@@ -467,18 +468,18 @@ func writeR13() error {
 	msg["usage"] = usageObj(200, 60, 900, 350)
 	lines = append(lines, line(giant))
 
-	// 5) LÍNEA MALFORMADA con SECRETOS FALSOS (canario D1, §9.2): el parseo
-	// falla y el error registra offset+hash, JAMÁS la línea cruda.
+	// 5) MALFORMED LINE with FAKE SECRETS (D1 canary, §9.2): parsing fails
+	// and the error records offset+hash, NEVER the raw line.
 	malformed := []byte(`{"type":"user","api_key":"` + markerSK + `","password":"` + markerPass + `","note":"`)
 	lines = append(lines, malformed)
 
-	// 6) Tipo de entrada DESCONOCIDO (H5: inflar unknown_lines; insumo de
-	// schema_drift — no está en known_discarded).
+	// 6) UNKNOWN entry type (H5: inflate unknown_lines; input to
+	// schema_drift — not in known_discarded).
 	lines = append(lines, line(map[string]any{
 		"type": "future-entry-9x", "timestamp": "2026-11-20T10:02:10.000Z", "sessionId": r13UUID,
 	}))
 
-	// 7) Último turno válido (msg_r3).
+	// 7) Last valid turn (msg_r3).
 	o = assistantObj(map[string]any{"uuid": "u-r3", "sessionId": r13UUID})
 	msg = o["message"].(map[string]any)
 	msg["id"] = "msg_r3"
@@ -486,14 +487,14 @@ func writeR13() error {
 	msg["usage"] = usageObj(30, 8, 40, 20)
 	lines = append(lines, line(o))
 
-	// 8) ÚLTIMA LÍNEA TRUNCADA (append concurrente, R13d): SIN terminador.
+	// 8) LAST TRUNCATED LINE (concurrent append, R13d): WITHOUT terminator.
 	tail := []byte(`{"type":"assistant","sessionId":"` + r13UUID + `","message":{"id":"msg_r9","usage":{"input_tokens":999`)
 
 	if err := writeJSONL(filepath.Join(dir, r13UUID+".jsonl"), lines, true, true, tail); err != nil {
 		return err
 	}
 
-	// 9) Non-transcripts en el dir del slug (H6d: tolerados sin alarmar).
+	// 9) Non-transcripts in the slug dir (H6d: tolerated without alarm).
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("notas del proyecto (non-transcript)\n"), 0o644); err != nil {
 		return err
 	}
@@ -501,8 +502,8 @@ func writeR13() error {
 		return err
 	}
 
-	// 10) planted.json del canario D1 (§9.2): los marcadores exactos que el
-	// test barre en la salida del parser, el buffer y los logs.
+	// 10) planted.json of the D1 canary (§9.2): the exact markers that the
+	// test sweeps in the parser output, the buffer and the logs.
 	planted := map[string]any{
 		"doc": "Marcadores falsos sembrados DELIBERADAMENTE en el transcript (§9.2, D1). El canario JSONL barre la salida del parser (samples/attrs/agents/cursors/errores), los bytes crudos del buffer y el log capturado: NINGUNO de estos marcadores puede aparecer. El secreto de la línea malformada jamás se registra (D1: offset+hash, no línea cruda).",
 		"markers": []string{
@@ -514,12 +515,12 @@ func writeR13() error {
 	return os.WriteFile(filepath.Join(dir, "planted.json"), append(b, '\n'), 0o644)
 }
 
-// --- caso resume: el MISMO session-uuid a días de distancia (H5) ---
+// --- case resume: the SAME session-uuid days apart (H5) ---
 
 func writeResume() error {
 	dir := filepath.Join(outRoot, "resume")
 	var lines [][]byte
-	// Día 1 (2026-11-18): turno msg_res1.
+	// Day 1 (2026-11-18): turn msg_res1.
 	u := ctxObj(map[string]any{
 		"type": "user", "sessionId": resumeUUID, "timestamp": "2026-11-18T09:00:00.000Z",
 		"message": map[string]any{"role": "user", "content": "Empieza la migración"},
@@ -532,11 +533,11 @@ func writeResume() error {
 	msg["content"] = []any{textBlock("Migración iniciada")}
 	msg["usage"] = usageObj(110, 35, 600, 250)
 	lines = append(lines, line(o))
-	// Día 2 (2026-12-01, segundos antes del "now" congelado del golden): el
-	// RESUME REABRE el mismo archivo (H5): el JSONL abarca DÍAS; NO hay
-	// entrada de "resultado final" (sin registro terminal: "terminado" =
-	// mtime). El segundo segmento cae dentro del umbral de actividad → la
-	// fuente deriva OK/actividad_reciente (el resto de casos, históricos).
+	// Day 2 (2026-12-01, seconds before the golden's frozen "now"): the
+	// RESUME REOPENS the same file (H5): the JSONL spans DAYS; there is NO
+	// "final result" entry (no terminal record: "finished" = mtime). The
+	// second segment falls inside the activity threshold → the source
+	// derives OK/recent_activity (the other cases are historical).
 	u2 := ctxObj(map[string]any{
 		"type": "user", "sessionId": resumeUUID, "timestamp": "2026-12-01T01:59:30.000Z",
 		"message": map[string]any{"role": "user", "content": "Continúa donde quedó"},

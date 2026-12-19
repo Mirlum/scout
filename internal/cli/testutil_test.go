@@ -4,5 +4,5 @@ package cli
 
 import "time"
 
-// timeNowMS: epoch ms del ahora (epoch-ms del diseño, O7).
+// timeNowMS: now in epoch ms (the design's epoch-ms, O7).
 func timeNowMS() int64 { return time.Now().UnixMilli() }

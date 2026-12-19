@@ -1,13 +1,13 @@
-// Benchmark de la escritura del estado de dedup a la escala del generador
-// §9.4 (1000 fuentes × 1000 turnos; el cap por fuente deja 257 entradas de
-// usage por fuente, ver README "Presupuesto de recursos"): el ALMACÉN es
-// SQLite POR FILAS (Encargo re-acotado 5) y la escritura es INCREMENTAL
-// (dif por fuente — el árbol jamás se materializa, heredando la garantía
-// del Save streaming que reemplaza). El caso medido es la PRIMERA PASADA
-// FRÍA (el estado del parser llega sin prior: upserts de las 257 entradas
-// vivas por fuente tras el cap ≈ 257k filas — el equivalente al Save del
-// formato JSON, que medía 211 ms / 36 MB asignados a esta escala). Con
-// -benchmem reporta los bytes asignados por la pasada.
+// Benchmark for writing the dedup state at the generator's scale (§9.4:
+// 1000 sources × 1000 turns; the per-source cap leaves 257 usage entries per
+// source, see README "Resource budget"): the store is SQLite BY ROWS (Task
+// re-scoped 5) and writing is INCREMENTAL (a diff per source — the full tree
+// is never materialized, inheriting the guarantee of the streaming Save it
+// replaces). The measured case is the FIRST COLD PASS (the parser state
+// arrives without a prior: upserts of the 257 live entries per source after
+// the cap ≈ 257k rows — equivalent to the Save of the JSON format, which
+// measured 211 ms / 36 MB allocated at this scale). With -benchmem it reports
+// the bytes allocated per pass.
 package aggregate
 
 import (
@@ -19,8 +19,8 @@ import (
 	"github.com/mirlum/scout/internal/store"
 )
 
-func BenchmarkDedupIngestEscala94(b *testing.B) {
-	pasada := func() *parse.JSONLScanResult {
+func BenchmarkDedupIngestScale94(b *testing.B) {
+	pass := func() *parse.JSONLScanResult {
 		res := &parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{}}
 		for i := 0; i < 1000; i++ {
 			f := fmt.Sprintf("%08x-0000-4000-8000-%012x.jsonl", i+1, i+1)
@@ -44,12 +44,12 @@ func BenchmarkDedupIngestEscala94(b *testing.B) {
 			b.Fatal(err)
 		}
 		d := NewDedupStateStore(s, "", 512, 0)
-		res := pasada()
+		res := pass()
 		b.StartTimer()
 		d.Ingest(res, nil)
 		b.StopTimer()
 		if d.entries != 1000*257 {
-			b.Fatalf("estado de escala incorrecto: %d entradas, want %d (257 por fuente tras el cap)", d.entries, 1000*257)
+			b.Fatalf("incorrect scale state: %d entries, want %d (257 per source after the cap)", d.entries, 1000*257)
 		}
 		s.Close()
 	}

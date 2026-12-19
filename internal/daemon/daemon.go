@@ -1,19 +1,20 @@
-// Package daemon implementa el ciclo residente (§1.4, §7, §12 paso 4):
+// Package daemon implements the resident cycle (§1.4, §7, §12 step 4):
 //
-//   - lock a nivel de SO sobre <datadir>/daemon.lock con PID + fecha dentro
-//     (flock/LockFileEx, C2 — JAMÁS bloqueo del SQLite; el kernel libera al
-//     morir; fila de respaldo meta.daemon_pid consultable sin lock);
-//   - watcher por DIRECTORIOS con hot set y reconciliación lenta (D9/§2.5);
-//   - corroboración de procesos con gopsutil cada 15 s (D3/A2);
-//   - parsers por fuente con cursor (frontera del paso 3, sin tocar) →
-//     aggregate (deltas §6.1, presupuesto §1.5, cap H1) → store (escritor
-//     único WAL, samples/cursors/sync_outbox/samples_rollup C5);
-//   - señales: shutdown limpio (SIGINT/SIGTERM; en Windows CTRL+C por el
-//     handler de consola); modo one-shot `watch --once` (§7).
+//   - an OS-level lock on <datadir>/daemon.lock with the PID + date inside
+//     (flock/LockFileEx, C2 — NEVER a SQLite lock; the kernel releases it on
+//     death; the fallback row meta.daemon_pid is queryable without the lock);
+//   - a watcher over DIRECTORIES with a hot set and slow reconciliation
+//     (D9/§2.5);
+//   - process corroboration with gopsutil every 15 s (D3/A2);
+//   - per-source parsers with a cursor (the step 3 boundary, untouched) →
+//     aggregate (deltas §6.1, budget §1.5, cap H1) → store (single WAL
+//     writer, samples/cursors/sync_outbox/samples_rollup C5);
+//   - signals: clean shutdown (SIGINT/SIGTERM; on Windows CTRL+C through the
+//     console handler); one-shot mode `watch --once` (§7).
 //
-// stale y daemon_not_running NO se emiten aquí (C1): son evaluación EN
-// LECTURA del paso 5 (status/doctor); el daemon deja meta.daemon_pid y
-// last_reconcile para que la lectura pueda distinguirlos.
+// stale and daemon_not_running are NOT emitted here (C1): they are a READ
+// evaluation of step 5 (status/doctor); the daemon leaves meta.daemon_pid
+// and last_reconcile so the read can tell them apart.
 package daemon
 
 import (
@@ -40,7 +41,7 @@ import (
 	"github.com/mirlum/scout/internal/watcher"
 )
 
-// Daemon es el ciclo residente.
+// Daemon is the resident cycle.
 type Daemon struct {
 	cfg config.Config
 	ps  paths.PathSet
@@ -55,40 +56,61 @@ type Daemon struct {
 	budget    aggregate.Budget
 	baselines map[string]aggregate.Cumulative
 
-	// cursorMu serializa la caché de cursors (§9.4). El daemon es el ÚNICO
-	// escritor de la tabla (C2: un daemon por usuario; la CLI abre el
-	// buffer en solo lectura), así que la caché se carga UNA vez al
-	// arrancar y se actualiza con las filas que el propio daemon escribe.
+	// cursorMu serializes the cursor cache (§9.4). The daemon is the ONLY
+	// writer of the table (C2: one daemon per user; the CLI opens the
+	// buffer read-only), so the cache is loaded ONCE at startup and updated
+	// with the rows that the daemon itself writes.
 	//
-	// El event path necesita el cursor de las fuentes reportadas en CADA
-	// ciclo: leerlos de SQL era el mayor coste de CPU de la tormenta de
-	// eventos (la sentencia se compilaba de nuevo en cada llamada).
+	// The event path needs the cursor of the reported sources in EVERY
+	// cycle: reading them from SQL was the biggest CPU cost of the event
+	// storm (the statement was compiled again on every call).
 	cursorMu sync.Mutex
 	cursors  map[string]store.CursorRow
 
 	// pending: the scans waiting for the debounce window, coalesced per
 	// target (P4). The watcher handler fills them from ITS goroutine; the
 	// debounce timer scans them all in a single pass.
+	//
+	// The QUIET WINDOW (P4): the scan happens when the filesystem activity
+	// PAUSES (debounce ms without events), not when the first event
+	// arrives. pendLast is the time of the NEWEST pending event: the flush
+	// waits until it is older than the window. Under an event storm this
+	// reads each source ONCE per burst instead of once per report (§9.4:
+	// on Windows, opening a file that was just written costs ~8 ms — the
+	// antivirus scan of the fresh write).
+	//
+	// pendFirst is the time of the OLDEST pending event: the MAX-WAIT
+	// (eventMaxWait) bounds how long a reported source waits for its scan
+	// even if the activity NEVER pauses (a storm that lasts minutes). The
+	// event path stays the primary mechanism; the reconciliation is only
+	// the safety net (DESIGN §1.1 principle 2, §6.1).
 	pendMu       sync.Mutex
 	pend         map[string]*scanJob
+	pendFirst    time.Time
+	pendLast     time.Time
 	debounceTime *time.Timer
 
-	// host es el host_id de meta (§5, sync futuro; v1.6: agent_locations.host).
+	// maxWait bounds the delay of the event path (0 = the default). It is a
+	// field so the tests can shorten it; the production value is
+	// eventMaxWait.
+	maxWait time.Duration
+
+	// host is the host_id of meta (§5, future sync; v1.6: agent_locations.host).
 	host string
 
-	// stopMu serializa el cleanup con los escaneos del pipeline en vuelo
-	// (el flush del debounce del consumeEvents, P4): un flush que llega
-	// tarde no puede tocar un store/log ya cerrado y nil-eado por cleanup.
+	// stopMu serializes the cleanup with the pipeline scans in flight
+	// (the debounce flush, P4): a flush that arrives late cannot touch a
+	// store/log already closed and nil-ed by the cleanup.
 	stopMu sync.Mutex
 }
 
 // setHostID escribe meta.host_id SOLO si falta (§5: "host_id en meta", sync
-// futuro; estable por instalación — no se reescribe en cada arranque).
+// future; stable per installation — it is not rewritten on every startup).
 func setHostID(st *store.Store, host string) error {
 	v, err := st.GetMeta("host_id")
 	switch {
 	case err == nil && strings.TrimSpace(v) != "":
-		return nil // ya está: host_id estable (§5)
+		return nil // already there: stable host_id (§5)
 	case err != nil && !errors.Is(err, sql.ErrNoRows):
 		return err
 	}
@@ -97,14 +119,14 @@ func setHostID(st *store.Store, host string) error {
 
 // Options parametriza Run (test y CLI).
 type Options struct {
-	Once   bool           // `watch --once`: un ciclo y sale (§7)
-	Config *config.Config // nil = defaults del diseño
-	Paths  *paths.PathSet // nil = resolución real del entorno
+	Once   bool           // `watch --once`: one cycle and out (§7)
+	Config *config.Config // nil = design defaults
+	Paths  *paths.PathSet // nil = real resolution of the environment
 	Log    *logging.Sink  // nil = sink propio en <datadir>/scout.log
 }
 
-// Run corre el daemon (residente u one-shot). El error de doble arranque es
-// ErrDaemonEnUso con mensaje claro (§1.4 coexistencia).
+// Run runs the daemon (resident or one-shot). The double-start error is
+// ErrDaemonEnUso with a clear message (§1.4 coexistence).
 func Run(ctx context.Context, opts Options) error {
 	cfg := config.Defaults()
 	if opts.Config != nil {
@@ -149,7 +171,7 @@ func Run(ctx context.Context, opts Options) error {
 		CriticalCost:   cfg.Thresholds.CostCriticalUSD,
 	}
 
-	// Lock a nivel de SO (C2): falla CLARO si otro daemon lo tiene.
+	// OS-level lock (C2): it fails CLEARLY if another daemon holds it.
 	l, err := acquireLock(ps.DaemonLock)
 	if err != nil {
 		sink.Close()
@@ -158,20 +180,20 @@ func Run(ctx context.Context, opts Options) error {
 	d.lock = l
 	log.Info("daemon: lock tomado", "lock", ps.DaemonLock)
 
-	// Buffer SQLite (escritor único, WAL, D5/C2).
+	// SQLite buffer (single writer, WAL, D5/C2).
 	st, err := store.Open(ps.Buffer, store.ModeWriter)
 	if err != nil {
 		d.cleanup()
 		return fmt.Errorf("daemon: %w", err)
 	}
 	d.store = st
-	// meta.daemon_pid: fila de respaldo consultable SIN lock (C2/§1.4).
+	// meta.daemon_pid: fallback row queryable WITHOUT the lock (C2/§1.4).
 	if err := st.SetMeta("daemon_pid", fmt.Sprint(os.Getpid())); err != nil {
 		d.cleanup()
 		return fmt.Errorf("daemon: meta.daemon_pid: %w", err)
 	}
 
-	// Clave local de hash (§6.2, ADR-0009): se crea en el primer arranque.
+	// Local hash key (§6.2, ADR-0009): created on the first startup.
 	key, err := redact.LoadOrCreate(ps.HashKey)
 	if err != nil {
 		d.cleanup()
@@ -184,7 +206,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	// meta.host_id (§5, sync futuro; v1.6 lo usa agent_locations.host):
-	// hostname del OS, escrito SOLO si falta (estable p/ §11).
+	// OS hostname, written ONLY if missing (stable for §11).
 	host, err := os.Hostname()
 	if err != nil || strings.TrimSpace(host) == "" {
 		host = "unknown-host" // agent_locations.exige host NOT NULL (§5 v1.6)
@@ -199,8 +221,8 @@ func Run(ctx context.Context, opts Options) error {
 		return fmt.Errorf("daemon: leyendo meta.host_id: %w", err)
 	}
 
-	// Pipelines por harness (manifiestos embebidos + manifests.d, ADR-0007):
-	// los umbrales del contrato de estados llegan de config (§7).
+	// Pipelines per harness (embedded manifests + manifests.d, ADR-0007):
+	// the thresholds of the state contract come from the config (§7).
 	pl, errs, err := buildPipelines(ps, key, parseThresholdsOf(cfg))
 	if err != nil {
 		d.cleanup()
@@ -208,41 +230,41 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	d.pipelines = pl
 	for file, e := range errs {
-		// Un manifiesto inválido deshabilita SOLO ese harness (§3.1).
-		log.Error("daemon: manifiesto inválido — harness deshabilitado", "archivo", file, "err", e.Error())
+		// An invalid manifest disables ONLY that harness (§3.1).
+		log.Error("daemon: invalid manifest — harness disabled", "file", file, "err", e.Error())
 	}
 	if len(d.pipelines) == 0 {
-		log.Warn("daemon: ningún harness con datos para este OS (doctor lo reporta, paso 5)")
+		log.Warn("daemon: no harness with data for this OS (doctor reports it, step 5)")
 	}
 
-	// Encargo 7/I5: la normalización de la entrada del hash (winpath) puede
-	// cambiar la clave de cursors de una fuente conocida — la fila heredada
-	// se limpia (el cursor se re-deriva en el primer ciclo sin pérdida).
+	// Task 7/I5: the normalization of the hash input (winpath) can
+	// change the cursor key of a known source — the inherited row
+	// is cleaned up (the cursor is re-derived in the first cycle without loss).
 	if err := limpiarCursorsHeredados(st, d.pipelines, key); err != nil {
-		log.Warn("daemon: limpieza de cursors heredados falló (los rowids se re-derivan igual)", "err", err.Error())
+		log.Warn("daemon: legacy cursors cleanup failed (rowids are re-derived anyway)", "err", err.Error())
 	}
 
-	// Estado de dedup persistido POR FILAS en el buffer (H1, §5 v1.5 —
-	// Encargo re-acotado 5; ya no parser_state.json) con cap por fuente y
-	// cap GLOBAL a escala Store (v1.5 §9.4). Load migra el JSON legado si
-	// existe; la carga del estado es POR DEMANDA (State por fuente en el
-	// ciclo — O(estado activo), no O(histórico)).
+	// Dedup state persisted BY ROWS in the buffer (H1, §5 v1.5 —
+	// Task re-scoped 5; no longer parser_state.json) with a per-source cap and
+	// a GLOBAL cap at Store scale (v1.5 §9.4). Load migrates the legacy JSON if
+	// it exists; the state load is ON DEMAND (State per source in the
+	// cycle — O(active state), not O(history)).
 	dedup := aggregate.NewDedupStateStore(st, filepath.Join(ps.Datadir, "parser_state.json"),
 		cfg.Aggregate.DedupStateCap, cfg.Aggregate.DedupStateTotalCap)
 	descartado, err := dedup.Load()
 	if err != nil {
-		log.Warn(err.Error()) // estado corrupto → reconstrucción desde cursores
+		log.Warn(err.Error()) // corrupt state → rebuild from cursors
 	}
 	if descartado {
-		// Formato v1 legado (claves rel del parser, defecto del paso 4):
-		// descartado al cargar — el usuario debe saber que la primera
-		// corrida tras actualizar re-deriva los acumulados (§6.2: solo la
-		// decisión, jamás contenido).
-		log.Warn("daemon: estado de dedup v1 descartado — los acumulados de sesión se re-derivarán en la próxima pasada")
+		// Legacy v1 format (the parser's rel keys, step 4 defect):
+		// discarded on load — the user must know that the first
+		// run after the update re-derives the accumulated values (§6.2: only the
+		// decision, never content).
+		log.Warn("daemon: discarded v1 dedup state — the session accumulations are re-derived on the next pass")
 	}
 	d.dedup = dedup
 
-	// Watcher por DIRECTORIOS (D9) con hot set + reconciliación (§2.5).
+	// Watcher over DIRECTORIES (D9) with hot set + reconciliation (§2.5).
 	roots := watcherRoots(d.pipelines)
 	w, err := watcher.New(watcher.Config{
 		HotWindow:         cfg.Watcher.HotWindow.D(),
@@ -255,12 +277,12 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	d.watcher = w
 
-	// Primer ciclo inmediato (one-shot: ÚNICO ciclo).
-	if err := d.ciclo(ctx, time.Now()); err != nil {
-		log.Error("daemon: primer ciclo con error", "err", err.Error())
+	// Immediate first cycle (one-shot: a SINGLE cycle).
+	if err := d.runCycle(ctx, time.Now()); err != nil {
+		log.Error("daemon: first cycle failed", "err", err.Error())
 	}
 	if opts.Once {
-		log.Info("daemon: ciclo one-shot terminado")
+		log.Info("daemon: one-shot cycle finished")
 		d.cleanup()
 		return nil
 	}
@@ -276,22 +298,22 @@ func Run(ctx context.Context, opts Options) error {
 		d.conRecover("watcher event handler", func() { d.onWatcherEvent(ctx, ev) })
 	})
 	w.Start(ctx)
-	// Ritmo EVENTO-dirigido (§1.1 principio 2): actividad del FS → escaneo
-	// inmediato de la fuente afectada; el tick de reconciliación queda como
-	// red de seguridad (D2), no como mecanismo primario.
-	// Encargo 6 (revisión): con recover del pánico — el defer de main NO
-	// corre para un goroutine (panicDeGoroutine: política §6.2 + exit 70).
+	// The EVENT-driven pace (§1.1 principle 2): filesystem activity → an
+	// immediate scan of the affected source; the reconciliation tick stays as
+	// the safety net (D2), not as the primary mechanism.
+	// Task 6 (revision): with the panic recover — the defer of main does NOT
+	// run for a goroutine (panicDeGoroutine: policy §6.2 + exit 70).
 	go d.conRecover("watcher events", func() { d.eventBridge(ctx) })
 
-	// Señales: shutdown limpio (SIGINT/SIGTERM; Windows: CTRL+C por consola).
+	// Signals: clean shutdown (SIGINT/SIGTERM; Windows: CTRL+C from the console).
 	ctx, cancel := context.WithCancel(ctx)
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	go d.conRecover("señales", func() {
+	go d.conRecover("signals", func() {
 		select {
 		case <-sigs:
-			log.Info("daemon: señal recibida — shutdown limpio (§7)")
+			log.Info("daemon: signal received — clean shutdown (§7)")
 			cancel()
 		case <-ctx.Done():
 		}
@@ -306,7 +328,7 @@ func Run(ctx context.Context, opts Options) error {
 	return nil
 }
 
-// tickers del ciclo residente (§6.1: ritmo dirigido por eventos + tick lento).
+// tickers of the resident cycle (§6.1: event-driven pace + slow tick).
 type tickers struct {
 	reconcile  *time.Ticker
 	procs      *time.Ticker
@@ -316,12 +338,12 @@ type tickers struct {
 
 func (d *Daemon) startTickers(ctx context.Context) *tickers {
 	t := &tickers{}
-	// Encargo 6 (revisión): cada ticker corre en su PROPIA pila — el
-	// goroutine lleva recover del pánico (conRecover → panicDeGoroutine:
-	// política §6.2 + exit 70); el defer de main no lo cubre.
-	run := func(nombre string, interval time.Duration, fn func()) *time.Ticker {
+	// Task 6 (revision): each ticker runs on its OWN stack — the
+	// goroutine carries the panic recover (conRecover → panicDeGoroutine:
+	// policy §6.2 + exit 70); the defer of main does not cover it.
+	run := func(name string, interval time.Duration, fn func()) *time.Ticker {
 		tk := time.NewTicker(interval)
-		go d.conRecover("ticker "+nombre, func() {
+		go d.conRecover("ticker "+name, func() {
 			for {
 				select {
 				case <-ctx.Done():
@@ -333,32 +355,32 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 		})
 		return tk
 	}
-	// conStop aplica el MISMO patrón de escanearPendientes (stopMu): un tick
-	// que llega tarde al shutdown no puede tocar un store/log ya cerrado y
-	// nil-eado por cleanup (regresión del panico intermitente en el ticker de
-	// reconciliación; los escaneos por evento ya estaban serializados, §1.4).
+	// conStop applies the SAME pattern as scanPending (stopMu): a tick
+	// that arrives late to the shutdown cannot touch a store/log already closed
+	// and nil-ed by the cleanup (the regression of the intermittent panic in
+	// the reconciliation ticker; the event scans were already serialized, §1.4).
 	conStop := func(fn func()) {
 		d.stopMu.Lock()
 		defer d.stopMu.Unlock()
 		if d.store == nil || d.log == nil {
-			return // cleanup ya pasó: nada que hacer (el kernel libera el lock)
+			return // cleanup already ran: nothing to do (the kernel releases the lock)
 		}
 		fn()
 	}
-	// Reconciliación lenta (D2/§2.5): el watcher ya la corre internamente si
-	// está activada; el daemon la complementa con un ciclo COMPLETO (los
-	// estados se recalculan con el "ahora": tick de degradación, §6.1).
+	// Slow reconciliation (D2/§2.5): the watcher already runs it internally if
+	// it is enabled; the daemon complements it with a COMPLETE cycle (the
+	// states are recalculated with the "now": degradation tick, §6.1).
 	if d.cfg.Watcher.ReconcileEnabled {
-		t.reconcile = run("reconciliación", d.cfg.Watcher.ReconcileInterval.D(), func() {
+		t.reconcile = run("reconciliation", d.cfg.Watcher.ReconcileInterval.D(), func() {
 			conStop(func() {
-				if err := d.ciclo(ctx, time.Now()); err != nil {
-					d.log.Logger().Error("daemon: ciclo de reconciliación con error", "err", err.Error())
+				if err := d.runCycle(ctx, time.Now()); err != nil {
+					d.log.Logger().Error("daemon: reconciliation cycle failed", "err", err.Error())
 				}
 			})
 		})
 	}
-	// Corroboración de procesos (D3/A2: default 15 s, nivel de HARNESS).
-	t.procs = run("procesos", d.cfg.Process.Interval.D(), func() {
+	// Process corroboration (D3/A2: default 15 s, HARNESS level).
+	t.procs = run("processes", d.cfg.Process.Interval.D(), func() {
 		conStop(func() {
 			hs := make([]string, 0, len(d.pipelines))
 			for _, hp := range d.pipelines {
@@ -366,27 +388,27 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 			}
 			res, err := watcher.ProbeProcesses(ctx, hs)
 			if err != nil {
-				d.log.Logger().Debug("daemon: muestreo de procesos con error (best-effort, A2)", "err", err.Error())
+				d.log.Logger().Debug("daemon: process sampling failed (best-effort, A2)", "err", err.Error())
 				return
 			}
 			for h, hp := range res {
-				// A2/R12: corroboración por HARNESS garantizada; la asociación
-				// por sesión solo si el cwd es legible (doctor lo reporta, paso 5).
-				d.log.Logger().Debug("daemon: corroboración de procesos", "harness", h,
+				// A2/R12: corroboration by HARNESS guaranteed; the association
+				// per session only if the cwd is readable (doctor reports it, step 5).
+				d.log.Logger().Debug("daemon: process corroboration", "harness", h,
 					"procs", hp.Procs, "cwds_legibles", hp.WithCWD,
-					"asociacion_por_sesion", hp.SessionCWDAvailable())
+					"session_cwd_available", hp.SessionCWDAvailable())
 			}
 		})
 	})
-	// Compactación/retención (C5/§5): comprobación por tick; corre al vencer
+	// Compaction/retention (C5/§5): checked per tick; it runs when it is due
 	// compact_interval o al superar max_raw_rows.
 	var lastCompact time.Time
-	t.compact = run("compactación", time.Hour, func() {
+	t.compact = run("compaction", time.Hour, func() {
 		conStop(func() {
 			d.compactSiToca(ctx, &lastCompact)
 		})
 	})
-	// WAL checkpoint del buffer PROPIO (§5: 60 s; jamás sobre BDs de
+	// WAL checkpoint of the OWN buffer (§5: 60 s; NEVER over the DBs of
 	// harnesses, §3.1 c).
 	t.checkpoint = run("checkpoint", 60*time.Second, func() {
 		conStop(func() {
@@ -412,7 +434,7 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 // OS thread, and under an event storm that wake-up was the biggest CPU item
 // of the daemon (§9.4/R9).
 func (d *Daemon) onWatcherEvent(ctx context.Context, ev watcher.Event) {
-	j, ok := d.jobDeEvento(ev)
+	j, ok := d.eventJob(ev)
 	if !ok {
 		return
 	}
@@ -420,35 +442,176 @@ func (d *Daemon) onWatcherEvent(ctx context.Context, ev watcher.Event) {
 	if d.pend == nil {
 		d.pend = map[string]*scanJob{}
 	}
+	wasEmpty := len(d.pend) == 0
 	if prev, ok := d.pend[j.key]; ok {
 		// Same target: the reported sources are ACCUMULATED (the coalesced
-		// scan covers all of them), not replaced.
-		prev.addFiles(j)
+		// scan covers all of them), not replaced. The file is added DIRECTLY
+		// to the pending job: the per-event map of eventJob was an
+		// allocation per event (the storm's garbage, §9.4 budget).
+		switch {
+		case j.whole:
+			prev.whole = true
+			prev.files = nil
+		case !prev.whole && ev.File != "":
+			if prev.files == nil {
+				prev.files = map[string]struct{}{}
+			}
+			prev.files[ev.File] = struct{}{}
+		}
 	} else {
 		job := j
+		if !j.whole && ev.File != "" {
+			job.files = map[string]struct{}{ev.File: {}}
+		}
 		d.pend[j.key] = &job
 	}
-	// The FIRST event arms the timer; the ones that arrive inside the
-	// window only accumulate the target (coalescing, P4).
-	if d.cfg.Watcher.Debounce.D() > 0 && d.debounceTime == nil {
-		d.debounceTime = time.AfterFunc(d.cfg.Watcher.Debounce.D(), func() { d.flushPending(ctx) })
+	// The QUIET WINDOW (P4): every event RE-ARMS the timer for the whole
+	// debounce window. The scan happens when the filesystem activity PAUSES
+	// (the window closes), not when the first event arrives.
+	//
+	// WHY the quiet window and not a leading one (§9.4 budget): under an
+	// event storm the same source is reported over and over (the writer
+	// appends to it again and again). With a leading window the daemon
+	// re-opens and re-reads that source on EVERY report — and on Windows
+	// opening a file that was just written costs ~8 ms (the antivirus /
+	// minifilter scan of the fresh write: measured on windows/amd64,
+	// ~640 us of CPU charged to the daemon). With the quiet window the
+	// source is read ONCE per burst: the storm scenario (50 writes/s over
+	// 1000 sources) went from 6000 opens to 1000 — six times less work,
+	// with the same data (the cursor advances over all the appended bytes
+	// in the single read).
+	//
+	// A storm that NEVER pauses is covered by the MAX-WAIT (eventMaxWait):
+	// the scan happens anyway when the OLDEST pending source has waited
+	// too long. Without it the event path would starve under sustained
+	// activity and only the slow reconciliation would pick the data up —
+	// the reconciliation is the safety net, not the primary mechanism
+	// (DESIGN §1.1 principle 2).
+	now := time.Now()
+	if wasEmpty {
+		d.pendFirst = now
 	}
+	d.pendLast = now
+	immediate := d.armDebounceLocked(ctx)
 	d.pendMu.Unlock()
+	if immediate {
+		// The debounce is disabled: one scan per event (the historical
+		// behaviour). The flush runs OUTSIDE the lock.
+		d.flushPending(ctx)
+	}
 }
 
-// flushPending scans EVERYTHING pending (the debounce window, P4).
+// eventMaxWait is the MAXIMUM delay of the event path: a reported source is
+// scanned at most this long after the report, even if the filesystem activity
+// never pauses (a storm that lasts minutes).
+//
+// WHY a bound and not only the quiet window (§9.4 budget): the quiet window
+// alone starves the event path under sustained activity — the sources pile
+// up until the activity pauses. With the bound the daemon keeps the event
+// path as the PRIMARY mechanism (DESIGN §1.1 principle 2: "events first",
+// the reconciliation is only the low-frequency safety net) and the CPU stays
+// inside the budget: the storm scenario (50 writes/s over 1000 sources)
+// spends 1000 file opens per bound, not one per report.
+//
+// The value matches the default reconciliation interval (60 s): the data of
+// a source is never more than one reconciliation period old.
+const eventMaxWait = 60 * time.Second
+
+// maxWaitOf returns the maximum delay of the event path (the default when
+// the field is not set).
+func (d *Daemon) maxWaitOf() time.Duration {
+	if d.maxWait > 0 {
+		return d.maxWait
+	}
+	return eventMaxWait
+}
+
+// armDebounceLocked (re)arms the quiet-window timer. The caller holds
+// pendMu.
+//
+// The timer fires at the FIRST of the two deadlines:
+//
+//   - the QUIET WINDOW: the activity paused (debounce ms without events);
+//   - the MAX-WAIT: the oldest pending source has waited too long.
+//
+// It returns true when the pending jobs must be scanned IMMEDIATELY (the
+// debounce is disabled): the caller unlocks before flushing.
+func (d *Daemon) armDebounceLocked(ctx context.Context) bool {
+	debounce := d.cfg.Watcher.Debounce.D()
+	if debounce <= 0 {
+		// No debounce: one scan per event (the historical behaviour).
+		d.debounceTime = nil
+		return true
+	}
+	wait := debounce
+	if left := d.maxWaitOf() - time.Since(d.pendFirst); left < wait {
+		wait = left
+	}
+	if wait <= 0 {
+		// The max-wait is already exhausted: scan now.
+		d.debounceTime = nil
+		return true
+	}
+	if d.debounceTime == nil {
+		d.debounceTime = time.AfterFunc(wait, func() { d.flushPending(ctx) })
+		return false
+	}
+	// Reset re-arms the timer for the deadline measured from NOW.
+	// If the callback is already running, Go schedules it again: the
+	// callback is idempotent (it takes the pending jobs under the lock),
+	// so a double invocation is harmless.
+	d.debounceTime.Reset(wait)
+	return false
+}
+
+// flushPending scans the pending jobs WHEN the filesystem activity pauses OR
+// when the max-wait expires.
+//
+// If the newest event is younger than the debounce window AND the oldest
+// pending source has not waited long enough, the activity has NOT paused
+// yet: the jobs stay pending and the timer is re-armed for the first of the
+// two deadlines. Nothing is lost — the sources keep accumulating and the
+// next window scans them all at once.
 func (d *Daemon) flushPending(ctx context.Context) {
+	now := time.Now()
+	debounce := d.cfg.Watcher.Debounce.D()
 	d.pendMu.Lock()
+	if len(d.pend) == 0 {
+		d.debounceTime = nil
+		d.pendMu.Unlock()
+		return
+	}
+	var quietLeft time.Duration
+	if debounce > 0 {
+		quietLeft = debounce - now.Sub(d.pendLast)
+	}
+	maxLeft := d.maxWaitOf() - now.Sub(d.pendFirst)
+	if quietLeft > 0 && maxLeft > 0 {
+		// Neither deadline has expired: wait for the first of the two
+		// (the pending jobs keep accumulating).
+		wait := quietLeft
+		if maxLeft < wait {
+			wait = maxLeft
+		}
+		if d.debounceTime == nil {
+			d.debounceTime = time.AfterFunc(wait, func() { d.flushPending(ctx) })
+		} else {
+			d.debounceTime.Reset(wait)
+		}
+		d.pendMu.Unlock()
+		return
+	}
 	jobs := d.pend
 	d.pend = map[string]*scanJob{}
+	d.pendFirst = time.Time{}
 	d.debounceTime = nil
 	d.pendMu.Unlock()
-	// El callback del AfterFunc corre en SU PROPIA pila (creada por el
-	// runtime): mismo recover que el resto de goroutines de larga vida
-	// (Encargo 6, revisión) — el escaneo del flush es donde ocurrió la
-	// regresión del pánico intermitente que motivó stopMu.
-	d.conRecover("flush del debounce (escaneo por evento)", func() {
-		d.escanearPendientes(ctx, jobs)
+	// The AfterFunc callback runs on its OWN stack (created by the
+	// runtime): the same recover as the rest of the long-lived goroutines
+	// (Task 6, revision) — the flush scan is where the
+	// intermittent panic regression that motivated stopMu happened.
+	d.conRecover("debounce flush (event scan)", func() {
+		d.scanPending(ctx, jobs)
 	})
 }
 
@@ -467,7 +630,7 @@ func (d *Daemon) eventBridge(ctx context.Context) {
 	<-ctx.Done()
 }
 
-// scanJob es un escaneo pendiente (coalescido por target, P4).
+// scanJob is a pending scan (coalesced per target, P4).
 type scanJob struct {
 	hp     *harnessPipeline
 	target string // dir de slug (jsonl) o root (sqlite)
@@ -481,26 +644,10 @@ type scanJob struct {
 	whole bool
 }
 
-// addFiles merges the sources of another job of the same target: a job
-// that needs the whole target wins over the per-file ones.
-func (j *scanJob) addFiles(o scanJob) {
-	if o.whole {
-		j.whole = true
-		j.files = nil
-		return
-	}
-	if j.whole || o.files == nil {
-		return
-	}
-	for f := range o.files {
-		j.files[f] = struct{}{}
-	}
-}
-
-// jobDeEvento traduce un evento del watcher al escaneo pendiente equivalente
-// (SOLO la fuente afectada, §1.2 flujo 1): el root vigilado + rel = dir de
-// slug de PRIMER nivel para jsonl, el root mismo para sqlite.
-func (d *Daemon) jobDeEvento(ev watcher.Event) (scanJob, bool) {
+// eventJob translates a watcher event into the equivalent pending scan
+// (ONLY the affected source, §1.2 flow 1): the watched root + rel = the
+// first-level slug dir for jsonl, the root itself for sqlite.
+func (d *Daemon) eventJob(ev watcher.Event) (scanJob, bool) {
 	var hp *harnessPipeline
 	for _, cand := range d.pipelines {
 		for _, root := range cand.roots {
@@ -516,33 +663,31 @@ func (d *Daemon) jobDeEvento(ev watcher.Event) (scanJob, bool) {
 	case parse.StrategyJSONLLineSchema:
 		slugDir := ev.Root
 		if ev.Rel != "" {
-			// Defensa en profundidad (R1): SOLO targets de PRIMER nivel. Un
-			// rel anidado (≥2 segmentos, p. ej. <uuid>/subagents) NO es un
-			// dir de slug: escanearlo como tal crearía la fuente fantasma
-			// hash("subagents")/… con doble conteo de subagentes. El parser
-			// explora DENTRO del dir de slug (incluye subagents/, H2).
+			// Defense in depth (R1): ONLY first-level targets. A
+			// nested rel (>=2 segments, e.g. <uuid>/subagents) is NOT a
+			// slug dir: scanning it as such would create the phantom source
+			// hash("subagents")/… with a double count of the subagents. The parser
+			// explores INSIDE the slug dir (including subagents/, H2).
 			if strings.Contains(ev.Rel, "/") {
 				return scanJob{}, false
 			}
 			slugDir = filepath.Join(ev.Root, filepath.FromSlash(ev.Rel))
 		}
 		if ev.Kind == watcher.OpRemove {
-			// La fuente puede haber DESAPARECIDO (rotación): el stat lo
-			// detecta y la reconciliación la olvida (D9). El stat SOLO se
-			// hace para las REMOCIONES: en una escritura el dir existe (el
-			// watcher acaba de ver un evento dentro) y el stat por evento
-			// era una syscall de más en el camino caliente de la tormenta
+			// The source may have DISAPPEARED (rotation): the stat detects it
+			// and the reconciliation forgets it (D9). The stat is ONLY done for
+			// the REMOVALS: on a write the dir exists (the
+			// watcher has just seen an event inside it) and the per-event stat
+			// was an extra syscall on the hot path of the storm
 			// (§9.4).
 			if st, serr := os.Stat(slugDir); serr != nil || !st.IsDir() {
 				return scanJob{}, false
 			}
 		}
 		j := scanJob{hp: hp, target: slugDir, key: hp.man.Harness + "\x00" + slugDir}
-		if ev.File != "" {
-			j.files = map[string]struct{}{ev.File: {}}
-		} else {
-			// El evento es del DIRECTORIO (nuevo/eliminado) o de la
-			// reconciliación: hay que escanear el target COMPLETO.
+		if ev.File == "" {
+			// The event is of the DIRECTORY (new/removed) or of the
+			// reconciliation: the COMPLETE target must be scanned.
 			j.whole = true
 		}
 		return j, true
@@ -553,16 +698,16 @@ func (d *Daemon) jobDeEvento(ev watcher.Event) (scanJob, bool) {
 	}
 }
 
-// escanearPendientes ejecuta los escaneos coalescidos de un flush. Se
-// serializa con el cleanup (stopMu): un flush que llega tarde al shutdown
-// termina ANTES de que cleanup cierre y nil-ee el store/log.
-func (d *Daemon) escanearPendientes(ctx context.Context, jobs map[string]*scanJob) {
+// scanPending runs the coalesced scans of a flush. It
+// serializes with the cleanup (stopMu): a flush that arrives late to the shutdown
+// finishes BEFORE the cleanup closes and nil-s the store/log.
+func (d *Daemon) scanPending(ctx context.Context, jobs map[string]*scanJob) {
 	d.stopMu.Lock()
 	defer d.stopMu.Unlock()
 	if d.store == nil {
-		// El shutdown ya pasó (cleanup): los pendientes quedan cubiertos por
-		// la reconciliación del próximo arranque (D2) — no tocar un store
-		// cerrado.
+		// The shutdown already happened (cleanup): the pending ones are covered by
+		// the reconciliation of the next startup (D2) — do not touch a closed
+		// store.
 		return
 	}
 	for _, j := range jobs {
@@ -581,12 +726,12 @@ func (d *Daemon) escanearPendientes(ctx context.Context, jobs map[string]*scanJo
 					continue // nothing reported: nothing to scan
 				}
 			}
-			_, err = d.cicloJSONLTarget(ctx, j.hp, j.target, now, true, solo)
+			_, err = d.jsonlTargetCycle(ctx, j.hp, j.target, now, true, solo)
 		case parse.StrategySQLiteTableScan:
-			_, err = d.cicloSQLiteTarget(ctx, j.hp, j.target, now)
+			_, err = d.sqliteTargetCycle(ctx, j.hp, j.target, now)
 		}
 		if err != nil {
-			d.log.Logger().Debug("daemon: escaneo por evento con error (reintento por reconciliación)",
+			d.log.Logger().Debug("daemon: event scan failed (retry via reconciliation)",
 				"harness", j.hp.man.Harness, "err", err.Error())
 		}
 	}
@@ -605,7 +750,7 @@ func sortedFiles(files map[string]struct{}) []string {
 	return out
 }
 
-// compactSiToca ejecuta la compactación cuando toca (§5: nocturna o por
+// compactSiToca runs the compaction when it is due (§5: nightly or by
 // filas).
 func (d *Daemon) compactSiToca(ctx context.Context, last *time.Time) {
 	now := time.Now()
@@ -623,11 +768,11 @@ func (d *Daemon) compactSiToca(ctx context.Context, last *time.Time) {
 		DiskCapMB:     d.cfg.Retention.DiskCapMB,
 	})
 	if err != nil {
-		d.log.Logger().Error("daemon: compactación con error", "err", err.Error())
+		d.log.Logger().Error("daemon: compaction failed", "err", err.Error())
 		return
 	}
 	*last = now
-	d.log.Logger().Info("daemon: compactación", "buckets", st.RolledBuckets, "crudo_borrado", st.DeletedRaw,
+	d.log.Logger().Info("daemon: compaction", "buckets", st.RolledBuckets, "raw_deleted", st.DeletedRaw,
 		"rollup_borrado", st.DeletedRollup, "agents_podados", st.PrunedAgents,
 		"outbox_recortado", st.TrimmedOutbox, "agresiva", st.Aggressive)
 }
@@ -643,9 +788,9 @@ func stopTickers(t *tickers) {
 	}
 }
 
-// cleanup libera TODO en orden inverso (watcher → store → lock → log). El
-// lock del kernel ya está liberado si el proceso murió (C2). stopMu espera a
-// que terminen los escaneos del pipeline en vuelo (flush del debounce, P4).
+// cleanup releases EVERYTHING in inverse order (watcher → store → lock → log).
+// The kernel lock is already released if the process died (C2). stopMu waits for
+// the pipeline scans in flight to finish (the debounce flush, P4).
 func (d *Daemon) cleanup() {
 	d.stopMu.Lock()
 	defer d.stopMu.Unlock()
@@ -667,9 +812,9 @@ func (d *Daemon) cleanup() {
 	}
 }
 
-// watcherRoots construye los roots del watcher desde los pipelines (§2.0:
-// el watcher vigila DIRECTORIOS resueltos por OS; una ruta no resoluble no
-// es error — el harness desaparece de status, §2.0).
+// watcherRoots builds the watcher's roots from the pipelines (§2.0:
+// the watcher watches DIRECTORIES resolved per OS; an unresolvable path is not
+// an error — the harness disappears from status, §2.0).
 func watcherRoots(pipelines []*harnessPipeline) []watcher.Root {
 	var out []watcher.Root
 	for _, hp := range pipelines {

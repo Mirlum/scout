@@ -1,26 +1,27 @@
-// Truncado del payload de sync_outbox (§5/S6a): "payload TEXT — JSON ya
-// redactado y TRUNCADO A 8 KB (límite S6a)". La política, con marcador
-// EXPLÍCITO de truncado:
+// sync_outbox payload truncation (§5/S6a): "payload TEXT — JSON already
+// redacted and TRUNCATED TO 8 KB (S6a limit)". The policy uses an EXPLICIT
+// truncation marker:
 //
-//  1. payload ≤ 8 KB → tal cual;
-//  2. si excede, se re-marsha SIN attrs (el desglose es lo voluminoso); si
-//     cabe, con `"attrs_truncated": true` — las métricas de columna (ts,
-//     estado, tokens, confidence) sobreviven íntegras;
-//  3. si aún no cabe, marcador mínimo `{"__truncated__": true, "bytes": N}`.
+//  1. payload ≤ 8 KB → verbatim;
+//  2. if it exceeds the limit, re-marshal WITHOUT attrs (the breakdown is
+//     the bulky part); if it fits, add `"attrs_truncated": true` — column
+//     metrics (ts, state, tokens, confidence) survive intact;
+//  3. if it still does not fit, use the minimal marker
+//     `{"__truncated__": true, "bytes": N}`.
 //
-// El JSON resultante es SIEMPRE válido (la central futura no recibirá
-// basura de corte a mitad de objeto).
+// The resulting JSON is ALWAYS valid (the future central service will never
+// receive a cut-off fragment of an object).
 package store
 
 import (
 	"encoding/json"
 )
 
-// outboxMarker es el marcador de truncado del payload (S6a).
+// outboxMarker is the payload truncation marker (S6a).
 const outboxMarker = "__truncated__"
 
-// TruncatePayload aplica la política de truncado a 8 KB (S6a). maxBytes es
-// el tope (model.AttrsBytesMax en producción; parametrizable para tests).
+// TruncatePayload applies the 8 KB truncation policy (S6a). maxBytes is the
+// limit (model.AttrsBytesMax in production; configurable for tests).
 func TruncatePayload(payload []byte, maxBytes int) string {
 	if len(payload) <= maxBytes {
 		return string(payload)

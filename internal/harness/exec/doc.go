@@ -1,4 +1,4 @@
-// Package exec define la interface de la capa ejecutable de adapters (§3.2):
-// DISEÑADA pero SIN IMPLEMENTACIÓN en el hito 1. Un manifiesto con `exec:`
-// distinto de null se rechaza al cargar (§3.2).
+// Package exec defines the interface of the executable adapter layer (§3.2):
+// DESIGNED but NOT IMPLEMENTED in milestone 1. A manifest with `exec:` other
+// than null is rejected when loaded (§3.2).
 package exec

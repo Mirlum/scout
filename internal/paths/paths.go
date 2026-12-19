@@ -9,24 +9,24 @@ import (
 	"strings"
 )
 
-// PathSet agrupa las rutas del sistema local de scout (§1.1, §8.1):
-// datadir por OS, configdir (D8) y las rutas derivadas del diseño.
+// PathSet groups the paths of Scout's local system (§1.1, §8.1):
+// the per-OS datadir, configdir (D8), and the design-derived paths.
 type PathSet struct {
-	Datadir    string // <datadir> del usuario (§1.1): %LOCALAPPDATA%\scout (Windows), ~/.local/share/scout (Linux, respeta XDG_DATA_HOME), ~/Library/Application Support/scout (macOS)
-	ConfigDir  string // ~/.config/scout (D8: config.toml; respeta XDG_CONFIG_HOME)
+	Datadir    string // the user's <datadir> (§1.1): %LOCALAPPDATA%\scout (Windows), ~/.local/share/scout (Linux, respects XDG_DATA_HOME), ~/Library/Application Support/scout (macOS)
+	ConfigDir  string // ~/.config/scout (D8: config.toml; respects XDG_CONFIG_HOME)
 	Buffer     string // <datadir>/buffer.db (§5) — buffer SQLite WAL
-	HashKey    string // <datadir>/hash.key (§6.2) — clave de hash local: 0600 / ACL solo-usuario; NUNCA viaja ni se commitea
-	DaemonLock string // <datadir>/daemon.lock (§1.4, C2) — lock a nivel de SO del daemon (flock/LockFileEx), JAMÁS el SQLite
-	ManifestsD string // <configdir>/manifests.d (§3.1, ADR-0007) — overrides de manifiestos
+	HashKey    string // <datadir>/hash.key (§6.2) — local hash key: 0600 / user-only ACL; NEVER travels or is committed
+	DaemonLock string // <datadir>/daemon.lock (§1.4, C2) — daemon OS-level lock (flock/LockFileEx), NEVER the SQLite
+	ManifestsD string // <configdir>/manifests.d (§3.1, ADR-0007) — manifest overrides
 }
 
-// Default resuelve el PathSet del entorno real del proceso. Sin efectos
-// colaterales: no crea directorios (usa Ensure() de forma explícita).
+// Default resolves the PathSet for the process's actual environment. No side
+// effects: it does not create directories (use Ensure() explicitly).
 func Default() (PathSet, error) {
 	return fromEnv(os.Getenv)
 }
 
-// fromEnv resuelve con un getter inyectable para tests (env sintética, §9.3).
+// fromEnv resolves using an injectable getter for tests (synthetic environment, §9.3).
 func fromEnv(getenv func(string) string) (PathSet, error) {
 	datadir, err := datadir(getenv)
 	if err != nil {
@@ -46,12 +46,12 @@ func fromEnv(getenv func(string) string) (PathSet, error) {
 	}, nil
 }
 
-// datadir resuelve el directorio de datos por OS (§1.1):
+// datadir resolves the data directory by OS (§1.1):
 //   - Windows: %LOCALAPPDATA%\scout
 //   - macOS:   ~/Library/Application Support/scout
-//   - Linux:   $XDG_DATA_HOME/scout si está definida, si no ~/.local/share/scout
+//   - Linux:   $XDG_DATA_HOME/scout if defined, otherwise ~/.local/share/scout
 //
-// [A VERIFICAR] convenciones exactas por OS en CI de las 3 plataformas (§9.3).
+// [TO VERIFY] exact per-OS conventions in CI on all 3 platforms (§9.3).
 func datadir(getenv func(string) string) (string, error) {
 	switch runtime.GOOS {
 	case "windows":
@@ -66,7 +66,7 @@ func datadir(getenv func(string) string) (string, error) {
 			return "", ErrDatadirNoResuelto("HOME")
 		}
 		return filepath.Join(home, "Library", "Application Support", "scout"), nil
-	default: // linux y resto de POSIX
+	default: // Linux and the rest of POSIX
 		if x := getenv("XDG_DATA_HOME"); x != "" {
 			return filepath.Join(x, "scout"), nil
 		}
@@ -78,9 +78,9 @@ func datadir(getenv func(string) string) (string, error) {
 	}
 }
 
-// configDir resuelve el directorio de configuración (D8): ~/.config/scout
-// en todos los OS, respetando XDG_CONFIG_HOME. En Windows ~ es %USERPROFILE%.
-// §3.1 ubica aquí los overrides: <configdir>/manifests.d/*.yaml.
+// configDir resolves the configuration directory (D8): ~/.config/scout
+// on all OSes, respecting XDG_CONFIG_HOME. On Windows ~ is %USERPROFILE%.
+// §3.1 locates the overrides here: <configdir>/manifests.d/*.yaml.
 func configDir(getenv func(string) string) (string, error) {
 	if x := getenv("XDG_CONFIG_HOME"); x != "" {
 		return filepath.Join(x, "scout"), nil
@@ -95,59 +95,58 @@ func configDir(getenv func(string) string) (string, error) {
 	return filepath.Join(home, ".config", "scout"), nil
 }
 
-// ErrDatadirNoResuelto es el error cuando la variable de entorno raíz del
-// datadir no está definida en el OS correspondiente.
+// ErrDatadirNoResuelto is the error returned when the root environment
+// variable for the datadir is not defined on the corresponding OS.
 type ErrDatadirNoResuelto string
 
 func (e ErrDatadirNoResuelto) Error() string {
-	return fmt.Sprintf("paths: variable %s no definida: no se puede resolver el datadir de scout (§1.1)", string(e))
+	return fmt.Sprintf("paths: variable %s not defined: scout's datadir cannot be resolved (§1.1)", string(e))
 }
 
-// Ensure crea los directorios del PathSet de forma EXPLÍCITA (llamada por el
-// daemon o por un comando que vaya a escribir; nunca como efecto colateral de
-// importar o de resolver rutas). El datadir se crea con permisos de
-// solo-usuario en POSIX (0700); hash.key restringe aún más su propio archivo
-// (§6.2, en redact).
+// Ensure explicitly creates the PathSet directories (called by the daemon
+// or by a command that will write; never as a side effect of importing or
+// resolving paths). The datadir is created with user-only permissions on
+// POSIX (0700); hash.key further restricts its own file (§6.2, in redact).
 func (p PathSet) Ensure() error {
 	for _, dir := range []string{p.Datadir, p.ConfigDir, p.ManifestsD} {
 		if dir == "" {
 			continue
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("paths: creando %s: %w", dir, err)
+			return fmt.Errorf("paths: creating %s: %w", dir, err)
 		}
 	}
 	return nil
 }
 
-// ErrRutaNoResuelta: una ruta no resoluble NO es error fatal (§2.0) — el
-// llamador decide (genera harness.not_installed / UNKNOWN); este es el
-// centinela que las capas superiores reconocen.
-var ErrRutaNoResuelta = errors.New("paths: ruta no resoluble")
+// ErrRutaNoResuelta: an unresolvable path is NOT a fatal error (§2.0) —
+// the caller decides (it generates harness.not_installed / UNKNOWN); this
+// is the sentinel recognized by higher layers.
+var ErrRutaNoResuelta = errors.New("paths: unresolvable path")
 
-// Expand resuelve las expansiones de las rutas declaradas (§2.0): ~ y ~/ (o
-// ~\), %VAR% (estilo Windows), $VAR y ${VAR} (estilo POSIX). Devuelve
-// ErrRutaNoResuelta si la ruta depende de una variable indefinida o no hay
-// home — las capas superiores lo convierten en harness.not_installed (§2.0),
-// no en error fatal.
+// Expand resolves expansions in declared paths (§2.0): ~ and ~/ (or
+// ~\), %VAR% (Windows style), $VAR, and ${VAR} (POSIX style). It returns
+// ErrRutaNoResuelta if the path depends on an undefined variable or there
+// is no home — higher layers convert it to harness.not_installed (§2.0),
+// not to a fatal error.
 func Expand(p string) (string, error) {
 	return expandWith(os.Getenv, p)
 }
 
-// expandWith replica Expand con env inyectable (tests de contrato con env
-// sintética, §9.3).
+// expandWith replicates Expand with an injectable environment (contract tests
+// with a synthetic environment, §9.3).
 func expandWith(getenv func(string) string, p string) (string, error) {
-	// 1) ~ → home (solo al inicio).
+	// 1) ~ → home (only at the start).
 	if p == "~" || strings.HasPrefix(p, "~"+string(os.PathSeparator)) || strings.HasPrefix(p, "~\\") || strings.HasPrefix(p, "~/") {
 		home := homeOf(getenv)
 		if home == "" {
-			return "", fmt.Errorf("%w: ~ sin HOME/USERPROFILE en %q", ErrRutaNoResuelta, p)
+			return "", fmt.Errorf("%w: ~ without HOME/USERPROFILE in %q", ErrRutaNoResuelta, p)
 		}
 		p = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(p, "~"), string(os.PathSeparator)))
 	}
 
-	// 2) %VAR% — estilo Windows, en cualquier OS (los manifiestos declaran
-	//    rutas por OS y los tests de contrato las resuelven en cualquiera, §9.3).
+	// 2) %VAR% — Windows style, on any OS (manifests declare
+	//    paths per OS and contract tests resolve them on any of them, §9.3).
 	if strings.Contains(p, "%") {
 		var b strings.Builder
 		rest := p
@@ -161,7 +160,7 @@ func expandWith(getenv func(string) string, p string) (string, error) {
 			rest = rest[i+1:]
 			j := strings.Index(rest, "%")
 			if j < 0 {
-				// % sin cierre: literal
+				// % without a closing delimiter: literal
 				b.WriteString("%")
 				b.WriteString(rest)
 				rest = ""
@@ -175,27 +174,27 @@ func expandWith(getenv func(string) string, p string) (string, error) {
 			}
 			v := getenv(name)
 			if v == "" {
-				return "", fmt.Errorf("%w: %% %s %% indefinida en %q", ErrRutaNoResuelta, name, p)
+				return "", fmt.Errorf("%w: %% %s %% undefined in %q", ErrRutaNoResuelta, name, p)
 			}
 			b.WriteString(v)
 		}
 		p = b.String()
 	}
 
-	// 3) $VAR / ${VAR} — estilo POSIX.
+	// 3) $VAR / ${VAR} — POSIX style.
 	if strings.Contains(p, "$") {
 		resolved, incompleta := osExpand(p, getenv)
 		if incompleta {
-			// quedaron variables sin resolver (indefinidas)
-			return "", fmt.Errorf("%w: variable $ indefinida en %q", ErrRutaNoResuelta, p)
+			// unresolved variables remained (undefined)
+			return "", fmt.Errorf("%w: $ variable undefined in %q", ErrRutaNoResuelta, p)
 		}
 		p = resolved
 	}
 	return p, nil
 }
 
-// osExpand replica os.Expand con getter inyectable; reporta si quedó alguna
-// variable indefinida.
+// osExpand replicates os.Expand with an injectable getter; it reports whether any
+// undefined variable remains.
 func osExpand(s string, getenv func(string) string) (string, bool) {
 	var b strings.Builder
 	incompleta := false

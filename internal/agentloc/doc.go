@@ -1,3 +1,3 @@
-// Package agentloc: helpers puros del nombre legible y la ubicación del
-// agente (v1.6, punto 3). Ver agentloc.go para las reglas de diseño.
+// Package agentloc provides pure helpers for the agent's display name and
+// location (v1.6, point 3). See agentloc.go for the design rules.
 package agentloc

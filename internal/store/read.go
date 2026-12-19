@@ -1,11 +1,11 @@
-// Lecturas del buffer para la CLI (paso 5, §12): status/doctor/export abren
-// el buffer en ModeReadOnly (D5: la BD es la interfaz — NUNCA loopback, D5)
-// y consultan AQUÍ. Ninguna función de este archivo escribe: la historia en
-// samples no se reescribe (C1 — la re-evaluación stale/daemon_not_running es
-// de PRESENTACIÓN y vive en internal/cli).
+// Buffer reads for the CLI (step 5, §12): status/doctor/export open the buffer
+// in ModeReadOnly (D5: the database is the interface — NEVER loopback, D5)
+// and query HERE. No function in this file writes: history in samples is not
+// rewritten (C1 — re-evaluating stale/daemon_not_running is PRESENTATION and
+// lives in internal/cli).
 //
-// El motivo del estado (§1.5) se recupera de attrs ("status_reason", §5 —
-// PersistCycle lo garantiza incluso para parsers que no lo trajeron).
+// The state reason (§1.5) is recovered from attrs ("status_reason", §5 —
+// PersistCycle guarantees it even for parsers that did not provide it).
 package store
 
 import (
@@ -16,32 +16,37 @@ import (
 	"strings"
 )
 
-// AgentView es una fila de agents con su ÚLTIMA muestra (§5): la base de la
-// vista de status y de doctor (C1: la evaluación en lectura se hace sobre la
-// última muestra, sin tocar la historia).
+// AgentView is an agents row with its LATEST sample (§5): the basis of the
+// status and doctor views (C1: read-time evaluation uses the latest sample
+// without modifying history).
 type AgentView struct {
 	AgentID       string
 	Harness       string
-	Version       string // vacío = sin versión inferida
-	ProjectHash   string // HMAC local (§6.2); jamás ruta/slug en claro
-	ParentAgentID string // D6/X2: vacío = NULL = sesión raíz
+	Version       string // empty = no inferred version
+	ProjectHash   string // local HMAC (§6.2); never a cleartext path/slug
+	ParentAgentID string // D6/X2: empty = NULL = root session
 	FirstSeen     int64  // epoch ms
 	LastSeen      int64  // epoch ms
 
-	HasSample        bool
-	SampleTS         int64 // epoch ms de la última muestra
-	SampleModel      string
-	SampleTokens     *int64 // tokens de la última muestra (in+out)
-	SampleEstado     string // 'OK'|'WARNING'|'CRITICAL'|'UNKNOWN' (persistido, §1.5)
+	HasSample    bool
+	SampleTS     int64 // epoch ms of the latest sample
+	SampleModel  string
+	SampleTokens *int64 // tokens in the latest sample (in+out)
+	// SampleState is the persisted state: 'OK'|'WARNING'|'CRITICAL'|'UNKNOWN'
+	// (§1.5).
+	SampleState      string
 	SampleConfidence string
-	SampleReason     string // attrs.status_reason (§5; vacío si la muestra no lo trajo)
-	SampleAttrsJSON  string // JSON crudo (paso 5 lo decodifica; nunca se re-redacta)
+	// SampleReason is attrs.status_reason (§5); empty if the sample did not
+	// provide it.
+	SampleReason string
+	// SampleAttrsJSON is raw JSON (step 5 decodes it; it is never re-redacted).
+	SampleAttrsJSON string
 }
 
-// LoadAgentViews lee TODOS los agents con su última muestra (§5). El filtro
-// por ventana/harness/raíz es de presentación (cli): la consulta devuelve el
-// inventario completo — el volumen esperado (≈ sesiones activas + hijos)
-// cabe holgadamente en el presupuesto de la CLI.
+// LoadAgentViews reads ALL agents with their latest sample (§5). The
+// window/harness/root filter is PRESENTATION (cli): the query returns the
+// complete inventory — the expected volume (≈ active sessions + children)
+// fits comfortably within the CLI budget.
 func (s *Store) LoadAgentViews(ctx context.Context) ([]AgentView, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.agent_id, a.harness, COALESCE(a.version, ''), COALESCE(a.project_hash, ''),
@@ -50,29 +55,29 @@ func (s *Store) LoadAgentViews(ctx context.Context) ([]AgentView, error) {
 		       COALESCE(sm.attrs, '')
 		FROM agents a
 		LEFT JOIN samples sm ON sm.id = (
-			-- "última muestra" del agente: ORDER BY ts DESC, id DESC LIMIT 1
-			-- (desempate por id ante ts iguales) usa el índice
-			-- idx_samples_agent_ts (agent_id, ts DESC); ORDER BY id DESC era
-			-- O(k log k) por agente al no matchear el índice.
+			-- "latest sample" of the agent: ORDER BY ts DESC, id DESC LIMIT 1
+			-- (id tie-break on equal ts) uses the
+			-- idx_samples_agent_ts (agent_id, ts DESC) index; ORDER BY id DESC was
+			-- O(k log k) per agent because it did not match the index.
 			SELECT id FROM samples WHERE agent_id = a.agent_id
 			ORDER BY ts DESC, id DESC LIMIT 1
 		)
 		ORDER BY a.harness, a.last_seen DESC, a.agent_id`)
 	if err != nil {
-		return nil, fmt.Errorf("store: inventario de agents: %w", err)
+		return nil, fmt.Errorf("store: agent inventory: %w", err)
 	}
 	defer rows.Close()
 	var out []AgentView
 	for rows.Next() {
 		var v AgentView
-		var estado, confidence sql.NullString
+		var state, confidence sql.NullString
 		var tokens sql.NullInt64
 		var ts sql.NullInt64
 		var attrs sql.NullString
 		if err := rows.Scan(&v.AgentID, &v.Harness, &v.Version, &v.ProjectHash,
 			&v.ParentAgentID, &v.FirstSeen, &v.LastSeen,
-			&ts, &v.SampleModel, &tokens, &estado, &confidence, &attrs); err != nil {
-			return nil, fmt.Errorf("store: escaneando agent view: %w", err)
+			&ts, &v.SampleModel, &tokens, &state, &confidence, &attrs); err != nil {
+			return nil, fmt.Errorf("store: scanning agent view: %w", err)
 		}
 		if ts.Valid {
 			v.HasSample = true
@@ -81,7 +86,7 @@ func (s *Store) LoadAgentViews(ctx context.Context) ([]AgentView, error) {
 				t := tokens.Int64
 				v.SampleTokens = &t
 			}
-			v.SampleEstado = estado.String
+			v.SampleState = state.String
 			v.SampleConfidence = confidence.String
 		}
 		if attrs.Valid && attrs.String != "" {
@@ -93,8 +98,8 @@ func (s *Store) LoadAgentViews(ctx context.Context) ([]AgentView, error) {
 	return out, rows.Err()
 }
 
-// attrStatusReason extrae status_reason de attrs (§5) sin decodificar todo el
-// mapa cuando no hace falta (los attrs son solo-métricas, ≤ 8 KB).
+// attrStatusReason extracts status_reason from attrs (§5) without decoding the
+// whole map when it is unnecessary (attrs contain metrics only, ≤ 8 KB).
 func attrStatusReason(attrsJSON string) string {
 	var m map[string]any
 	if json.Unmarshal([]byte(attrsJSON), &m) != nil {
@@ -106,7 +111,7 @@ func attrStatusReason(attrsJSON string) string {
 	return ""
 }
 
-// ParseAttrsJSON decodifica attrs de una muestra a mapa (export/status).
+// ParseAttrsJSON decodes a sample's attrs into a map (export/status).
 func ParseAttrsJSON(attrsJSON string) map[string]any {
 	if strings.TrimSpace(attrsJSON) == "" {
 		return nil
@@ -118,11 +123,11 @@ func ParseAttrsJSON(attrsJSON string) map[string]any {
 	return m
 }
 
-// StatusReasonOf extrae status_reason de attrs (§5; "" si no está).
+// StatusReasonOf extracts status_reason from attrs (§5; "" if absent).
 func StatusReasonOf(attrsJSON string) string { return attrStatusReason(attrsJSON) }
 
-// WindowTotals es el consumo de un agente dentro de una ventana (§1.5/A3):
-// tokens (in+out) y costo sumados de samples_rollup con bucket_start >= since.
+// WindowTotals is an agent's consumption within a window (§1.5/A3): tokens
+// (in+out) and cost summed from samples_rollup with bucket_start >= since.
 type WindowTotals struct {
 	TokensIn  int64
 	TokensOut int64
@@ -130,18 +135,18 @@ type WindowTotals struct {
 	HasCost   bool
 }
 
-// Tokens devuelve el total in+out.
+// Tokens returns the in+out total.
 func (w WindowTotals) Tokens() int64 { return w.TokensIn + w.TokensOut }
 
-// WindowTotalsByAgent suma el rollup dentro de la ventana POR agente (§5:
-// samples_rollup es la serie horaria que sobrevive a la poda del crudo, C5).
+// WindowTotalsByAgent sums the rollup inside the window PER agent (§5:
+// samples_rollup is the hourly series that survives raw-data pruning, C5).
 func (s *Store) WindowTotalsByAgent(ctx context.Context, sinceMS int64) (map[string]WindowTotals, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT agent_id, COALESCE(sum(tokens_in), 0), COALESCE(sum(tokens_out), 0),
 		       sum(cost_usd), count(cost_usd)
 		FROM samples_rollup WHERE bucket_start >= ? GROUP BY agent_id`, sinceMS)
 	if err != nil {
-		return nil, fmt.Errorf("store: ventana de rollup por agente: %w", err)
+		return nil, fmt.Errorf("store: rollup window by agent: %w", err)
 	}
 	defer rows.Close()
 	out := map[string]WindowTotals{}
@@ -150,7 +155,7 @@ func (s *Store) WindowTotalsByAgent(ctx context.Context, sinceMS int64) (map[str
 		var w WindowTotals
 		var nCost int
 		if err := rows.Scan(&id, &w.TokensIn, &w.TokensOut, &w.Cost, &nCost); err != nil {
-			return nil, fmt.Errorf("store: escaneando ventana de rollup: %w", err)
+			return nil, fmt.Errorf("store: scanning rollup window: %w", err)
 		}
 		w.HasCost = nCost > 0
 		out[id] = w
@@ -158,8 +163,9 @@ func (s *Store) WindowTotalsByAgent(ctx context.Context, sinceMS int64) (map[str
 	return out, rows.Err()
 }
 
-// WindowTotalsAll suma el rollup dentro de la ventana SIN desglose por agente
-// (resumen superior de status: "¿cuántos agentes tengo y cuánto consumieron?").
+// WindowTotalsAll sums the rollup inside the window WITHOUT an agent
+// breakdown (status summary: "how many agents do I have and how much did
+// they consume?").
 func (s *Store) WindowTotalsAll(ctx context.Context, sinceMS int64) (WindowTotals, error) {
 	var w WindowTotals
 	var nCost int
@@ -169,39 +175,39 @@ func (s *Store) WindowTotalsAll(ctx context.Context, sinceMS int64) (WindowTotal
 		FROM samples_rollup WHERE bucket_start >= ?`, sinceMS).
 		Scan(&w.TokensIn, &w.TokensOut, &w.Cost, &nCost)
 	if err != nil {
-		return WindowTotals{}, fmt.Errorf("store: ventana de rollup total: %w", err)
+		return WindowTotals{}, fmt.Errorf("store: total rollup window: %w", err)
 	}
 	w.HasCost = nCost > 0
 	return w, nil
 }
 
-// MetaAll lee TODO meta (§5): daemon_pid, last_reconcile, hash_key_id,
-// host_id, schema_version, install_uid — doctor y status lo consumen.
+// MetaAll reads ALL meta (§5): daemon_pid, last_reconcile, hash_key_id,
+// host_id, schema_version, install_uid — doctor and status consume them.
 func (s *Store) MetaAll(ctx context.Context) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM meta`)
 	if err != nil {
-		return nil, fmt.Errorf("store: leyendo meta: %w", err)
+		return nil, fmt.Errorf("store: reading meta: %w", err)
 	}
 	defer rows.Close()
 	out := map[string]string{}
 	for rows.Next() {
 		var k, v string
 		if err := rows.Scan(&k, &v); err != nil {
-			return nil, fmt.Errorf("store: escaneando meta: %w", err)
+			return nil, fmt.Errorf("store: scanning meta: %w", err)
 		}
 		out[k] = v
 	}
 	return out, rows.Err()
 }
 
-// LoadSchemaObservations lee schema_observations (A1, §5): el insumo de
-// doctor para reportar schema_unverified/schema_drift por harness.
+// LoadSchemaObservations reads schema_observations (A1, §5): the input for
+// doctor to report schema_unverified/schema_drift per harness.
 func (s *Store) LoadSchemaObservations(ctx context.Context) ([]SchemaObsRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT harness, strategy, schema_hash, first_seen, last_seen, sample_ok, sample_unknown
 		FROM schema_observations ORDER BY harness, last_seen DESC`)
 	if err != nil {
-		return nil, fmt.Errorf("store: leyendo schema_observations: %w", err)
+		return nil, fmt.Errorf("store: reading schema_observations: %w", err)
 	}
 	defer rows.Close()
 	var out []SchemaObsRow
@@ -209,81 +215,84 @@ func (s *Store) LoadSchemaObservations(ctx context.Context) ([]SchemaObsRow, err
 		var o SchemaObsRow
 		if err := rows.Scan(&o.Harness, &o.Strategy, &o.SchemaHash, &o.FirstSeen,
 			&o.LastSeen, &o.SampleOK, &o.SampleUnknown); err != nil {
-			return nil, fmt.Errorf("store: escaneando schema_observations: %w", err)
+			return nil, fmt.Errorf("store: scanning schema_observations: %w", err)
 		}
 		out = append(out, o)
 	}
 	return out, rows.Err()
 }
 
-// LoadAllCursors lee TODAS las filas de cursors (§5). El daemon las cachea
-// en memoria (§9.4): es el ÚNICO escritor de la tabla (C2: un daemon por
-// usuario; la CLI abre el buffer en solo lectura), así que la caché no puede
-// quedar obsoleta — se carga UNA vez al arrancar y se actualiza con las
-// filas que el propio daemon escribe.
+// LoadAllCursors reads ALL cursors rows (§5). The daemon caches them in
+// memory (§9.4): it is the ONLY writer of the table (C2: one daemon per
+// user; the CLI opens the buffer read-only), so the cache cannot become
+// stale — it is loaded ONCE at startup and updated with rows written by the
+// daemon itself.
 //
-// La lectura por lotes (LoadCursors) se eliminated: una consulta por ciclo
-// del event path era el mayor coste de CPU de la tormenta de eventos — la
-// sentencia SQL se compilaba de nuevo en cada llamada (la lista IN cambia
-// con el número de fuentes) y eso es CPU puro, no I/O.
+// Batched reading (LoadCursors) was removed: one query per event-path cycle
+// was the event storm's largest CPU cost — the SQL statement was compiled
+// again on every call (the IN list changes with the number of sources), and
+// that is pure CPU, not I/O.
 func (s *Store) LoadAllCursors(ctx context.Context) (map[string]CursorRow, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT fuente, cursor, COALESCE(inode, ''), updated_at FROM cursors`)
 	if err != nil {
-		return nil, fmt.Errorf("store: leyendo cursors: %w", err)
+		return nil, fmt.Errorf("store: reading cursors: %w", err)
 	}
 	defer rows.Close()
 	out := map[string]CursorRow{}
 	for rows.Next() {
 		var row CursorRow
 		if err := rows.Scan(&row.Fuente, &row.Cursor, &row.Inode, &row.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("store: escaneando cursors: %w", err)
+			return nil, fmt.Errorf("store: scanning cursors: %w", err)
 		}
 		out[row.Fuente] = row
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: leyendo cursors: %w", err)
+		return nil, fmt.Errorf("store: reading cursors: %w", err)
 	}
 	return out, nil
 }
 
-// CursorStats resume cursors (§5) para doctor: nº de fuentes por harness
-// (el prefijo agent_id no está en cursors; el harness se deriva de la fuente
-// a través de los parsers — doctor reporta el total y la frescura máxima).
+// CursorStats summarizes cursors (§5) for doctor: number of sources per
+// harness (the agent_id prefix is not in cursors; the harness is derived from
+// the source through the parsers — doctor reports the total and maximum
+// freshness).
 type CursorStats struct {
-	Total       int
-	NewestAt    int64 // epoch ms del updated_at más reciente (0 = sin cursores)
-	OldestAt    int64
-	StaleSource string // fuente del cursor más viejo (ruta-segura C4: hasheada, depurable sin exponer proyectos)
+	Total    int
+	NewestAt int64 // epoch ms of the most recent updated_at (0 = no cursors)
+	OldestAt int64
+	// StaleSource is the source of the oldest cursor (safe path C4: hashed and
+	// safe to expose).
+	StaleSource string
 }
 
-// LoadCursorStats lee el resumen de cursors (§5, C4: fuente = ruta relativa
-// con slug hasheado — depurable, jamás ruta en claro). SQL agregado: count +
-// min + max en UNA pasada del índice, sin cargar filas en memoria; la fuente
-// del cursor más viejo sale de la subconsulta (rowid como desempate
-// determinista ante updated_at iguales).
+// LoadCursorStats reads the cursor summary (§5, C4: source = relative path
+// with a hashed slug — safe to expose, never a cleartext path). Aggregate
+// SQL: count + min + max in ONE pass over the index, without loading rows
+// into memory; the oldest cursor's source comes from the subquery (rowid as a
+// deterministic tiebreaker for equal updated_at values).
 func (s *Store) LoadCursorStats(ctx context.Context) (CursorStats, error) {
 	stats := CursorStats{}
-	var fuente sql.NullString
+	var source sql.NullString
 	err := s.db.QueryRowContext(ctx, `
 		SELECT count(*), COALESCE(min(updated_at), 0), COALESCE(max(updated_at), 0),
 		       (SELECT fuente FROM cursors ORDER BY updated_at ASC, rowid ASC LIMIT 1)
 		FROM cursors`).
-		Scan(&stats.Total, &stats.OldestAt, &stats.NewestAt, &fuente)
+		Scan(&stats.Total, &stats.OldestAt, &stats.NewestAt, &source)
 	if err != nil {
-		return stats, fmt.Errorf("store: leyendo cursors: %w", err)
+		return stats, fmt.Errorf("store: reading cursors: %w", err)
 	}
-	stats.StaleSource = fuente.String
+	stats.StaleSource = source.String
 	return stats, nil
 }
 
-// OutboxStats resume sync_outbox (§5) para doctor (salud del buffer).
+// OutboxStats summarizes sync_outbox (§5) for doctor (buffer health).
 type OutboxStats struct {
 	Total   int
-	Pending int // sent_at NULL (hito 1: sin push, todo queda pendiente)
+	Pending int // sent_at NULL (milestone 1: no push, everything remains pending)
 }
 
-// LoadOutboxStats lee el resumen de sync_outbox (§5).
+// LoadOutboxStats reads the sync_outbox summary (§5).
 func (s *Store) LoadOutboxStats(ctx context.Context) (OutboxStats, error) {
 	stats := OutboxStats{}
 	err := s.db.QueryRowContext(ctx, `
@@ -294,27 +303,27 @@ func (s *Store) LoadOutboxStats(ctx context.Context) (OutboxStats, error) {
 		if err == sql.ErrNoRows {
 			return stats, nil
 		}
-		return stats, fmt.Errorf("store: leyendo sync_outbox: %w", err)
+		return stats, fmt.Errorf("store: reading sync_outbox: %w", err)
 	}
 	return stats, nil
 }
 
-// ExportSampleRow es una muestra cruda para `export` (§7/A3: histórico
-// completo fuera de la ventana activa; solo-métricas ya redactadas — NADA se
-// re-resuelve: project_hash va como hash, §6.2).
+// ExportSampleRow is a raw sample for `export` (§7/A3: complete history
+// outside the active window; metrics only and already redacted — NOTHING is
+// re-resolved: project_hash travels as a hash, §6.2).
 type ExportSampleRow struct {
 	ID         int64
 	AgentID    string
-	Harness    string // del join con agents
+	Harness    string // from the join with agents
 	Ts         int64  // epoch ms
 	Model      string
 	Tokens     sql.NullInt64
-	Estado     string
+	State      string
 	Confidence string
-	AttrsJSON  string // ya redactado en la escritura (§6.2); se exporta tal cual
+	AttrsJSON  string // already redacted on write (§6.2); exported verbatim
 }
 
-// ExportRollupRow es una fila de samples_rollup para `export` (C5).
+// ExportRollupRow is a samples_rollup row for `export` (C5).
 type ExportRollupRow struct {
 	BucketStart int64
 	AgentID     string
@@ -322,21 +331,21 @@ type ExportRollupRow struct {
 	TokensIn    int64
 	TokensOut   int64
 	Cost        sql.NullFloat64
-	MaxEstado   string
+	MaxState    string
 	Samples     int
 }
 
-// ExportFilters filtra el volcado (§7): por harness exacto, por substring de
-// agent_id y por rango de fechas (epoch ms inclusive). Cero valores = sin filtro.
+// ExportFilters filters the dump (§7): exact harness, agent_id substring, and
+// date range (inclusive epoch ms). Zero values mean no filter.
 type ExportFilters struct {
 	Harness  string
 	AgentSub string
-	SinceMS  int64 // 0 = sin límite inferior
-	UntilMS  int64 // 0 = sin límite superior
+	SinceMS  int64 // 0 = no lower bound
+	UntilMS  int64 // 0 = no upper bound
 }
 
-// LoadExportSamples lee samples con filtros (A3: histórico completo fuera de
-// la ventana activa). until > 0 filtra ts <= until.
+// LoadExportSamples reads samples with filters (A3: complete history outside
+// the active window). until > 0 filters ts <= until.
 func (s *Store) LoadExportSamples(ctx context.Context, f ExportFilters) ([]ExportSampleRow, error) {
 	q := strings.Builder{}
 	q.WriteString(`
@@ -372,8 +381,8 @@ func (s *Store) LoadExportSamples(ctx context.Context, f ExportFilters) ([]Expor
 		var r ExportSampleRow
 		var attrs sql.NullString
 		if err := rows.Scan(&r.ID, &r.AgentID, &r.Harness, &r.Ts, &r.Model,
-			&r.Tokens, &r.Estado, &r.Confidence, &attrs); err != nil {
-			return nil, fmt.Errorf("store: escaneando export sample: %w", err)
+			&r.Tokens, &r.State, &r.Confidence, &attrs); err != nil {
+			return nil, fmt.Errorf("store: scanning export sample: %w", err)
 		}
 		r.AttrsJSON = attrs.String
 		out = append(out, r)
@@ -381,8 +390,8 @@ func (s *Store) LoadExportSamples(ctx context.Context, f ExportFilters) ([]Expor
 	return out, rows.Err()
 }
 
-// LoadExportRollup lee samples_rollup con filtros (C5: serie larga que
-// sobrevive a la poda del crudo a 7 días).
+// LoadExportRollup reads samples_rollup with filters (C5: a long series that
+// survives raw-data pruning after 7 days).
 func (s *Store) LoadExportRollup(ctx context.Context, f ExportFilters) ([]ExportRollupRow, error) {
 	q := strings.Builder{}
 	q.WriteString(`
@@ -417,18 +426,18 @@ func (s *Store) LoadExportRollup(ctx context.Context, f ExportFilters) ([]Export
 	for rows.Next() {
 		var r ExportRollupRow
 		if err := rows.Scan(&r.BucketStart, &r.AgentID, &r.Harness, &r.TokensIn,
-			&r.TokensOut, &r.Cost, &r.MaxEstado, &r.Samples); err != nil {
-			return nil, fmt.Errorf("store: escaneando export rollup: %w", err)
+			&r.TokensOut, &r.Cost, &r.MaxState, &r.Samples); err != nil {
+			return nil, fmt.Errorf("store: scanning export rollup: %w", err)
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
-// LoadExportAgents lee el inventario de agents para el volcado (§5; D6/X2:
-// parent_agent_id viaja — la relación la resuelve quien consume). El rango
-// de fechas aplica sobre la ACTIVIDAD del agente (last_seen >= since y
-// first_seen <= until): un agente sin actividad en el rango no sale.
+// LoadExportAgents reads the agent inventory for the dump (§5; D6/X2:
+// parent_agent_id travels — the relationship is resolved by the consumer).
+// The date range applies to agent ACTIVITY (last_seen >= since and first_seen
+// <= until): an agent without activity in the range is excluded.
 func (s *Store) LoadExportAgents(ctx context.Context, f ExportFilters) ([]AgentRow, error) {
 	q := strings.Builder{}
 	q.WriteString(`
@@ -463,7 +472,7 @@ func (s *Store) LoadExportAgents(ctx context.Context, f ExportFilters) ([]AgentR
 		var a AgentRow
 		if err := rows.Scan(&a.AgentID, &a.Harness, &a.Version, &a.ProjectHash,
 			&a.ParentAgentID, &a.FirstSeen, &a.LastSeen); err != nil {
-			return nil, fmt.Errorf("store: escaneando export agent: %w", err)
+			return nil, fmt.Errorf("store: scanning export agent: %w", err)
 		}
 		out = append(out, a)
 	}

@@ -52,7 +52,7 @@ func envCapMS(name string, defMS int) time.Duration {
 
 // bufferVolumen construye un buffer con nRoots sesiones raíz, hijosPorRoot
 // hijos cada una y muestrasPorAgente muestras por agente (H2/D6/X2).
-func bufferVolumen(t *testing.T, ps paths.PathSet, nRoots, hijosPorRoot, muestrasPorAgente int) {
+func buildVolumeBuffer(t *testing.T, ps paths.PathSet, nRoots, childrenByRoot, samplesPerAgent int) {
 	t.Helper()
 	var agents []store.AgentRow
 	var samples []model.Sample
@@ -60,13 +60,13 @@ func bufferVolumen(t *testing.T, ps paths.PathSet, nRoots, hijosPorRoot, muestra
 	for i := 0; i < nRoots; i++ {
 		root := fmt.Sprintf("opencode:fx:ses_%05d", i)
 		agents = append(agents, agentRow(root, "opencode", "", ms))
-		for k := 0; k < muestrasPorAgente; k++ {
+		for k := 0; k < samplesPerAgent; k++ {
 			samples = append(samples, sampleOf(root, ms-int64(k)*60_000, model.EstadoOK, "actividad_reciente", int64(1000+i), nil))
 		}
-		for j := 0; j < hijosPorRoot; j++ {
+		for j := 0; j < childrenByRoot; j++ {
 			child := fmt.Sprintf("opencode:fx:ses_%05d_sub%02d", i, j)
 			agents = append(agents, agentRow(child, "opencode", root, ms))
-			for k := 0; k < muestrasPorAgente; k++ {
+			for k := 0; k < samplesPerAgent; k++ {
 				samples = append(samples, sampleOf(child, ms-int64(k)*60_000, model.EstadoOK, "actividad_reciente", int64(500+i), nil))
 			}
 		}
@@ -83,10 +83,10 @@ func bufferVolumen(t *testing.T, ps paths.PathSet, nRoots, hijosPorRoot, muestra
 
 // medirStatus corre runStatus n veces y devuelve el mejor tiempo (el pico del
 // scheduling/GC es ruido; el MIN es el coste real del camino).
-func medirStatus(t *testing.T, ps paths.PathSet, cfg config.Config, n int) (time.Duration, int) {
+func measureStatus(t *testing.T, ps paths.PathSet, cfg config.Config, n int) (time.Duration, int) {
 	t.Helper()
 	best := time.Hour
-	agentes := 0
+	agents := 0
 	for i := 0; i < n; i++ {
 		start := time.Now()
 		exit, view, _, _ := runStatusCaptured(t, ps, cfg, StatusOptions{All: true})
@@ -94,12 +94,12 @@ func medirStatus(t *testing.T, ps paths.PathSet, cfg config.Config, n int) (time
 		if exit != 0 && exit != 3 {
 			t.Fatalf("status exit=%d (inesperado)", exit)
 		}
-		agentes = len(view.Agents)
+		agents = len(view.Agents)
 		if d < best {
 			best = d
 		}
 	}
-	return best, agentes
+	return best, agents
 }
 
 // TestCriterio13CaminoCaliente: buffer con 1000 raíces + 2 hijos cada una
@@ -109,7 +109,7 @@ func medirStatus(t *testing.T, ps paths.PathSet, cfg config.Config, n int) (time
 // -run TestCriterio13). Medido en windows/amd64 (2026-12-14): con la suite en
 // paralelo el límite relativo se contamina por contención de CPU; CI lo corre
 // en un paso propio con -p 1.
-func TestCriterio13CaminoCaliente(t *testing.T) {
+func TestCriterion13HotPath(t *testing.T) {
 	if testing.Short() {
 		t.Skip("criterio §13 omitido en -short (medición de rendimiento)")
 	}
@@ -117,40 +117,40 @@ func TestCriterio13CaminoCaliente(t *testing.T) {
 
 	// BASELINE: buffer pequeño del MISMO runner (50 raíces × 1 hijo × 2 muestras).
 	psSmall := tmpPathSet(t)
-	bufferVolumen(t, psSmall, 50, 1, 2)
+	buildVolumeBuffer(t, psSmall, 50, 1, 2)
 	release := holdLockFile(t, psSmall.DaemonLock)
-	bestSmall, _ := medirStatus(t, psSmall, defaultCfg(), 3)
+	bestSmall, _ := measureStatus(t, psSmall, defaultCfg(), 3)
 	release()
 
 	// MEDIDO: 1000 raíces × 2 hijos × 3 muestras.
 	psBig := tmpPathSet(t)
-	bufferVolumen(t, psBig, 1000, 2, 3)
+	buildVolumeBuffer(t, psBig, 1000, 2, 3)
 	releaseBig := holdLockFile(t, psBig.DaemonLock)
-	bestBig, agentes := medirStatus(t, psBig, defaultCfg(), 3)
+	bestBig, agents := measureStatus(t, psBig, defaultCfg(), 3)
 	releaseBig()
 
-	relLimite := 3*bestSmall + 150*time.Millisecond
+	limitRatio := 3*bestSmall + 150*time.Millisecond
 	// Relativo ESCALADO (R9): el buffer grande tiene 20× las raíces del
 	// baseline; un coste O(n) permite ~scaleRatio × baseline (con margen 1.5×
 	// + suelo). Una regresión SUPERLINEAL (O(n²)) lo excede con holgura.
-	escala := float64(1000) / 50.0
-	relLimite = time.Duration(1.5*escala*float64(bestSmall)) + 150*time.Millisecond
+	scale := float64(1000) / 50.0
+	limitRatio = time.Duration(1.5*scale*float64(bestSmall)) + 150*time.Millisecond
 	t.Logf("§13 CAMINO CALIENTE (criterio de éxito, <1 s): 1000 raíces (+2000 hijos anidados) → %s (mejor de 3); "+
-		"baseline 50 raíces → %s; relativo %s ≤ %s; cap %s", bestBig, bestSmall, bestBig, relLimite, capHot)
-	if agentes != 1000 {
-		t.Fatalf("raíces mostradas = %d, want 1000 (X2: el conteo es de sesiones raíz)", agentes)
+		"baseline 50 raíces → %s; relativo %s ≤ %s; cap %s", bestBig, bestSmall, bestBig, limitRatio, capHot)
+	if agents != 1000 {
+		t.Fatalf("raíces mostradas = %d, want 1000 (X2: el conteo es de sesiones raíz)", agents)
 	}
 	if bestBig >= capHot {
 		t.Errorf("§13: camino caliente %s >= cap %s (criterio de éxito <1 s; env SCOUT_13_HOT_CAP_MS)", bestBig, capHot)
 	}
-	if bestBig > relLimite {
-		t.Errorf("§13: camino caliente %s > relativo %s (1,5×20× baseline %s + 150 ms): regresión de escalado", bestBig, relLimite, bestSmall)
+	if bestBig > limitRatio {
+		t.Errorf("§13: camino caliente %s > relativo %s (1,5×20× baseline %s + 150 ms): regresión de escalado", bestBig, limitRatio, bestSmall)
 	}
 }
 
 // generarArbolClaudeCodeTree escribe un árbol claude-code sintético:
 // slugs × sesiones × lineas (§9.3/§13; nombres uuid canónicos, filtro H6d).
-func generarArbolClaudeCodeTree(t *testing.T, home string, slugs, sesionesPorSlug, lineas int) {
+func generateClaudeCodeTree(t *testing.T, home string, slugs, sessionsPerSlug, lines int) {
 	t.Helper()
 	root := filepath.Join(home, ".claude", "projects")
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -162,12 +162,12 @@ func generarArbolClaudeCodeTree(t *testing.T, home string, slugs, sesionesPorSlu
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for j := 0; j < sesionesPorSlug; j++ {
-			n := s*sesionesPorSlug + j
+		for j := 0; j < sessionsPerSlug; j++ {
+			n := s*sessionsPerSlug + j
 			uuid := fmt.Sprintf("%08x-0000-4000-8000-%012x", n+1, n+1)
 			cwd := fmt.Sprintf("C:/Users/dev/proyecto-%02d", s)
 			var buf bytes.Buffer
-			for k := 0; k < lineas; k++ {
+			for k := 0; k < lines; k++ {
 				ts := fmt.Sprintf("2026-12-04T%02d:%02d:%02d.000Z", (k/3600)%24, (k/60)%60, k%60)
 				if k%2 == 0 {
 					fmt.Fprintf(&buf, `{"type":"assistant","sessionId":%q,"isSidechain":false,"cwd":%q,"timestamp":%q,`+
@@ -204,7 +204,7 @@ func countChildren(view *StatusView) int {
 // -run TestCriterio13). Medido en windows/amd64 (2026-12-14): 11,7 s aislado
 // vs 29,3-34,7 s con la suite en paralelo (contención de CPU); CI lo corre en
 // un paso propio con -p 1.
-func TestCriterio13CaminoFrio(t *testing.T) {
+func TestCriterion13ColdPath(t *testing.T) {
 	if testing.Short() {
 		t.Skip("criterio §13 omitido en -short (medición de rendimiento)")
 	}
@@ -214,7 +214,7 @@ func TestCriterio13CaminoFrio(t *testing.T) {
 	psBig := tmpPathSet(t)
 	homeBig := filepath.Join(psBig.Datadir, "home")
 	setTestHome(t, homeBig)
-	generarArbolClaudeCodeTree(t, homeBig, 50, 20, 100)
+	generateClaudeCodeTree(t, homeBig, 50, 20, 100)
 	cfgBig := defaultCfg()
 	// El tope interno NO corta antes del objetivo de 30 s (A4: el objetivo se
 	// mide completo; un corte parcial se reporta y falla aparte).
@@ -227,7 +227,7 @@ func TestCriterio13CaminoFrio(t *testing.T) {
 	psSmall := tmpPathSet(t)
 	homeSmall := filepath.Join(psSmall.Datadir, "home")
 	setTestHome(t, homeSmall)
-	generarArbolClaudeCodeTree(t, homeSmall, 5, 20, 100)
+	generateClaudeCodeTree(t, homeSmall, 5, 20, 100)
 	cfgSmall := defaultCfg()
 	cfgSmall.Status.ColdScanTimeout = config.Duration(90 * time.Second)
 	startSmall := time.Now()
@@ -237,23 +237,23 @@ func TestCriterio13CaminoFrio(t *testing.T) {
 	// Relativo ESCALADO (R9): el árbol grande tiene 10× las sesiones del
 	// baseline; O(n) permite ~scaleRatio × baseline (margen 1.5× + suelo);
 	// una regresión SUPERLINEAL lo excede con holgura.
-	escalaFria := float64(1000) / 100.0
-	relLimite := time.Duration(1.5*escalaFria*float64(elapsedSmall)) + 2*time.Second
+	coldScale := float64(1000) / 100.0
+	limitRatio := time.Duration(1.5*coldScale*float64(elapsedSmall)) + 2*time.Second
 	t.Logf("§13 CAMINO FRÍO (objetivo <30 s, NO garantía): 1000 sesiones → %s; baseline 100 sesiones → %s; "+
-		"relativo %s ≤ %s; cap %s; exit=%d", elapsedBig, elapsedSmall, elapsedBig, relLimite, capCold, exitBig)
-	if !strings.Contains(errwBig, "camino frío") {
+		"relativo %s ≤ %s; cap %s; exit=%d", elapsedBig, elapsedSmall, elapsedBig, limitRatio, capCold, exitBig)
+	if !strings.Contains(errwBig, "cold path") {
 		t.Fatalf("sin el aviso explícito del camino frío (A4): %q", errwBig)
 	}
 	if got := viewBig.Summary.Agents + countChildren(viewBig); got < 1000 {
 		t.Fatalf("el barrido frío vio %d agentes, want ≥ 1000 sesiones", got)
 	}
-	if strings.Contains(errwBig, "tope de tiempo") {
+	if strings.Contains(errwBig, "time cap") {
 		t.Fatalf("el barrido frío quedó PARCIAL (tope interno): %q", errwBig)
 	}
 	if elapsedBig >= capCold {
 		t.Errorf("§13: camino frío %s >= objetivo %s (A4: objetivo, NO garantía; env SCOUT_13_COLD_CAP_S)", elapsedBig, capCold)
 	}
-	if elapsedBig > relLimite {
-		t.Errorf("§13: camino frío %s > relativo %s (1,5×10× baseline %s + 2 s): regresión de escalado", elapsedBig, relLimite, elapsedSmall)
+	if elapsedBig > limitRatio {
+		t.Errorf("§13: camino frío %s > relativo %s (1,5×10× baseline %s + 2 s): regresión de escalado", elapsedBig, limitRatio, elapsedSmall)
 	}
 }

@@ -79,7 +79,7 @@ func stepNamed(steps []Check, name string) *Check {
 // TestSchtasksArgsContrato: argv-lista (no string de shell), /TR con el
 // comando ENTRE COMILLAS + ` watch`, ONLOGON + RL LIMITED, y JAMÁS /RU SYSTEM
 // (§1.4: la tarea es del USUARIO, sin elevación).
-func TestSchtasksArgsContrato(t *testing.T) {
+func TestSchtasksArgsContract(t *testing.T) {
 	exe := `C:\Users\un usuario con espacios\scout-bin\scout.exe`
 	create := schtasksCreateArgs("scout", exe)
 	if create[0] != "schtasks" {
@@ -138,8 +138,8 @@ func TestUserPathEntryAddRemove(t *testing.T) {
 	}
 	// Añadir sobre un PATH SIN el entry (el no-duplicar vive en
 	// userPathInstall, que chequea userPathHasEntry antes de append).
-	rawSin := `C:\Windows;C:\Otra Carpeta`
-	if got := userPathAppendEntry(rawSin, dir); got != rawSin+";"+dir {
+	rawWithout := `C:\Windows;C:\Otra Carpeta`
+	if got := userPathAppendEntry(rawWithout, dir); got != rawWithout+";"+dir {
 		t.Fatalf("append sobre PATH sin el entry: %q", got)
 	}
 	// PATH vacío → el entry solo.
@@ -170,12 +170,12 @@ func TestPathContainsDir(t *testing.T) {
 
 // ---------------------------------------------------------------- plantillas (golden)
 
-// TestSystemdUnitGolden: la unidad del README, con %h cuando el binario vive
-// bajo home (portable al home real del usuario).
+// TestSystemdUnitGolden: the README unit, with %h when the binary lives
+// under home (portable to the user's real home).
 func TestSystemdUnitGolden(t *testing.T) {
 	got := systemdUnitContent("/home/u/.local/bin/scout", "/home/u")
 	want := `[Unit]
-Description=Observador local de agentes de IA (scout)
+Description=Local observer for AI agents (scout)
 
 [Service]
 ExecStart=%h/.local/bin/scout watch
@@ -188,9 +188,9 @@ WantedBy=default.target
 	if got != want {
 		t.Fatalf("unit golden:\n--- got ---\n%s\n--- want ---\n%s", got, want)
 	}
-	// Ruta fuera de home → literal (sin %h inventado).
+	// Path outside home → literal (no invented %h).
 	if got := systemdUnitContent("/opt/aw/scout", "/home/u"); !strings.Contains(got, "ExecStart=/opt/aw/scout watch") {
-		t.Fatalf("ExecStart literal: %s", got)
+		t.Fatalf("literal ExecStart: %s", got)
 	}
 }
 
@@ -226,7 +226,7 @@ func TestLaunchdPlistGolden(t *testing.T) {
 
 // TestRcLinePure: la línea anotada es idempotente y el uninstall borra SOLO
 // las líneas de scout (mutación-reversión sobre el rc).
-func TestRcLinePure(t *testing.T) {
+func TestRCLinePure(t *testing.T) {
 	dir := "/home/u/.local/bin"
 	lines := []string{"# mi rc", "export EDITOR=vim"}
 	newLines, changed := rcWithLine(lines, dir)
@@ -263,7 +263,7 @@ func TestRcLinePure(t *testing.T) {
 // por CONTENCIÓN del dir) este test FALLA en este host: el uninstall borraba
 // la línea (b) del usuario y el install la trataba como suya (no-op) — de
 // ahí la reversión EXACTA que este test exige.
-func TestRcSoloMarcadorMutacionReversion(t *testing.T) {
+func TestRCSOnlyMarkerMutationReversal(t *testing.T) {
 	dir := "/home/u/.local/bin"
 	// (b) línea del USUARIO que menciona el dir SIN el marcador.
 	userLine := `export PATH="` + dir + `/extra:$PATH"  # mío, sin scout`
@@ -310,7 +310,7 @@ func TestRcSoloMarcadorMutacionReversion(t *testing.T) {
 
 // TestUninstallPurgeDataSinConfirmacion: --purge-data sin --yes y sin TTY →
 // error claro (nada borrado) tras imprimir la advertencia R8 ANTES.
-func TestUninstallPurgeDataSinConfirmacion(t *testing.T) {
+func TestUninstallPurgeDataWithoutConfirmation(t *testing.T) {
 	tmp := isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	ps, err := paths.Default()
@@ -326,29 +326,29 @@ func TestUninstallPurgeDataSinConfirmacion(t *testing.T) {
 	var out bytes.Buffer
 	opts := UninstallOptions{PurgeData: true, TaskName: testTaskName(t)}
 	_, err = runUninstall(opts, bytes.NewReader(nil), &out)
-	if err == nil || !strings.Contains(err.Error(), "--purge-data exige confirmación") {
-		t.Fatalf("sin confirmación debe rechazar con mensaje claro: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "requires interactive confirmation") {
+		t.Fatalf("without confirmation it must reject with a clear message: %v", err)
 	}
-	// La advertencia R8 se imprimió ANTES (y con hash.key presente, la suya aparte).
+	// The R8 warning was printed BEFORE (and with hash.key present, its own separately).
 	low := strings.ToLower(out.String())
-	if !strings.Contains(low, "r8") || !strings.Contains(low, "irreversible") {
-		t.Fatalf("sin la advertencia R8 ANTES de borrar:\n%s", out.String())
+	if !strings.Contains(low, "r8") || !strings.Contains(low, "irreversib") {
+		t.Fatalf("missing the R8 warning BEFORE deleting:\n%s", out.String())
 	}
 	if !strings.Contains(low, "hash.key") {
-		t.Fatalf("sin la advertencia separada de hash.key:\n%s", out.String())
+		t.Fatalf("missing the separate hash.key warning:\n%s", out.String())
 	}
 	if _, serr := os.Stat(ps.Datadir); serr != nil {
-		t.Fatal("sin confirmación NO debe borrar el datadir")
+		t.Fatal("without confirmation it must NOT delete the datadir")
 	}
 	if _, serr := os.Stat(ps.HashKey); serr != nil {
-		t.Fatal("hash.key no debe borrarse sin confirmación")
+		t.Fatal("hash.key must not be deleted without confirmation")
 	}
 	_ = tmp
 }
 
 // TestUninstallPurgeDataConYes: --purge-data --yes (scripts) → borra
 // datadir+config y la advertencia R8 quedó impresa antes.
-func TestUninstallPurgeDataConYes(t *testing.T) {
+func TestUninstallPurgeDataWithYes(t *testing.T) {
 	isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	ps, err := paths.Default()
@@ -370,19 +370,19 @@ func TestUninstallPurgeDataConYes(t *testing.T) {
 	if !strings.Contains(out.String(), "R8") {
 		t.Fatalf("la advertencia R8 debe imprimirse incluso con --yes:\n%s", out.String())
 	}
-	if s := stepNamed(steps, "datos"); s == nil || s.State != CheckOK {
-		t.Fatalf("paso datos: %+v", s)
+	if s := stepNamed(steps, "data"); s == nil || s.State != CheckOK {
+		t.Fatalf("data step: %+v", s)
 	}
 	for _, dir := range []string{ps.Datadir, ps.ConfigDir} {
 		if _, serr := os.Stat(dir); !os.IsNotExist(serr) {
-			t.Fatalf("purge: %s debió borrarse", dir)
+			t.Fatalf("purge: %s should have been deleted", dir)
 		}
 	}
 }
 
 // TestUninstallDefaultConservaDatos: default → datadir+config CONSERVADOS y
 // la ruta impresa en el paso (R8: hash.key intacta).
-func TestUninstallDefaultConservaDatos(t *testing.T) {
+func TestUninstallDefaultPreservesData(t *testing.T) {
 	isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	ps, err := paths.Default()
@@ -397,15 +397,15 @@ func TestUninstallDefaultConservaDatos(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uninstall default: %v\n%s", err, out.String())
 	}
-	s := stepNamed(steps, "datos")
-	if s == nil || !strings.Contains(s.Detail, ps.Datadir) || !strings.Contains(s.Detail, "CONSERVADOS") {
-		t.Fatalf("el paso datos debe conservar e imprimir la ruta: %+v", s)
+	s := stepNamed(steps, "data")
+	if s == nil || !strings.Contains(s.Detail, ps.Datadir) || !strings.Contains(s.Detail, "KEPT") {
+		t.Fatalf("the data step must keep and print the path: %+v", s)
 	}
 	if _, serr := os.Stat(ps.Datadir); serr != nil {
-		t.Fatal("el datadir debe CONSERVARSE por defecto")
+		t.Fatal("the datadir must be KEPT by default")
 	}
 	if _, serr := os.Stat(ps.ConfigDir); serr != nil {
-		t.Fatal("el config dir debe CONSERVARSE por defecto")
+		t.Fatal("the config dir must be KEPT by default")
 	}
 }
 
@@ -422,7 +422,7 @@ func TestInstallUninstallHelp(t *testing.T) {
 			t.Fatalf("Execute(%v): %v", args, err)
 		}
 		got := out.String()
-		want := []string{"scout", "usuario"}
+		want := []string{"scout", "user"}
 		if args[0] == "install" {
 			want = append(want, "--no-task", "--run-now")
 		} else {

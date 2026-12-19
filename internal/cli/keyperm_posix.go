@@ -1,22 +1,22 @@
 //go:build !windows
 
-// Permiso del archivo hash.key en POSIX (§6.2): 0600 — lectura/escritura
-// SOLO del usuario. Doctor lo verifica con os.Stat (chmod es efectivo en
-// POSIX, a diferencia de NTFS).
+// hash.key file permissions on POSIX (§6.2): 0600 — read/write
+// for the USER ONLY. Doctor checks it with os.Stat (chmod is effective on
+// POSIX, unlike NTFS).
 package cli
 
 import "os"
 
-// keyPermsOK verifica el modo del archivo de clave (0600, §6.2).
-// Devuelve (ok, detalle).
+// keyPermsOK checks the key file's mode (0600, §6.2).
+// Returns (ok, detail).
 func keyPermsOK(path string) (bool, string) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return false, "sin stat: " + err.Error()
+		return false, "no stat: " + err.Error()
 	}
 	mode := st.Mode().Perm()
 	if mode != 0o600 {
-		return false, "modo " + mode.String() + ", want 0600 (solo-usuario, §6.2)"
+		return false, "mode " + mode.String() + ", want 0600 (user-only, §6.2)"
 	}
-	return true, "0600 (solo-usuario, §6.2)"
+	return true, "0600 (user-only, §6.2)"
 }

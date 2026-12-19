@@ -1,10 +1,10 @@
-// Escritura de muestras del paso 4 (§12, TODO(M1.4)): agents (upsert con
-// parent_agent_id D6/X2), samples (contrato §1.5 ya validado por
-// model.Sample.Validate), cursors (por fuente, C4), sync_outbox (payload
-// truncado a 8 KB, S6a), samples_rollup (deltas horarios, C5/§6.1) y
-// schema_observations (A1). UNA transacción del escritor único (C2: el lock
-// del daemon es del archivo daemon.lock, jamás del SQLite): sample + rollup
-// + outbox se commit-ean atómicamente.
+// Sample writing for step 4 (§12, TODO(M1.4)): agents (upsert with
+// parent_agent_id D6/X2), samples (the §1.5 contract is already validated by
+// model.Sample.Validate), cursors (per source, C4), sync_outbox (payload
+// truncated to 8 KB, S6a), samples_rollup (hourly deltas, C5/§6.1), and
+// schema_observations (A1). ONE transaction for the unique writer (C2: the
+// daemon lock is on daemon.lock, never on SQLite): sample + rollup + outbox
+// are committed atomically.
 package store
 
 import (
@@ -18,20 +18,20 @@ import (
 	"github.com/mirlum/scout/internal/harness/model"
 )
 
-// AgentRow es una fila de agents (§5) — el registro que los parsers emiten
+// AgentRow is an agents row (§5) — the record emitted by parsers
 // (parse.AgentRecord/SQLiteAgentRecord).
 type AgentRow struct {
 	AgentID       string
 	Harness       string
 	Version       string
-	ProjectHash   string // HMAC local (§6.2); jamás ruta/slug en claro
-	ParentAgentID string // D6/X2: vacío = NULL = sesión raíz
+	ProjectHash   string // local HMAC (§6.2); never a cleartext path/slug
+	ParentAgentID string // D6/X2: empty = NULL = root session
 	FirstSeen     int64  // epoch ms
 	LastSeen      int64  // epoch ms
 }
 
-// CursorRow es una fila de cursors (§5): fuente-segura (ruta relativa con
-// slug hasheado / hash de root, C4), cursor (offset | rowid) e inodo/file-id.
+// CursorRow is a cursors row (§5): safe source (relative path with a hashed
+// slug / root hash, C4), cursor (offset | rowid), and inode/file-id.
 type CursorRow struct {
 	Fuente    string
 	Cursor    string
@@ -39,8 +39,8 @@ type CursorRow struct {
 	UpdatedAt int64
 }
 
-// SchemaObsRow es una observación de shape (A1, §5 schema_observations): los
-// contadores son DELTAS a sumar (last_seen/first_seen se max-ean/min-ean).
+// SchemaObsRow is a shape observation (A1, §5 schema_observations): the
+// counters are DELTAS to add (last_seen/first_seen use max/min).
 type SchemaObsRow struct {
 	Harness       string
 	Strategy      string
@@ -51,34 +51,36 @@ type SchemaObsRow struct {
 	SampleUnknown int
 }
 
-// RollupDelta es la contribución de UNA muestra al rollup horario (C5/§6.1):
-// el agregador convierte los ACUMULADOS por sesión de los parsers en
-// DELTAS del periodo (ver internal/aggregate: la política de conversión).
-// UNKNOWN no compite en max_estado (model.Estado.Severity: -1) y solo suma en
-// el conteo — "UNKNOWN se cuenta aparte" (§5).
+// RollupDelta is ONE sample's contribution to the hourly rollup (C5/§6.1):
+// the aggregator converts the parsers' per-session CUMULATIVE values into
+// period DELTAS (see internal/aggregate: the conversion policy). UNKNOWN does
+// not compete in max_estado (model.Estado.Severity: -1) and only adds to the
+// count — "UNKNOWN is counted separately" (§5).
 type RollupDelta struct {
-	BucketStart int64 // epoch ms alineado a 1 hora
+	BucketStart int64 // epoch ms aligned to one hour
 	AgentID     string
 	TokensIn    int64
 	TokensOut   int64
-	CostUSD     *float64 // nil = la fuente no da costo (cost_source: none, H3)
-	MaxEstado   model.Estado
-	Samples     int
+	// CostUSD is nil when the source does not provide cost (cost_source: none,
+	// H3).
+	CostUSD   *float64
+	MaxEstado model.Estado
+	Samples   int
 }
 
-// ValidateSample aplica el contrato §1.5 antes de persistir (defensa en
-// profundidad: el modelo ya valida; el store no acepta muestras inválidas).
+// ValidateSample applies the §1.5 contract before persistence (defense in
+// depth: the model already validates; the store does not accept invalid
+// samples).
 func ValidateSample(s model.Sample) error {
 	return s.Validate()
 }
 
-// PersistCycle escribe UN ciclo del pipeline de forma atómica: agents
-// (upsert), samples (insert), cursors (upsert), rollup (upsert de deltas),
-// schema_observations (upsert de deltas), sync_outbox (insert con payload
-// truncado a 8 KB) y agent_locations (upsert LOCAL-ONLY, v1.6 — variadic:
-// los callers existentes no cambian). attrs se serializa dentro de la tx; el
-// payload del outbox sale de la MISMA muestra ya persistida (sync_seq =
-// samples.id).
+// PersistCycle writes ONE pipeline cycle atomically: agents (upsert), samples
+// (insert), cursors (upsert), rollup (delta upsert), schema_observations
+// (delta upsert), sync_outbox (insert with the payload truncated to 8 KB),
+// and agent_locations (LOCAL-ONLY upsert, v1.6 — variadic: existing callers do
+// not change). attrs is serialized inside the transaction; the outbox payload
+// comes from the SAME already persisted sample (sync_seq = samples.id).
 func (s *Store) PersistCycle(
 	ctx context.Context,
 	agents []AgentRow,
@@ -92,30 +94,31 @@ func (s *Store) PersistCycle(
 	if s.mode != ModeWriter {
 		return ErrReadOnly
 	}
-	// Validación del contrato ANTES de abrir la tx (fail-fast sin rollback
-	// de medio ciclo). Además, §5: attrs "incluye status_reason" — el motivo
-	// del estado DEBE ser recuperable en lectura (paso 5: status/doctor
-	// muestran el estado CON su motivo, §1.5); si el parser no lo trajo en
-	// attrs, el store lo añade aquí (la historia queda con motivo completo).
+	// Contract validation BEFORE opening the transaction (fail fast without a
+	// half-cycle rollback). Also, §5: attrs "includes status_reason" — the
+	// reason for the state MUST be recoverable on read (step 5: status/doctor
+	// show the state WITH its reason, §1.5); if the parser did not provide it
+	// in attrs, the store adds it here (history keeps the complete reason).
 	for i := range samples {
 		if samples[i].Reason != "" && samples[i].Attrs["status_reason"] == nil {
-			aug := make(map[string]any, len(samples[i].Attrs)+1)
+			augmented := make(map[string]any, len(samples[i].Attrs)+1)
 			for k, v := range samples[i].Attrs {
-				aug[k] = v
+				augmented[k] = v
 			}
-			aug["status_reason"] = samples[i].Reason
-			samples[i].Attrs = aug
+			augmented["status_reason"] = samples[i].Reason
+			samples[i].Attrs = augmented
 		}
 		if err := samples[i].Validate(); err != nil {
-			return fmt.Errorf("store: muestra %d viola el contrato §1.5: %w", i, err)
+			return fmt.Errorf("store: sample %d violates the §1.5 contract: %w", i, err)
 		}
 	}
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		// agents: upsert. version/project_hash/parent solo se actualizan si
-		// el valor nuevo NO está vacío (un "" del parser es "no visto en
-		// este ciclo", no "borrar el dato": p. ej. parent colgante conserva
-		// el enlace verificado anterior, D6/X2; project_hash: el cwd llega
-		// por línea — un ciclo sin líneas cwd no pierde el hash previo).
+		// agents: upsert. version/project_hash/parent are updated only when
+		// the new value is NOT empty (an empty string from the parser means
+		// "not seen in this cycle", not "delete the data": e.g. a dangling
+		// parent preserves the previously verified link, D6/X2; project_hash:
+		// the cwd arrives per line — a cycle without cwd lines does not lose
+		// the previous hash).
 		for _, a := range agents {
 			if _, err := tx.Exec(`INSERT INTO agents
 				(agent_id, harness, version, project_hash, parent_agent_id, first_seen, last_seen)
@@ -127,16 +130,16 @@ func (s *Store) PersistCycle(
 					first_seen = min(agents.first_seen, excluded.first_seen),
 					last_seen = max(agents.last_seen, excluded.last_seen)`,
 				a.AgentID, a.Harness, a.Version, a.ProjectHash, a.ParentAgentID, a.FirstSeen, a.LastSeen); err != nil {
-				return fmt.Errorf("store: upsert agent %s: %w", a.AgentID, err)
+				return fmt.Errorf("store: upserting agent %s: %w", a.AgentID, err)
 			}
 		}
-		// samples + sync_outbox (el seq es el id autoincrement de la muestra).
+		// samples + sync_outbox (the seq is the sample's autoincrement id).
 		for _, sm := range samples {
 			var attrsJSON any
 			if len(sm.Attrs) > 0 {
 				b, err := json.Marshal(sm.Attrs)
 				if err != nil {
-					return fmt.Errorf("store: attrs de %s no serializables: %w", sm.AgentID, err)
+					return fmt.Errorf("store: attrs for %s are not serializable: %w", sm.AgentID, err)
 				}
 				attrsJSON = string(b)
 			}
@@ -144,34 +147,34 @@ func (s *Store) PersistCycle(
 			if sm.Tokens != nil {
 				tokens = *sm.Tokens
 			}
-			var modelv any
+			var modelValue any
 			if sm.Model != "" {
-				modelv = sm.Model
+				modelValue = sm.Model
 			}
 			res, err := tx.Exec(`INSERT INTO samples (agent_id, ts, model, tokens, estado, confidence, attrs)
 				VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				sm.AgentID, sm.Ts, modelv, tokens, string(sm.Estado), string(sm.Confidence), attrsJSON)
+				sm.AgentID, sm.Ts, modelValue, tokens, string(sm.Estado), string(sm.Confidence), attrsJSON)
 			if err != nil {
-				return fmt.Errorf("store: insert sample de %s: %w", sm.AgentID, err)
+				return fmt.Errorf("store: inserting sample for %s: %w", sm.AgentID, err)
 			}
 			if outboxPayload != nil {
 				seq, err := res.LastInsertId()
 				if err != nil {
-					return fmt.Errorf("store: sync_seq de %s: %w", sm.AgentID, err)
+					return fmt.Errorf("store: sync_seq for %s: %w", sm.AgentID, err)
 				}
 				kind, payload, err := outboxPayload(seq, sm)
 				if err != nil {
-					return fmt.Errorf("store: payload outbox de %s: %w", sm.AgentID, err)
+					return fmt.Errorf("store: outbox payload for %s: %w", sm.AgentID, err)
 				}
-				// §5/S6a: el payload del outbox llega SIEMPRE truncado a
-				// 8 KB con marcador (TruncatePayload: JSON válido).
+				// §5/S6a: the outbox payload ALWAYS arrives truncated to 8 KB
+				// with a marker (TruncatePayload: valid JSON).
 				if _, err := tx.Exec(`INSERT INTO sync_outbox (sync_seq, kind, payload, ready_at)
 					VALUES (?, ?, ?, ?)`, seq, kind, TruncatePayload([]byte(payload), model.AttrsBytesMax), sm.Ts); err != nil {
-					return fmt.Errorf("store: insert outbox seq=%d: %w", seq, err)
+					return fmt.Errorf("store: inserting outbox seq=%d: %w", seq, err)
 				}
 			}
 		}
-		// cursors: upsert por fuente (§5).
+		// cursors: upsert per source (§5).
 		for _, c := range cursors {
 			if _, err := tx.Exec(`INSERT INTO cursors (fuente, cursor, inode, updated_at)
 				VALUES (?, ?, NULLIF(?, ''), ?)
@@ -180,17 +183,17 @@ func (s *Store) PersistCycle(
 					inode = CASE WHEN excluded.inode IS NOT NULL THEN excluded.inode ELSE cursors.inode END,
 					updated_at = excluded.updated_at`,
 				c.Fuente, c.Cursor, c.Inode, c.UpdatedAt); err != nil {
-				return fmt.Errorf("store: upsert cursor %s: %w", c.Fuente, err)
+				return fmt.Errorf("store: upserting cursor %s: %w", c.Fuente, err)
 			}
 		}
-		// samples_rollup: upsert de DELTAS (sumar en el bucket; max_estado
-		// por severidad OK < WARNING < CRITICAL, UNKNOWN cuenta aparte — §5).
+		// samples_rollup: DELTA upsert (sum into the bucket; max_estado by
+		// severity OK < WARNING < CRITICAL, UNKNOWN counted separately — §5).
 		for _, r := range rollups {
 			if err := upsertRollup(tx, r); err != nil {
 				return err
 			}
 		}
-		// schema_observations: upsert de deltas (A1, §9.5).
+		// schema_observations: delta upsert (A1, §9.5).
 		for _, o := range obs {
 			if _, err := tx.Exec(`INSERT INTO schema_observations
 				(harness, strategy, schema_hash, first_seen, last_seen, sample_ok, sample_unknown)
@@ -201,11 +204,11 @@ func (s *Store) PersistCycle(
 					sample_ok = schema_observations.sample_ok + excluded.sample_ok,
 					sample_unknown = schema_observations.sample_unknown + excluded.sample_unknown`,
 				o.Harness, o.Strategy, o.SchemaHash, o.FirstSeen, o.LastSeen, o.SampleOK, o.SampleUnknown); err != nil {
-				return fmt.Errorf("store: upsert schema_observations %s: %w", o.SchemaHash, err)
+				return fmt.Errorf("store: upserting schema_observations %s: %w", o.SchemaHash, err)
 			}
 		}
-		// agent_locations: upsert LOCAL-ONLY (v1.6, punto 3) dentro de la
-		// MISMA tx del ciclo (§5: un ciclo = un commit).
+		// agent_locations: LOCAL-ONLY upsert (v1.6, point 3) inside the SAME
+		// cycle transaction (§5: one cycle = one commit).
 		if err := persistLocations(tx, locations); err != nil {
 			return err
 		}
@@ -213,9 +216,10 @@ func (s *Store) PersistCycle(
 	})
 }
 
-// severityExcluded/severityExisting: severidad en SQL para el max_estado del
-// rollup (OK < WARNING < CRITICAL; UNKNOWN se cuenta aparte: no eleva el
-// máximo — §5). Los CASE van inline: un `?` no puede referencar una columna.
+// sevExcluded/sevExisting: SQL severity for the rollup's max_estado (OK <
+// WARNING < CRITICAL; UNKNOWN is counted separately: it does not raise the
+// maximum — §5). The CASE expressions are inline: a `?` cannot reference a
+// column.
 const (
 	sevExcluded = `(CASE excluded.max_estado WHEN 'WARNING' THEN 1 WHEN 'CRITICAL' THEN 2 ELSE 0 END)`
 	sevExisting = `(CASE samples_rollup.max_estado WHEN 'WARNING' THEN 1 WHEN 'CRITICAL' THEN 2 ELSE 0 END)`
@@ -226,8 +230,8 @@ func upsertRollup(tx *sql.Tx, r RollupDelta) error {
 	if r.CostUSD != nil {
 		cost = *r.CostUSD
 	}
-	// cost_usd: los deltas se SUMAN (costo acumulado por sesión → periodo);
-	// NULL (fuente sin costo) conserva el valor previo.
+	// cost_usd: deltas are SUMMED (cumulative session cost → period);
+	// NULL (source without cost) preserves the previous value.
 	_, err := tx.Exec(`INSERT INTO samples_rollup
 		(bucket_start, agent_id, tokens_in, tokens_out, cost_usd, max_estado, samples)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -243,15 +247,16 @@ func upsertRollup(tx *sql.Tx, r RollupDelta) error {
 			samples = samples + excluded.samples`,
 		r.BucketStart, r.AgentID, r.TokensIn, r.TokensOut, cost, string(r.MaxEstado), r.Samples)
 	if err != nil {
-		return fmt.Errorf("store: upsert rollup bucket=%d agent=%s: %w", r.BucketStart, r.AgentID, err)
+		return fmt.Errorf("store: upserting rollup bucket=%d agent=%s: %w", r.BucketStart, r.AgentID, err)
 	}
 	return nil
 }
 
-// LastSample devuelve la última muestra persistida de un agente (el
-// agregador la usa como BASE de los acumulados para derivar deltas, §6.1:
-// "tokens reconstruidos por diferencia de acumulados"). attrs va crudo (JSON)
-// para que aggregate extraiga el desglose sin que store conozca los campos.
+// LastSample returns an agent's latest persisted sample (the aggregator uses
+// it as the BASE for cumulative values to derive deltas, §6.1: "tokens
+// reconstructed by the difference of cumulative values"). attrs travels raw
+// (JSON) so aggregate can extract the breakdown without store knowing the
+// fields.
 func (s *Store) LastSample(ctx context.Context, agentID string) (ts int64, attrsJSON string, tokens sql.NullInt64, found bool, err error) {
 	var attrs sql.NullString
 	row := s.db.QueryRowContext(ctx, `SELECT ts, COALESCE(attrs, ''), COALESCE(tokens, 0)
@@ -260,19 +265,19 @@ func (s *Store) LastSample(ctx context.Context, agentID string) (ts int64, attrs
 		if err == sql.ErrNoRows {
 			return 0, "", sql.NullInt64{}, false, nil
 		}
-		return 0, "", sql.NullInt64{}, false, fmt.Errorf("store: última muestra de %s: %w", agentID, err)
+		return 0, "", sql.NullInt64{}, false, fmt.Errorf("store: latest sample for %s: %w", agentID, err)
 	}
 	return ts, attrs.String, tokens, true, nil
 }
 
-// SumWindow suma los deltas del rollup de un agente dentro de una ventana
-// (§1.5: WARNING/CRITICAL por consumo sobre umbral por ventana). Devuelve
-// tokens (in+out) y costo sumados.
+// SumWindow sums an agent's rollup deltas within a window (§1.5:
+// WARNING/CRITICAL for consumption above the per-window threshold). It
+// returns summed tokens (in+out) and cost.
 func (s *Store) SumWindow(ctx context.Context, agentID string, sinceMS int64) (tokens int64, cost float64, hasCost bool, err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT tokens_in, tokens_out, cost_usd
 		FROM samples_rollup WHERE agent_id = ? AND bucket_start >= ?`, agentID, sinceMS)
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("store: ventana de rollup de %s: %w", agentID, err)
+		return 0, 0, false, fmt.Errorf("store: rollup window for %s: %w", agentID, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -290,54 +295,56 @@ func (s *Store) SumWindow(ctx context.Context, agentID string, sinceMS int64) (t
 	return tokens, cost, hasCost, rows.Err()
 }
 
-// CountRawSamples cuenta las filas crudas de samples (gatillo de compactación
-// al superar max_raw_rows, §5).
+// CountRawSamples counts the raw samples rows (compaction trigger after
+// exceeding max_raw_rows, §5).
 func (s *Store) CountRawSamples(ctx context.Context) (int, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM samples`).Scan(&n); err != nil {
-		return 0, fmt.Errorf("store: conteo de samples: %w", err)
+		return 0, fmt.Errorf("store: counting samples rows: %w", err)
 	}
 	return n, nil
 }
 
-// Retention son los parámetros de compactación/retención (§5, defaults en
+// Retention contains the compaction/retention parameters (§5, defaults in
 // internal/config).
 type Retention struct {
-	RawDays       int // crudo: 7 días (C5)
-	RollupDays    int // rollup: 365 días (C5)
-	OutboxDays    int // sync_outbox no enviado: 30 días (§5)
-	AgentIdleDays int // agents sin muestras: 90 días (§5)
-	MaxRawRows    int // gatillo por filas (§5: 200k)
-	DiskCapMB     int // tope de disco total (§5: 200 MB) → compactación agresiva
+	RawDays       int // raw: 7 days (C5)
+	RollupDays    int // rollup: 365 days (C5)
+	OutboxDays    int // unsent sync_outbox: 30 days (§5)
+	AgentIdleDays int // agents without samples: 90 days (§5)
+	MaxRawRows    int // row-count trigger (§5: 200k)
+	DiskCapMB     int // total disk cap (§5: 200 MB) → aggressive compaction
 }
 
-// CompactStats reporta lo que hizo el pase de compactación (doctor del paso 5
-// lo muestra; Aggressive = se superó el tope de disco, §5).
+// CompactStats reports what the compaction pass did (step 5's doctor displays
+// it; Aggressive = the disk cap was exceeded, §5).
 type CompactStats struct {
-	RolledBuckets   int  // buckets nuevos agregados al rollup (C5)
-	DeletedRaw      int  // filas crudas borradas
-	DeletedRollup   int  // filas de rollup borradas (365 d)
-	PrunedAgents    int  // agents sin muestras podados (90 d)
-	TrimmedOutbox   int  // filas de sync_outbox recortadas (30 d)
-	Aggressive      bool // compactación agresiva por tope de disco (§5)
+	RolledBuckets   int  // new buckets aggregated into the rollup (C5)
+	DeletedRaw      int  // deleted raw rows
+	DeletedRollup   int  // deleted rollup rows (365 days)
+	PrunedAgents    int  // agents without samples pruned (90 days)
+	TrimmedOutbox   int  // sync_outbox rows trimmed (30 days)
+	Aggressive      bool // aggressive compaction due to the disk cap (§5)
 	DiskCapExceeded bool
 }
 
-// Compact ejecuta la compactación/retención (§5, C5) en UNA transacción:
+// Compact runs compaction/retention (§5, C5) in ONE transaction:
 //
-//  1. El crudo se agrega a samples_rollup ANTES de borrarse (C5): los
-//     buckets viejos (anteriores al cutoff del crudo) sin fila de rollup se
-//     calculan desde el crudo con la MISMA regla de deltas que usa el
-//     agregador en vivo (cum(bucket) − cum(bucket anterior)) — así ambos
-//     caminos producen exactamente la misma serie.
-//  2. Borrado del crudo anterior al cutoff, conservando la ÚLTIMA muestra de
-//     cada agente como ancla (el agregador la usa como base de los
-//     acumulados: sin ancla, un delta futuro atribuiría todo el histórico
-//     otra vez).
-//  3. Rollup anterior a 365 días borrado; agents sin muestras > 90 días
-//     podados; sync_outbox no enviado > 30 días recortado (§5).
-//  4. Tope de disco: si buffer.db lo supera, borrado agresivo del crudo
-//     (excepto anclas) y flag para doctor (§5). incremental_vacuum al final.
+//  1. Raw data is aggregated into samples_rollup BEFORE deletion (C5): old
+//     buckets (before the raw cutoff) without a rollup row are computed from
+//     raw data with the SAME delta rule used by the live aggregator
+//     (cum(bucket) − cum(previous bucket)) — both paths therefore produce
+//     exactly the same series.
+//  2. Raw data before the cutoff is deleted, except the LATEST sample for
+//     each agent as an anchor (the aggregator uses it as the base for
+//     cumulative values: without an anchor, a future delta would attribute
+//     the entire history again).
+//  3. Rollup older than 365 days is deleted; agents without samples for >
+//     90 days are pruned; unsent sync_outbox older than 30 days is trimmed
+//     (§5).
+//  4. Disk cap: if buffer.db exceeds it, raw data is aggressively deleted
+//     (except anchors) and the flag is set for doctor (§5). incremental_vacuum
+//     runs at the end.
 func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (CompactStats, error) {
 	if s.mode != ModeWriter {
 		return CompactStats{}, ErrReadOnly
@@ -349,74 +356,75 @@ func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (Compac
 	agentCutoff := now.AddDate(0, 0, -r.AgentIdleDays).UnixMilli()
 
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		// (1) Backfill de rollup para buckets viejos sin fila (C5: el crudo
-		// se agrega ANTES de borrarse). La regla de deltas es la del
-		// agregador: para cada agente, cum último de cada bucket − cum
-		// último del bucket anterior (baseline 0 para el primero).
+		// (1) Rollup backfill for old buckets without a row (C5: raw data is
+		// aggregated BEFORE deletion). The delta rule is the live
+		// aggregator's: for each agent, the last cumulative value in each
+		// bucket − the last cumulative value in the previous bucket (baseline
+		// 0 for the first).
 		rolled, err := backfillRollup(ctx, tx, rawCutoff)
 		if err != nil {
 			return err
 		}
 		stats.RolledBuckets = rolled
 
-		// (2) Borrado del crudo: anterior al cutoff SALVO el ancla (última
-		// muestra por agente, max(id) ≅ max(ts) por orden de inserción).
+		// (2) Delete raw data before the cutoff, EXCEPT the anchor (the
+		// latest sample per agent, max(id) ≅ max(ts) by insertion order).
 		res, err := tx.ExecContext(ctx, `DELETE FROM samples
 			WHERE ts < ? AND id NOT IN (SELECT max(id) FROM samples GROUP BY agent_id)`, rawCutoff)
 		if err != nil {
-			return fmt.Errorf("store: borrado de crudo (retención %d d): %w", r.RawDays, err)
+			return fmt.Errorf("store: deleting raw data (retention %d days): %w", r.RawDays, err)
 		}
-		stats.DeletedRaw = int(afectadas(res))
+		stats.DeletedRaw = int(affectedRows(res))
 
-		// (3a) Rollup anterior a la retención larga.
+		// (3a) Rollup before the long retention period.
 		res, err = tx.ExecContext(ctx, `DELETE FROM samples_rollup WHERE bucket_start < ?`, rollupCutoff)
 		if err != nil {
-			return fmt.Errorf("store: borrado de rollup (retención %d d): %w", r.RollupDays, err)
+			return fmt.Errorf("store: deleting rollup (retention %d days): %w", r.RollupDays, err)
 		}
-		stats.DeletedRollup = int(afectadas(res))
+		stats.DeletedRollup = int(affectedRows(res))
 
-		// (3b) agents sin muestras ni rollup por más de agent_idle_days.
+		// (3b) agents without samples or rollup for more than agent_idle_days.
 		res, err = tx.ExecContext(ctx, `DELETE FROM agents
 			WHERE last_seen < ?
 			  AND NOT EXISTS (SELECT 1 FROM samples WHERE samples.agent_id = agents.agent_id)
 			  AND NOT EXISTS (SELECT 1 FROM samples_rollup WHERE samples_rollup.agent_id = agents.agent_id)`, agentCutoff)
 		if err != nil {
-			return fmt.Errorf("store: poda de agents (>%d d sin muestras): %w", r.AgentIdleDays, err)
+			return fmt.Errorf("store: pruning agents (>%d days without samples): %w", r.AgentIdleDays, err)
 		}
-		stats.PrunedAgents = int(afectadas(res))
+		stats.PrunedAgents = int(affectedRows(res))
 
-		// (3b-locations) agent_locations sin refresco en el mismo cutoff
-		// (v1.6): un agente vivo refresca su fila en cada ciclo — una fila
-		// vieja es de un agente podado. LOCAL-ONLY: la poda libera SU disco.
+		// (3b-locations) agent_locations without a refresh at the same cutoff
+		// (v1.6): a live agent refreshes its row on every cycle — an old row
+		// belongs to a pruned agent. LOCAL-ONLY: pruning frees ITS disk.
 		if lerr := pruneLocations(tx, agentCutoff); lerr != nil {
 			return lerr
 		}
 
-		// (3b-dedup) fuentes del estado de dedup sin toque desde el mismo
-		// cutoff (v1.5 del esquema — Encargo re-acotado 5): una fuente del
-		// almacén se toca en cada pasada que la escanea — una fila vieja es
-		// de una fuente muerta (transcript eliminado). La política FIFO/
-		// consolidación NO cambia: esto libera las FILAS huérfanas de la
-		// tabla nueva con la MISMA retención que agents/locations.
+		// (3b-dedup) dedup-state sources without a touch at the same cutoff
+		// (schema v1.5 — Task re-scoped 5): a store source is touched on
+		// every pass that scans it — an old row belongs to a dead source
+		// (deleted transcript). The FIFO/consolidation policy does not
+		// change: this frees the new table's ORPHAN rows with the SAME
+		// retention as agents/locations.
 		if _, err := s.PruneDedupStale(tx, agentCutoff); err != nil {
 			return err
 		}
 
-		// (3c) sync_outbox: en hito 1 se llena con todo lo push-able y se
-		// recorta a los últimos outbox_days no enviados (§5; sin central,
-		// sent_at queda NULL).
+		// (3c) sync_outbox: in milestone 1 it receives every pushable item
+		// and is trimmed to the latest unsent outbox_days (§5; without a
+		// central service, sent_at remains NULL).
 		res, err = tx.ExecContext(ctx, `DELETE FROM sync_outbox WHERE sent_at IS NULL AND ready_at < ?`, outboxCutoff)
 		if err != nil {
-			return fmt.Errorf("store: recorte de sync_outbox (>%d d): %w", r.OutboxDays, err)
+			return fmt.Errorf("store: trimming sync_outbox (>%d days): %w", r.OutboxDays, err)
 		}
-		stats.TrimmedOutbox = int(afectadas(res))
+		stats.TrimmedOutbox = int(affectedRows(res))
 		return nil
 	})
 	if err != nil {
 		return CompactStats{}, err
 	}
 
-	// (4) Tope de disco (fuera de la tx: mide el archivo real, D5/§5).
+	// (4) Disk cap (outside the transaction: measures the actual file, D5/§5).
 	size := fileSize(s.path)
 	if size > 0 && r.DiskCapMB > 0 && size > int64(r.DiskCapMB)*1024*1024 {
 		stats.DiskCapExceeded = true
@@ -428,48 +436,48 @@ func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (Compac
 			if err != nil {
 				return err
 			}
-			stats.DeletedRaw += int(afectadas(res))
+			stats.DeletedRaw += int(affectedRows(res))
 			return nil
 		}); err != nil {
-			return stats, fmt.Errorf("store: compactación agresiva por tope de disco (§5): %w", err)
+			return stats, fmt.Errorf("store: aggressive compaction due to the disk cap (§5): %w", err)
 		}
 	}
-	// incremental_vacuum (§5) — el auto_vacuum=incremental recupera páginas.
+	// incremental_vacuum (§5) — auto_vacuum=incremental reclaims pages.
 	if _, err := s.db.ExecContext(ctx, `PRAGMA incremental_vacuum(200)`); err != nil {
 		return stats, fmt.Errorf("store: incremental_vacuum: %w", err)
 	}
 	return stats, nil
 }
 
-// CheckpointWAL ejecuta un checkpoint PASSIVE sobre el buffer PROPIO de
-// scout (§5: "WAL checkpoint periódico (60 s) solo sobre el buffer
-// propio — nunca sobre las BD de los harnesses", §3.1 c). PASSIVE no bloquea
-// lectores ni fuerza el traslado del WAL en uso.
+// CheckpointWAL runs a PASSIVE checkpoint on scout's OWN buffer (§5: "periodic
+// WAL checkpoint (60 s) only on scout's own buffer — never on harness
+// databases", §3.1 c). PASSIVE does not block readers or force the in-use WAL
+// to be moved.
 func (s *Store) CheckpointWAL(ctx context.Context) error {
 	if s.mode != ModeWriter {
 		return ErrReadOnly
 	}
 	if _, err := s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`); err != nil {
-		return fmt.Errorf("store: wal_checkpoint del buffer propio: %w", err)
+		return fmt.Errorf("store: checkpointing the own buffer's WAL: %w", err)
 	}
 	return nil
 }
 
-func afectadas(res sql.Result) int64 { n, _ := res.RowsAffected(); return n }
+func affectedRows(res sql.Result) int64 { n, _ := res.RowsAffected(); return n }
 
-// cum es un acumulado crudo de una muestra (desglose de attrs o total).
-type cum struct {
+// cumulative is a sample's raw cumulative value (attrs breakdown or total).
+type cumulative struct {
 	in, out int64
 	cost    float64
 	hasCost bool
 }
 
-func cumOf(attrsJSON string, tokens sql.NullInt64) cum {
+func cumulativeOf(attrsJSON string, tokens sql.NullInt64) cumulative {
 	var m map[string]any
 	if attrsJSON != "" {
 		_ = json.Unmarshal([]byte(attrsJSON), &m)
 	}
-	c := cum{}
+	c := cumulative{}
 	if v, ok := m["tokens_input"].(float64); ok {
 		c.in = int64(v)
 	}
@@ -480,8 +488,9 @@ func cumOf(attrsJSON string, tokens sql.NullInt64) cum {
 		c.cost = v
 		c.hasCost = true
 	}
-	// Sin desglose en attrs: el total de la muestra va a tokens_in (§5:
-	// "desglose si la fuente lo provee (attrs); si no, total en tokens_in").
+	// Without a breakdown in attrs: the sample total goes to tokens_in (§5:
+	// "breakdown if the source provides it (attrs); otherwise, total in
+	// tokens_in").
 	if c.in == 0 && c.out == 0 && tokens.Valid && tokens.Int64 > 0 {
 		c.in = tokens.Int64
 	}
@@ -490,18 +499,18 @@ func cumOf(attrsJSON string, tokens sql.NullInt64) cum {
 
 func hourBucket(ts int64) int64 { return ts - ts%3_600_000 }
 
-// backfillRollup agrega al rollup los buckets del crudo ANTERIORES al cutoff
-// que no tengan fila (C5: el crudo se agrega ANTES de borrarse). La regla de
-// deltas es EXACTAMENTE la del agregador en vivo (internal/aggregate):
-// delta(muestra) = cum(muestra) − cum(muestra anterior del agente), con
-// baseline 0 para la primera, atribuido al bucket horario de la muestra. Un
-// bucket que YA tiene fila queda intacto (ON CONFLICT DO NOTHING): los
-// deltas incrementales del agregador son la fuente viva y no se duplican.
+// backfillRollup aggregates raw buckets older than the cutoff that have no
+// rollup row (C5: raw data is aggregated BEFORE deletion). The delta rule is
+// EXACTLY the live aggregator's (internal/aggregate): delta(sample) =
+// cum(sample) − cum(previous sample for the agent), with baseline 0 for the
+// first, attributed to the sample's hourly bucket. A bucket that ALREADY has
+// a row remains intact (ON CONFLICT DO NOTHING): the aggregator's
+// incremental deltas are the live source and are not duplicated.
 func backfillRollup(ctx context.Context, tx *sql.Tx, rawCutoff int64) (int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT agent_id, ts, COALESCE(attrs, ''), COALESCE(tokens, 0), estado
 		FROM samples WHERE ts < ? ORDER BY agent_id, ts, id`, rawCutoff)
 	if err != nil {
-		return 0, fmt.Errorf("store: backfill rollup: %w", err)
+		return 0, fmt.Errorf("store: rollup backfill: %w", err)
 	}
 	defer rows.Close()
 
@@ -511,12 +520,13 @@ func backfillRollup(ctx context.Context, tx *sql.Tx, rawCutoff int64) (int, erro
 		in, out int64
 		cost    float64
 		hasCost bool
-		estados []model.Estado
+		states  []model.Estado
 		samples int
 	}
-	var curAgent string
-	var cur *acc
-	lastCum := map[string]cum{} // agent_id → último acumulado crudo visto
+	var currentAgent string
+	var current *acc
+	// agent_id → latest raw cumulative value seen.
+	lastCumulative := map[string]cumulative{}
 	flush := func(key string, a *acc) error {
 		if a == nil || a.samples == 0 {
 			return nil
@@ -529,8 +539,8 @@ func backfillRollup(ctx context.Context, tx *sql.Tx, rawCutoff int64) (int, erro
 			(bucket_start, agent_id, tokens_in, tokens_out, cost_usd, max_estado, samples)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(bucket_start, agent_id) DO NOTHING`,
-			a.bucket, key, a.in, a.out, cost, string(model.MaxEstado(a.estados)), a.samples); err != nil {
-			return fmt.Errorf("store: backfill rollup bucket=%d agent=%s: %w", a.bucket, key, err)
+			a.bucket, key, a.in, a.out, cost, string(model.MaxState(a.states)), a.samples); err != nil {
+			return fmt.Errorf("store: rollup backfill bucket=%d agent=%s: %w", a.bucket, key, err)
 		}
 		rolled++
 		return nil
@@ -540,40 +550,40 @@ func backfillRollup(ctx context.Context, tx *sql.Tx, rawCutoff int64) (int, erro
 		var ts int64
 		var attrs string
 		var tokens sql.NullInt64
-		var estado string
-		if err := rows.Scan(&agentID, &ts, &attrs, &tokens, &estado); err != nil {
+		var state string
+		if err := rows.Scan(&agentID, &ts, &attrs, &tokens, &state); err != nil {
 			return 0, err
 		}
-		if agentID != curAgent {
-			if err := flush(curAgent, cur); err != nil {
+		if agentID != currentAgent {
+			if err := flush(currentAgent, current); err != nil {
 				return 0, err
 			}
-			curAgent, cur = agentID, nil
+			currentAgent, current = agentID, nil
 		}
 		bucket := hourBucket(ts)
-		if cur == nil || cur.bucket != bucket {
-			if err := flush(curAgent, cur); err != nil {
+		if current == nil || current.bucket != bucket {
+			if err := flush(currentAgent, current); err != nil {
 				return 0, err
 			}
-			cur = &acc{bucket: bucket}
+			current = &acc{bucket: bucket}
 		}
-		prev := lastCum[agentID]
-		c := cumOf(attrs, tokens)
-		cur.in += max0(c.in - prev.in)
-		cur.out += max0(c.out - prev.out)
+		prev := lastCumulative[agentID]
+		c := cumulativeOf(attrs, tokens)
+		current.in += max0(c.in - prev.in)
+		current.out += max0(c.out - prev.out)
 		if c.hasCost {
-			cur.cost += maxF(c.cost - prev.cost)
-			cur.hasCost = true
+			current.cost += maxF(c.cost - prev.cost)
+			current.hasCost = true
 		}
-		lastCum[agentID] = c
-		cur.estados = append(cur.estados, model.Estado(estado))
-		cur.samples++
+		lastCumulative[agentID] = c
+		current.states = append(current.states, model.Estado(state))
+		current.samples++
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	if cur != nil {
-		if err := flush(curAgent, cur); err != nil {
+	if current != nil {
+		if err := flush(currentAgent, current); err != nil {
 			return 0, err
 		}
 	}

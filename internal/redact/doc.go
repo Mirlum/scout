@@ -1,7 +1,7 @@
-// Package redact aplica la política de redacción (§6.2): allowlist cerrada
-// declarada en el manifiesto, hash local HMAC-SHA256 con la clave de
-// <datadir>/hash.key para rutas/slugs de proyecto, y redactor de patrones
-// (segunda barrera, R4-like). El contenido muere aquí y nunca avanza. Errores
-// de parseo seguros (D1: offset/hash, jamás la línea cruda) y marcador de
-// rotación de clave (R8: hash_key_rotated).
+// Package redact applies the redaction policy (§6.2): a closed allowlist
+// declared in the manifest, local HMAC-SHA256 hashing with the key from
+// <datadir>/hash.key for project paths/slugs, and a pattern redactor
+// (second barrier, R4-like). Content ends here and never proceeds. Safe
+// parse errors (D1: offset/hash, never the raw line) and a key-rotation
+// marker (R8: hash_key_rotated).
 package redact

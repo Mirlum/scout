@@ -1,12 +1,12 @@
-# Manifiesto de claude-code (v1.5, §3.3; H1–H6 v1.3) — VERIFICADO con captura
-# real de claude-code 2.1.347 (mock Anthropic, 2026-12-15; el mock solo fija
-# el texto del modelo, el formato de sesión es el que escribe Claude Code).
-# El esquema de línea (tipos assistant/user + 15 bookkeeping) está verificado;
-# siguen DOCUMENTALES (sin captura) los caminos de `subagents/`,
-# `tool_use`/`tool_result` y `resume`. Sin `versions` (v1.5, C1): el criterio es
-# el HASH DEL ESQUEMA observado contra los fixtures conocidos (schema_observations)
-# — ~15 tipos de entrada que cambian entre builds; el DDL/las claves de línea
-# NO son contrato.
+# claude-code manifest (v1.5, §3.3; H1–H6 v1.3) — VERIFIED with a real
+# claude-code 2.1.347 capture (mock Anthropic, 2026-12-15; the mock only fixes
+# the model text; Claude Code itself writes the session format).
+# The line schema (assistant/user types + 15 bookkeeping types) is verified;
+# the `subagents/`, `tool_use`/`tool_result`, and `resume` paths remain
+# DOCUMENTARY (no capture). Without `versions` (v1.5, C1): the criterion is
+# the HASH OF THE SCHEMA observed against known fixtures (schema_observations)
+# — ~15 input types that change between builds; the DDL/line keys are NOT a
+# contract.
 harness: claude-code
 paths:
   linux:   ["~/.claude/projects"]
@@ -14,30 +14,42 @@ paths:
   windows: ["%USERPROFILE%\\.claude\\projects"]
 strategy: jsonl_line_schema
 params:
-  glob: "*.jsonl"                     # H6d: nombre-uuid; non-transcripts del dir del slug → tolerados sin alarmar
-  dedup_key: message.id               # H1: un turno API = N líneas `assistant` con el MISMO usage → dedup por id, ÚLTIMO valor gana
-  usage_at: message.usage             # H3: usage NO es top-level
+  # H6d: name-uuid; non-transcripts in the slug directory are tolerated
+  # without alarms.
+  glob: "*.jsonl"
+  # H1: one API turn = N `assistant` lines with the SAME usage → dedup by id,
+  # LAST value wins.
+  dedup_key: message.id
+  usage_at: message.usage # H3: usage is NOT top-level
   entries:
     assistant:
-      model: [message.model]          # C1: lista ORDENADA de candidatos (por presencia)
-      usage: [message.usage, usage]   # C1: candidatos (usage top-level en versiones viejas)
-    user: { kind: "doble-semantica" } # H5: prompt humano (content string) vs tool_result (content[0].type + toolUseResult)
+      model: [message.model] # C1: ORDERED candidate list (by presence)
+      # C1: candidates (top-level usage in older versions).
+      usage: [message.usage, usage]
+    # H5: human prompt (content string) vs tool_result (content[0].type +
+    # toolUseResult).
+    user: { kind: "doble-semantica" }
+    # H5: bookkeeping → does not inflate unknown_lines.
+    # The first 7 are documentary (2.1.9); the last 8 are VERIFIED with a real
+    # claude-code 2.1.347 capture (mock Anthropic, 2026-12-15).
     known_discarded: [summary, attachment, ai-title, custom-title, agent-name,
                       permission-mode, file-history-snapshot,
                       api-request-route, queue-operation, atis-latch, last-prompt,
                       cost-state, api-request-shape, api-request-blob, api-request]
-                                      # H5: bookkeeping → no inflan unknown_lines.
-                                      # Los 7 primeros documentales (2.1.9); los 8 últimos
-                                      # VERIFICADOS con captura real de claude-code 2.1.347 (mock Anthropic, 2026-12-15).
-extra_paths:                          # H2: subagentes del MISMO harness (isSidechain: true; agentId = nombre de archivo)
+# H2: subagents from the SAME harness (isSidechain: true; agentId = file name).
+extra_paths:
   - "<session-uuid>/subagents/agent-<agentId>.jsonl"
 allow: [timestamp, uuid, sessionId, type, isSidechain, agentId, message.id, version,
         message.model, message.usage.input_tokens, message.usage.output_tokens,
         message.usage.cache_read_input_tokens, message.usage.cache_creation_input_tokens,
         toolUseResult.agentId]
-hash: [cwd]                # H4: project_hash desde el CWD de las líneas; NUNCA desde el slug (irreversible/colisionable)
-capabilities: [observe]    # luego: pause, switch_model (§4)
-exec: null                 # reservado para WASM o subproceso (§3.2)
-cost_source: none          # H3 (2.1.9): cost/duration no se derivaban del transcript. NOTA (captura 2.1.347):
-                            # la línea `cost-state` trae totalCostUSD y modelUsage[*].costUSD — coste REAL disponible;
-                            # pendiente de explotar (feature aparte, no de la verificación de esquema).
+# H4: project_hash from the lines' CWD; NEVER from the slug
+# (irreversible/collision-prone).
+hash: [cwd]
+capabilities: [observe] # later: pause, switch_model (§4)
+exec: null              # reserved for WASM or a subprocess (§3.2)
+# H3 (2.1.9): cost/duration were not derived from the transcript. NOTE
+# (2.1.347 capture): the `cost-state` line carries totalCostUSD and
+# modelUsage[*].costUSD — REAL cost is available; exploring it is a separate
+# feature, not schema verification.
+cost_source: none

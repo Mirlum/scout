@@ -11,11 +11,11 @@ coverage.out
 coverage.txt
 profile.out
 
-# --- Datos locales de scout: NUNCA deben poder commitearse ---
-# hash.key = clave de hash local (HMAC de rutas/slugs, §6.2) — secreto del host.
-# daemon.lock = lock a nivel de SO del daemon (§1.4, C2) — estado local.
-# buffer.db* = buffer SQLite local (§5).
-# Sin barra inicial: también se ignoran si aparecen en cualquier subdirectorio.
+# --- Local scout data: these must NEVER be committable ---
+# hash.key = local hash key (HMAC of paths/slugs, §6.2) — host secret.
+# daemon.lock = OS-level daemon lock (§1.4, C2) — local state.
+# buffer.db* = local SQLite buffer (§5).
+# No leading slash: they are also ignored if they appear in any subdirectory.
 hash.key
 daemon.lock
 scout.db*
@@ -27,7 +27,7 @@ buffer.db*
 # --- Logs ---
 *.log
 
-# Los fixtures de testdata SÍ pueden incluir -wal/-shm sintéticos (§9.1, D2):
+# testdata fixtures MAY include synthetic -wal/-shm (§9.1, D2):
 !testdata/**/*.db-wal
 !testdata/**/*.db-shm
 !testdata/**/*.lock

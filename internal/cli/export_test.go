@@ -24,21 +24,21 @@ import (
 func buildExportBuffer(t *testing.T, ps paths.PathSet) {
 	t.Helper()
 	now := time.Now()
-	vieja := now.Add(-5 * 24 * time.Hour).UnixMilli() // fuera de la ventana activa de status (A3: histórico → export)
-	fresca := now.Add(-time.Minute).UnixMilli()
+	old := now.Add(-5 * 24 * time.Hour).UnixMilli() // fuera de la ventana activa de status (A3: histórico → export)
+	fresh := now.Add(-time.Minute).UnixMilli()
 	st := writeBuffer(t, ps,
 		[]store.AgentRow{
-			agentRow("opencode:aa11:sesA", "opencode", "", vieja),
-			agentRow("opencode:aa11:sesAchild", "opencode", "opencode:aa11:sesA", vieja),
-			agentRow("claude-code:bb22:uuidB", "claude-code", "", fresca),
+			agentRow("opencode:aa11:sesA", "opencode", "", old),
+			agentRow("opencode:aa11:sesAchild", "opencode", "opencode:aa11:sesA", old),
+			agentRow("claude-code:bb22:uuidB", "claude-code", "", fresh),
 		},
 		[]model.Sample{
-			sampleOf("opencode:aa11:sesA", vieja, model.EstadoOK, "actividad", 500, map[string]any{"directory_hash": "d1", "project_id_hash": "p1", "status_reason": "actividad"}),
-			sampleOf("opencode:aa11:sesAchild", vieja, model.EstadoWarning, "budget_warning", 60, nil),
-			sampleOf("claude-code:bb22:uuidB", fresca, model.EstadoOK, "actividad", 7, nil),
+			sampleOf("opencode:aa11:sesA", old, model.EstadoOK, "actividad", 500, map[string]any{"directory_hash": "d1", "project_id_hash": "p1", "status_reason": "actividad"}),
+			sampleOf("opencode:aa11:sesAchild", old, model.EstadoWarning, "budget_warning", 60, nil),
+			sampleOf("claude-code:bb22:uuidB", fresh, model.EstadoOK, "actividad", 7, nil),
 		})
 	// Rollup viejo (la serie larga que sobrevive a la poda del crudo, C5).
-	bucket := vieja - vieja%3_600_000
+	bucket := old - old%3_600_000
 	if err := st.PersistCycle(context.Background(), nil, nil, nil,
 		[]store.RollupDelta{{BucketStart: bucket, AgentID: "opencode:aa11:sesA", TokensIn: 300, TokensOut: 200, CostUSD: ptrFloat(0.4), MaxEstado: model.EstadoOK, Samples: 3}},
 		nil, nil); err != nil {
@@ -53,7 +53,7 @@ func exportRun(t *testing.T, ps paths.PathSet, opts ExportOptions) (string, erro
 	return out.String(), err
 }
 
-func TestExportJSONLEstructura(t *testing.T) {
+func TestExportJSONLStructure(t *testing.T) {
 	ps := tmpPathSet(t)
 	buildExportBuffer(t, ps)
 	out, err := exportRun(t, ps, ExportOptions{Format: "jsonl"})
@@ -76,7 +76,7 @@ func TestExportJSONLEstructura(t *testing.T) {
 			}
 		case "sample":
 			samples++
-			if rec.Estado == "" || rec.Confidence == "" {
+			if rec.State == "" || rec.Confidence == "" {
 				t.Fatalf("sample sin estado/confidence (§1.5): %+v", rec)
 			}
 			if rec.Ts == "" {
@@ -97,7 +97,7 @@ func TestExportJSONLEstructura(t *testing.T) {
 	}
 }
 
-func TestExportCSVEstructura(t *testing.T) {
+func TestExportCSVStructure(t *testing.T) {
 	ps := tmpPathSet(t)
 	buildExportBuffer(t, ps)
 	out, err := exportRun(t, ps, ExportOptions{Format: "csv"})
@@ -121,7 +121,7 @@ func TestExportCSVEstructura(t *testing.T) {
 	}
 }
 
-func TestExportFiltros(t *testing.T) {
+func TestExportFilters(t *testing.T) {
 	ps := tmpPathSet(t)
 	buildExportBuffer(t, ps)
 
@@ -174,7 +174,7 @@ func TestExportFiltros(t *testing.T) {
 // TestExportRedactRespetado (§6.2): lo que sale ya salió redactado en la
 // ESCRITURA — los project_hash/directory_hash van COMO HASH (jamás se
 // resuelven), attrs solo-métricas y los cursors internos (C4) no aparecen.
-func TestExportRedactRespetado(t *testing.T) {
+func TestExportRedactionRespected(t *testing.T) {
 	ps := tmpPathSet(t)
 	buildExportBuffer(t, ps)
 	out, err := exportRun(t, ps, ExportOptions{Format: "jsonl"})
@@ -182,9 +182,9 @@ func TestExportRedactRespetado(t *testing.T) {
 		t.Fatal(err)
 	}
 	// El fixture de redacción: ninguna ruta/slug en claro en la salida.
-	for _, prohibido := range []string{"C:\\", "/home/", "users", "projects"} {
-		if strings.Contains(strings.ToLower(out), strings.ToLower(prohibido)) {
-			t.Fatalf("ruta en claro %q en el volcado (§6.2):\n%s", prohibido, out)
+	for _, forbidden := range []string{"C:\\", "/home/", "users", "projects"} {
+		if strings.Contains(strings.ToLower(out), strings.ToLower(forbidden)) {
+			t.Fatalf("ruta en claro %q en el volcado (§6.2):\n%s", forbidden, out)
 		}
 	}
 	if !strings.Contains(out, "directory_hash") {
@@ -197,19 +197,19 @@ func TestExportRedactRespetado(t *testing.T) {
 
 // TestExportSinBufferMensajeClaro: sin buffer → mensaje claro (nunca
 // stacktrace); export NO escanea (solo status tiene camino frío).
-func TestExportSinBufferMensajeClaro(t *testing.T) {
+func TestExportNoBufferClearMessage(t *testing.T) {
 	ps := tmpPathSet(t)
 	_, err := exportRun(t, ps, ExportOptions{Format: "jsonl"})
 	if err == nil {
 		t.Fatal("export sin buffer no falló")
 	}
-	if !strings.Contains(err.Error(), "no hay buffer") || !strings.Contains(err.Error(), "watch") {
+	if !strings.Contains(err.Error(), "no buffer") || !strings.Contains(err.Error(), "watch") {
 		t.Fatalf("sin el mensaje claro de permisos: %v", err)
 	}
 }
 
 // TestExportVersionFutura: mensaje claro del store.
-func TestExportVersionFutura(t *testing.T) {
+func TestExportFutureVersion(t *testing.T) {
 	ps := tmpPathSet(t)
 	writeBuffer(t, ps,
 		[]store.AgentRow{agentRow("a:root:v", "opencode", "", timeNowMS())},
@@ -223,7 +223,7 @@ func TestExportVersionFutura(t *testing.T) {
 	}
 	st.Close()
 	_, err = exportRun(t, ps, ExportOptions{Format: "jsonl"})
-	if err == nil || !strings.Contains(err.Error(), "schema_version desajustado") {
+	if err == nil || !strings.Contains(err.Error(), "schema_version mismatch") {
 		t.Fatalf("sin el mensaje claro del store (§5): %v", err)
 	}
 }

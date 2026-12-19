@@ -1,43 +1,43 @@
 package resbudget
 
-// TestResourceBudget (§9.4, R9, §12 paso 6): presupuesto de recursos como
-// test automático en las tres plataformas, medido sobre el BINARIO REAL
-// `scout` como subproceso (el presupuesto del diseño es del daemon,
-// §1.1.5 — el binario de test que lo invoca NO es la carga medida).
+// TestResourceBudget (§9.4, R9, §12 step 6): resource budget as an
+// automated test on the three platforms, measured on the REAL `scout`
+// BINARY as a subprocess (the design budget belongs to the daemon,
+// §1.1.5 — the test binary that invokes it is NOT the measured load).
 //
-//   - Línea base del MISMO runner (R9): el binario real corre sobre
-//     (a) árbol VACÍO — referencia literal del §9.4, registro en el log de CI;
-//     (b) árbol MINIMAL (1×1×2) — suelo del binario + CPU de reposo base;
-//     (c) árbol a MEDIA ESCALA — base del margen relativo de RSS: duplicar
-//     la carga (full vs half) no debe más que ×margen el pico, que es el
-//     detector de regresiones de escalado que el margen protege (R9). Una
-//     base a árbol vacío/minimal es estructuralmente más débil que cualquier
-//     carga real: el ratio contra ella mediría el coste del trabajo, no una
-//     regresión (R9 en espejo).
-//   - Escenarios (generador §9.4: 50 proyectos × 20 sesiones × 2000 líneas
-//     JSONL = 1000 sesiones):
-//     A) `watch --once` sobre el árbol grande → RSS pico (dual) + duración.
-//     B) tormenta de eventos con el debounce P4 activo → CPU (ventana real
-//        de Times) ≤ base + margen aditivo y < cap 2 % (R9).
-//     C) reposo (daemon vivo, sin eventos, régimen permanente tras settle) →
-//        CPU ≤ base + margen y < cap 1 %; sin fuga: delta RSS < 5 MB.
-//     D) corrida larga con N ciclos de reconciliación → RSS estable
-//        (delta < 5 MB, tendencia no creciente) y pico bajo los caps.
-//   - Aserción DUAL (R9): margen relativo (primario) + capes absolutos de
-//     red de seguridad. DOS capes de RSS con nombre distinto (T4): el
-//     residente 50 MB (`resbudget.rss_max_mb`, INTACTO) para reposo/
-//     tormenta/ciclos y el pico global, y el PROPIO del one-shot en frío
-//     46 MB (`resbudget.rss_once_max_mb`, fijado con el pico medido 42.7 MB
-//     a escala completa + ~7 %) para el escenario A. CPU < 1 % reposo /
-//     < 2 % tormenta. Capes/márgenes en config (resbudget.*) pisables por
-//     env; NADA hardcoded aquí.
-//   - TestEscaladoPicoAcotado (T5): el pico one-shot 1/10 → 1/5 crece de
-//     forma ACOTADA (medido con datadir limpio: 22.7 → 29.1–30.0 MB, delta
-//     +6.3–7.6 MB; margen fijo 10 MB; el valor anterior 8 MB se fijó con
-//     cursores persistidos, que ocultaban el escaneo).
+//   - Baseline of the SAME runner (R9): the real binary runs over
+//     (a) EMPTY tree — the literal §9.4 reference, logged in the CI log;
+//     (b) MINIMAL tree (1×1×2) — the binary's floor + base idle CPU;
+//     (c) HALF-SCALE tree — the base of the relative RSS margin: doubling
+//     the load (full vs half) must grow the peak by at most ×margin, which
+//     is the scaling-regression detector the margin protects (R9). A
+//     baseline on an empty/minimal tree is structurally weaker than any
+//     real load: the ratio against it would measure the cost of the work,
+//     not a regression (mirrored R9).
+//   - Scenarios (§9.4 generator: 50 projects × 20 sessions × 2000 JSONL
+//     lines = 1000 sessions):
+//     A) `watch --once` over the large tree → peak RSS (dual) + duration.
+//     B) event storm with the P4 debounce active → CPU (real window of
+//        Times) ≤ base + additive margin and < 2 % cap (R9).
+//     C) idle (live daemon, no events, steady state after settle) →
+//        CPU ≤ base + margin and < 1 % cap; no leak: RSS delta < 5 MB.
+//     D) long run with N reconciliation cycles → stable RSS
+//        (delta < 5 MB, non-increasing trend) and peak under the caps.
+//   - DUAL assertion (R9): relative margin (primary) + absolute safety-net
+//     caps. TWO RSS caps with distinct names (T4): the 50 MB resident
+//     (`resbudget.rss_max_mb`, UNTOUCHED) for idle/storm/cycles and the
+//     global peak, and the cold one-shot's OWN 46 MB
+//     (`resbudget.rss_once_max_mb`, set from the measured 42.7 MB peak at
+//     full scale + ~7 %) for scenario A. CPU < 1 % idle / < 2 % storm.
+//     Caps/margins in config (resbudget.*) overridable by env; NOTHING
+//     hardcoded here.
+//   - TestEscaladoPicoAcotado (T5): the one-shot peak at 1/10 → 1/5 grows
+//     BOUNDED (measured with a clean datadir: 22.7 → 29.1–30.0 MB, delta
+//     +6.3–7.6 MB; fixed margin 10 MB; the previous 8 MB value was set
+//     with persisted cursors, which hid the scan).
 //
-// Duraciones: defaults CI-friendly (las ventanas 60/120 s de §9.4 se activan
-// con SCOUT_RESBUDGET_FULL=1; ajustables por env).
+// Durations: CI-friendly defaults (the 60/120 s windows of §9.4 are
+// enabled with SCOUT_RESBUDGET_FULL=1; adjustable via env).
 
 import (
 	"bytes"
@@ -57,13 +57,13 @@ import (
 	"github.com/mirlum/scout/internal/store"
 )
 
-// ventanasCPUN: number of consecutive windows in which a scenario's CPU is
+// cpuWindowsN: number of consecutive windows in which a scenario's CPU is
 // measured; the verdict uses the MEDIAN of their averages (a periodic
-// daemon tick lands in one window only — see cpuMediana).
-const ventanasCPUN = 5
+// daemon tick lands in one window only — see cpuMedian).
+const cpuWindowsN = 5
 
-// TestMain enruta el modo storm-writer (escritor de tormenta en subproceso
-// separado: su coste NO es parte del presupuesto — es el generador de carga).
+// TestMain routes the storm-writer mode (storm writer in a separate
+// subprocess: its cost is NOT part of the budget — it is the load generator).
 func TestMain(m *testing.M) {
 	switch os.Getenv("SCOUT_RESBUDGET_MODE") {
 	case "storm-writer":
@@ -73,8 +73,8 @@ func TestMain(m *testing.M) {
 }
 
 // ---------------------------------------------------------------------------
-// modo storm-writer (append de 1 byte rotando por los .jsonl — línea truncada
-// que el parser re-parsea, R13d).
+// storm-writer mode (1-byte appends rotating across the .jsonl files — a
+// truncated line that the parser re-parses, R13d).
 
 func runStormWriterMode() int {
 	root := os.Getenv("SCOUT_RESBUDGET_STORM_DIR")
@@ -147,10 +147,11 @@ func intEnv(name string, def int) int {
 	return n
 }
 
-// runDirs resuelve home + datadir de UNA corrida del binario real siguiendo
-// las MISMAS reglas de paths (§1.1): Windows → LOCALAPPDATA\scout;
+// runDirs resolves home + datadir for ONE run of the real binary following
+// the SAME paths rules (§1.1): Windows → LOCALAPPDATA\scout;
 // POSIX → XDG_DATA_HOME/scout; macOS → HOME/Library/Application
-// Support. Todo bajo el home sintético (principio 1: nada fuera del tmp).
+// Support. Everything under the synthetic home (principle 1: nothing
+// outside the tmp).
 func runDirs(t *testing.T) (home, datadir string, ps paths.PathSet) {
 	t.Helper()
 	home = t.TempDir()
@@ -164,7 +165,7 @@ func runDirs(t *testing.T) (home, datadir string, ps paths.PathSet) {
 	}
 	ps = paths.PathSet{
 		Datadir:    datadir,
-		ConfigDir:  filepath.Join(home, ".config", "scout"), // D8 (todas las OS)
+		ConfigDir:  filepath.Join(home, ".config", "scout"), // D8 (all OSes)
 		Buffer:     filepath.Join(datadir, "buffer.db"),
 		HashKey:    filepath.Join(datadir, "hash.key"),
 		DaemonLock: filepath.Join(datadir, "daemon.lock"),
@@ -173,8 +174,8 @@ func runDirs(t *testing.T) (home, datadir string, ps paths.PathSet) {
 	return home, datadir, ps
 }
 
-// envFiltered construye el env del subproceso: los overrides GANAN y la clave
-// previa se elimina (claves duplicadas son indefinidas en Windows).
+// envFiltered builds the subprocess env: the overrides WIN and a previous
+// key is removed (duplicate keys are undefined on Windows).
 func envFiltered(overrides map[string]string) []string {
 	out := make([]string, 0, len(os.Environ())+len(overrides))
 	for _, kv := range os.Environ() {
@@ -193,9 +194,9 @@ func envFiltered(overrides map[string]string) []string {
 	return out
 }
 
-// childEnv resuelve el env del binario real para un home sintético: los
-// harnesses ven ~ y el datadir de scout cae bajo el tmp (runDirs es su
-// espejo exacto).
+// childEnv resolves the env of the real binary for a synthetic home: the
+// harnesses see ~ and scout's datadir falls under the tmp (runDirs is its
+// exact mirror).
 func childEnv(home string) map[string]string {
 	env := map[string]string{
 		"HOME":        home,
@@ -206,7 +207,7 @@ func childEnv(home string) map[string]string {
 	case "windows":
 		env["LOCALAPPDATA"] = filepath.Join(home, "aw-xdg") // datadir = ...\scout
 	case "darwin":
-		// datadir por HOME: nada extra (runDirs lo replica).
+		// datadir from HOME: nothing extra (runDirs replicates it).
 	default:
 		env["XDG_DATA_HOME"] = filepath.Join(home, "aw-xdg")
 	}
@@ -241,8 +242,8 @@ func writeTestConfig(t *testing.T, home string) {
 	}
 }
 
-// writeCyclesConfig escribe la config del escenario D: reconciliación CORTA
-// (N ciclos reales del ciclo residente, §6.1) vía --config.
+// writeCyclesConfig writes the scenario D config: SHORT reconciliation
+// (N real cycles of the resident loop, §6.1) via --config.
 func writeCyclesConfig(t *testing.T, path string, interval time.Duration) {
 	t.Helper()
 	toml := fmt.Sprintf("[watcher]\nreconcile_enabled = true\nreconcile_interval = %q\n[log]\nlevel = \"error\"\n", interval.String())
@@ -251,9 +252,9 @@ func writeCyclesConfig(t *testing.T, path string, interval time.Duration) {
 	}
 }
 
-// buildBinario compila el binario REAL (CGO_ENABLED=0, §8.3) y devuelve su
-// ruta. En CI el cache de build del paso previo lo hace instantáneo.
-func buildBinario(t *testing.T) string {
+// buildBinary compiles the REAL binary (CGO_ENABLED=0, §8.3) and returns
+// its path. In CI the previous step's build cache makes it instant.
+func buildBinary(t *testing.T) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "scout")
 	if runtime.GOOS == "windows" {
@@ -262,12 +263,12 @@ func buildBinario(t *testing.T) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, goTool(), "build", "-trimpath", "-ldflags", "-s -w", "-o", out, "./cmd/scout")
-	// El cwd del test binario es el dir del paquete: el build corre en la
-	// raíz del módulo (./cmd/scout es una ruta del repo).
+	// The test binary's cwd is the package dir: the build runs at the module
+	// root (./cmd/scout is a repo path).
 	cmd.Dir = filepath.Join("..", "..")
 	cmd.Env = envFiltered(map[string]string{"CGO_ENABLED": "0"})
 	if outb, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("compilando el binario real: %v\n%s", err, outb)
+		t.Fatalf("building the real binary: %v\n%s", err, outb)
 	}
 	return out
 }
@@ -279,10 +280,10 @@ func goTool() string {
 	return "go"
 }
 
-// generarArbolClaudeCode escribe el árbol sintético del §9.4 bajo
-// <home>/.claude/projects (layout claude-code: <slug>/<uuid>.jsonl). Nombres
-// de archivo uuid canónicos (filtro H6d del parser). Devuelve bytes totales.
-func generarArbolClaudeCode(t *testing.T, home string, slugs, sesionesPorSlug, lineas int) int64 {
+// generateClaudeCodeTree writes the synthetic §9.4 tree under
+// <home>/.claude/projects (claude-code layout: <slug>/<uuid>.jsonl). Canonical
+// uuid file names (parser filter H6d). Returns total bytes.
+func generateClaudeCodeTree(t *testing.T, home string, slugs, sessionsPerSlug, lines int) int64 {
 	t.Helper()
 	root := filepath.Join(home, ".claude", "projects")
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -290,25 +291,25 @@ func generarArbolClaudeCode(t *testing.T, home string, slugs, sesionesPorSlug, l
 	}
 	var total int64
 	for s := 0; s < slugs; s++ {
-		slug := fmt.Sprintf("-Users-dev-proyecto-%02d", s)
+		slug := fmt.Sprintf("-Users-dev-project-%02d", s)
 		dir := filepath.Join(root, slug)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for j := 0; j < sesionesPorSlug; j++ {
-			n := s*sesionesPorSlug + j
+		for j := 0; j < sessionsPerSlug; j++ {
+			n := s*sessionsPerSlug + j
 			uuid := fmt.Sprintf("%08x-0000-4000-8000-%012x", n+1, n+1)
-			cwd := fmt.Sprintf("C:/Users/dev/proyecto-%02d", s)
+			cwd := fmt.Sprintf("C:/Users/dev/project-%02d", s)
 			var buf bytes.Buffer
-			for k := 0; k < lineas; k++ {
+			for k := 0; k < lines; k++ {
 				ts := fmt.Sprintf("2026-12-04T%02d:%02d:%02d.000Z", (k/3600)%24, (k/60)%60, k%60)
-				if k%2 == 0 { // turno: assistant (usage con message.id, H1/H3)
+				if k%2 == 0 { // turn: assistant (usage with message.id, H1/H3)
 					fmt.Fprintf(&buf, `{"type":"assistant","sessionId":%q,"isSidechain":false,"cwd":%q,"timestamp":%q,`+
 						`"message":{"role":"assistant","model":"claude-sonnet-4-5","id":"msg-%08x-%06d",`+
-						`"content":[{"type":"text","text":"turno %06d"}],`+
+						`"content":[{"type":"text","text":"turn %06d"}],`+
 						`"usage":{"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}}`+"\n",
 						uuid, cwd, ts, n+1, k, k, 1000+(k%900), 100+(k%300), 50+(k%40), 10+(k%20))
-				} else { // user entre turnos
+				} else { // user between turns
 					fmt.Fprintf(&buf, `{"type":"user","sessionId":%q,"isSidechain":false,"cwd":%q,"timestamp":%q,`+
 						`"message":{"role":"user","content":"prompt %06d"}}`+"\n",
 						uuid, cwd, ts, k)
@@ -324,35 +325,35 @@ func generarArbolClaudeCode(t *testing.T, home string, slugs, sesionesPorSlug, l
 	return total
 }
 
-// runOnceChild corre `<bin> watch --once` y mide (wall, RSS pico, CPU prom de
-// toda la vida del hijo — para un one-shot la vida ES la ventana).
+// runOnceChild runs `<bin> watch --once` and measures (wall, peak RSS, avg
+// CPU over the child's whole life — for a one-shot the life IS the window).
 func runOnceChild(t *testing.T, bin, home string, timeout time.Duration) (time.Duration, float64, float64) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "watch", "--once")
 	cmd.Env = envFiltered(childEnv(home))
-	var salida bytes.Buffer
-	cmd.Stdout = &salida
-	cmd.Stderr = &salida
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
 	t0 := time.Now()
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("watch --once no arrancó: %v", err)
+		t.Fatalf("watch --once did not start: %v", err)
 	}
 	child, err := NewChildSampler(cmd.Process.Pid)
 	if err != nil {
-		t.Fatalf("sampler del hijo: %v", err)
+		t.Fatalf("child sampler: %v", err)
 	}
 	child.Start(50 * time.Millisecond)
 	werr := cmd.Wait()
 	child.Stop()
 	if werr != nil {
-		t.Fatalf("watch --once falló: %v\nsalida:\n%s", werr, salida.String())
+		t.Fatalf("watch --once failed: %v\noutput:\n%s", werr, output.String())
 	}
 	return time.Since(t0), child.PeakRSSMB(), child.CPUAverage()
 }
 
-// bufferSamples cuenta las muestras del buffer (readonly: jamás toca al
+// bufferSamples counts the buffer's samples (readonly: never touches the
 // daemon, D5).
 func bufferSamples(ps paths.PathSet) int {
 	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
@@ -367,10 +368,10 @@ func bufferSamples(ps paths.PathSet) int {
 	return n
 }
 
-// esperarMuestras espera hasta que el buffer tenga ≥ n muestras (primer ciclo
-// del residente) o falla por timeout. `salida` se evalúa AL CONSTRUIR el
-// error: string() antes de esperar dejaría el mensaje con la salida vacía.
-func esperarMuestras(t *testing.T, ps paths.PathSet, n int, timeout time.Duration, salida func() string) int {
+// waitForSamples waits until the buffer has ≥ n samples (first cycle of
+// the resident) or fails on timeout. `output` is evaluated WHEN BUILDING the
+// error: string() before waiting would leave the message with empty output.
+func waitForSamples(t *testing.T, ps paths.PathSet, n int, timeout time.Duration, output func() string) int {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	last := -1
@@ -380,44 +381,44 @@ func esperarMuestras(t *testing.T, ps paths.PathSet, n int, timeout time.Duratio
 			return last
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("buffer sin %d muestras tras %s (último: %d)\nsalida del daemon:\n%s", n, timeout, last, salida())
+			t.Fatalf("buffer without %d samples after %s (last: %d)\ndaemon output:\n%s", n, timeout, last, output())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 }
 
-// residente es un daemon `watch` vivo medido por ChildSampler.
-type residente struct {
+// resident is a live `watch` daemon measured by ChildSampler.
+type resident struct {
 	cmd     *exec.Cmd
 	sampler *ChildSampler
-	salida  *bytes.Buffer
+	output  *bytes.Buffer
 }
 
-// esperarQuieto waits until the buffer stops growing: the daemon finished
+// waitForQuiet waits until the buffer stops growing: the daemon finished
 // its startup work (first cycle + the watcher promotion flush after the
 // initial reconcile). Without this wait, that work lands inside the idle
 // window and pollutes the baseline with work that is NOT idle.
-func esperarQuieto(t *testing.T, ps paths.PathSet, quieto time.Duration) {
+func waitForQuiet(t *testing.T, ps paths.PathSet, quiet time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
-	ultimo := bufferSamples(ps)
-	estable := time.Now()
+	last := bufferSamples(ps)
+	settled := time.Now()
 	for time.Now().Before(deadline) {
 		time.Sleep(500 * time.Millisecond)
 		n := bufferSamples(ps)
-		if n != ultimo {
-			ultimo = n
-			estable = time.Now()
+		if n != last {
+			last = n
+			settled = time.Now()
 			continue
 		}
-		if time.Since(estable) >= quieto {
+		if time.Since(settled) >= quiet {
 			return
 		}
 	}
-	t.Fatalf("the daemon did not settle within 2 min (samples=%d): the startup work pollutes the window", ultimo)
+	t.Fatalf("the daemon did not settle within 2 min (samples=%d): the startup work pollutes the window", last)
 }
 
-// cpuMediana measures the child's CPU over N consecutive windows and
+// cpuMedian measures the child's CPU over N consecutive windows and
 // returns the MEDIAN of their averages (every window stays in the log for
 // audit).
 //
@@ -428,31 +429,31 @@ func esperarQuieto(t *testing.T, ps paths.PathSet, quieto time.Duration) {
 // between 0.00 % and 2.40 % for the SAME code — the test was bimodal, not
 // the daemon noisy). The median of 5 windows discards the outlier: the
 // verdict measures the SCENARIO (idle / storm), not a tick.
-func cpuMediana(t *testing.T, s *ChildSampler, ventana time.Duration, n int) (float64, []float64) {
+func cpuMedian(t *testing.T, s *ChildSampler, window time.Duration, n int) (float64, []float64) {
 	t.Helper()
-	medidas := make([]float64, 0, n)
+	measurements := make([]float64, 0, n)
 	for i := 0; i < n; i++ {
 		mark, err := s.CPUMark()
 		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(ventana)
+		time.Sleep(window)
 		avg, err := s.CPUWindowAvg(mark)
 		if err != nil {
 			t.Fatal(err)
 		}
-		medidas = append(medidas, avg)
+		measurements = append(measurements, avg)
 	}
-	orden := append([]float64(nil), medidas...)
-	sort.Float64s(orden)
-	return orden[len(orden)/2], medidas
+	sorted := append([]float64(nil), measurements...)
+	sort.Float64s(sorted)
+	return sorted[len(sorted)/2], measurements
 }
 
-// arrancarResidente starts the real daemon (`<bin> watch`, resident mode;
+// startResident starts the real daemon (`<bin> watch`, resident mode;
 // configExtra is an optional --config path) and waits for its first cycle.
 // It registers the cleanup: if the test dies, the child does not stay alive
 // holding the buffer/binary.
-func arrancarResidente(t *testing.T, bin, home string, ps paths.PathSet, sesiones int, configExtra string) *residente {
+func startResident(t *testing.T, bin, home string, ps paths.PathSet, sessions int, configExtra string) *resident {
 	t.Helper()
 	args := []string{"watch"}
 	if configExtra != "" {
@@ -460,35 +461,35 @@ func arrancarResidente(t *testing.T, bin, home string, ps paths.PathSet, sesione
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Env = envFiltered(childEnv(home))
-	salida := &bytes.Buffer{}
-	cmd.Stdout = salida
-	cmd.Stderr = salida
+	output := &bytes.Buffer{}
+	cmd.Stdout = output
+	cmd.Stderr = output
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("watch no arrancó: %v", err)
+		t.Fatalf("watch did not start: %v", err)
 	}
 	child, err := NewChildSampler(cmd.Process.Pid)
 	if err != nil {
 		cmd.Process.Kill()
-		t.Fatalf("sampler del residente: %v", err)
+		t.Fatalf("resident sampler: %v", err)
 	}
 	child.Start(50 * time.Millisecond)
-	r := &residente{cmd: cmd, sampler: child, salida: salida}
-	t.Cleanup(func() { r.detener() })
-	// El primer ciclo escanea el árbol entero: esperar TODAS las muestras.
-	esperarMuestras(t, ps, sesiones, 3*time.Minute, salida.String)
+	r := &resident{cmd: cmd, sampler: child, output: output}
+	t.Cleanup(func() { r.stop() })
+	// The first cycle scans the whole tree: wait for ALL the samples.
+	waitForSamples(t, ps, sessions, 3*time.Minute, output.String)
 	return r
 }
 
-// detener mata el residente y devuelve (cpu promedio de toda la vida, salida).
-func (r *residente) detener() (float64, string) {
+// stop kills the resident and returns (average CPU over its whole life, output).
+func (r *resident) stop() (float64, string) {
 	cpu := r.sampler.CPUAverage()
 	r.sampler.Stop()
 	_ = r.cmd.Process.Kill()
 	_ = r.cmd.Wait()
-	return cpu, r.salida.String()
+	return cpu, r.output.String()
 }
 
-// assertDual registra/falla una aserción DUAL (§9.4, R9) con salida accionable.
+// assertDual records/fails a DUAL assertion (§9.4, R9) with actionable output.
 func assertDual(t *testing.T, a Assertion) {
 	t.Helper()
 	if a.Violated() {
@@ -502,161 +503,159 @@ func assertDual(t *testing.T, a Assertion) {
 	}
 }
 
-// baseDelRunner es la línea base del MISMO binario real en el MISMO runner.
-type baseDelRunner struct {
-	RSSPeakMB  float64 // one-shot sobre árbol minimal (suelo del binario)
-	CPUIdlePct float64 // residente minimal en reposo (régimen permanente)
+// runnerBaseline is the baseline of the SAME real binary on the SAME runner.
+type runnerBaseline struct {
+	RSSPeakMB  float64 // one-shot on minimal tree (the binary's floor)
+	CPUIdlePct float64 // minimal resident at rest (steady state)
 }
 
-// medirBase corre la línea base del binario real sobre el MISMO runner:
-//   - árbol VACÍO — referencia literal del §9.4, solo registro en el log;
-//   - árbol MINIMAL (1×1×2) one-shot ×2 — suelo del binario;
-//   - árbol MINIMAL residente — CPU de reposo base (régimen permanente);
-//   - árbol a MEDIA ESCALA one-shot ×2 — base del margen relativo de RSS:
-//     duplicar la carga (full vs half) no debe más que ×margen el pico — el
-//     detector de regresiones de ESCALADO que el margen protege (R9). Una
-//     base a árbol vacío/minimal es estructuralmente más débil que cualquier
-//     carga real: el ratio contra ella mediría el coste del trabajo, no una
-//     regresión.
-func medirBase(t *testing.T, bin string, idle time.Duration, slugs, lineas int) (baseDelRunner, float64) {
+// measureBaseline runs the baseline of the real binary on the SAME runner:
+//   - EMPTY tree — the literal §9.4 reference, log-only;
+//   - MINIMAL tree (1×1×2) one-shot ×2 — the binary's floor;
+//   - MINIMAL resident tree — base idle CPU (steady state);
+//   - HALF-SCALE tree one-shot ×2 — the base of the relative RSS margin:
+//     doubling the load (full vs half) must grow the peak by at most ×margin —
+//     the SCALING-regression detector the margin protects (R9). A baseline on
+//     an empty/minimal tree is structurally weaker than any real load: the
+//     ratio against it would measure the cost of the work, not a regression.
+func measureBaseline(t *testing.T, bin string, idle time.Duration, slugs, lines int) (runnerBaseline, float64) {
 	t.Helper()
 
-	// (a) VACÍO (referencia §9.4).
+	// (a) EMPTY (§9.4 reference).
 	emptyHome, _, _ := runDirs(t)
 	writeTestConfig(t, emptyHome)
 	_, rssEmpty, _ := runOnceChild(t, bin, emptyHome, 2*time.Minute)
-	t.Logf("referencia §9.4 (árbol VACÍO, sin harnesses): rss_peak=%.1f MB — registro de CI (R9)", rssEmpty)
+	t.Logf("§9.4 reference (EMPTY tree, no harnesses): rss_peak=%.1f MB — CI record (R9)", rssEmpty)
 
-	// (b)+(c) MINIMAL: suelo del binario + CPU de reposo base.
+	// (b)+(c) MINIMAL: binary floor + base idle CPU.
 	minHome, _, psMin := runDirs(t)
 	writeTestConfig(t, minHome)
-	generarArbolClaudeCode(t, minHome, 1, 1, 2)
+	generateClaudeCodeTree(t, minHome, 1, 1, 2)
 	rssMin := 0.0
-	for i := 0; i < 2; i++ { // ×2: pico robusto (el working set es ruidoso)
+	for i := 0; i < 2; i++ { // ×2: robust peak (the working set is noisy)
 		_, peak, _ := runOnceChild(t, bin, minHome, 2*time.Minute)
 		rssMin = max(rssMin, peak)
 	}
-	res := arrancarResidente(t, bin, minHome, psMin, 1, "")
+	res := startResident(t, bin, minHome, psMin, 1, "")
 	// The daemon finishes its startup work (cycle + promotion flush): wait
 	// until the buffer settles before measuring the idle CPU.
-	esperarQuieto(t, psMin, 2*time.Second)
-	time.Sleep(2 * time.Second) // settle: régimen permanente, no el arranque
-	cpuIdle, _ := cpuMediana(t, res.sampler, idle/ventanasCPUN, ventanasCPUN)
-	res.detener()
+	waitForQuiet(t, psMin, 2*time.Second)
+	time.Sleep(2 * time.Second) // settle: steady state, not the startup
+	cpuIdle, _ := cpuMedian(t, res.sampler, idle/cpuWindowsN, cpuWindowsN)
+	res.stop()
 
-	// (d) MEDIA ESCALA: base del margen relativo de RSS (½ del árbol grande).
+	// (d) HALF SCALE: base of the relative RSS margin (½ of the large tree).
 	halfHome, _, _ := runDirs(t)
 	writeTestConfig(t, halfHome)
-	generarArbolClaudeCode(t, halfHome, slugs/2, 20, lineas)
+	generateClaudeCodeTree(t, halfHome, slugs/2, 20, lines)
 	rssHalf := 0.0
 	for i := 0; i < 2; i++ {
 		_, peak, _ := runOnceChild(t, bin, halfHome, 10*time.Minute)
 		rssHalf = max(rssHalf, peak)
 	}
-	t.Logf("bases del runner: minimal=%.1f MB (vacío %.1f MB), media-escala=%.1f MB, cpu_idle=%.2f%%",
+	t.Logf("runner baselines: minimal=%.1f MB (empty %.1f MB), half-scale=%.1f MB, cpu_idle=%.2f%%",
 		rssMin, rssEmpty, rssHalf, cpuIdle)
 
-	return baseDelRunner{RSSPeakMB: rssMin, CPUIdlePct: cpuIdle}, rssHalf
+	return runnerBaseline{RSSPeakMB: rssMin, CPUIdlePct: cpuIdle}, rssHalf
 }
 
 // ---------------------------------------------------------------------------
-// EL TEST
+// THE TEST
 
 func TestResourceBudget(t *testing.T) {
 	if testing.Short() {
-		t.Skip("presupuesto de recursos omitido en -short (medición en tiempo real)")
+		t.Skip("resource budget skipped in -short (real-time measurement)")
 	}
 
-	// Caps/márgenes: config del diseño + overrides de env (§9.4/R9).
+	// Caps/margins: design config + env overrides (§9.4/R9).
 	rb := config.Defaults().Resbudget
-	caps, envAplicada := CapsFromEnv(Caps{
+	caps, appliedEnv := CapsFromEnv(Caps{
 		RSSMaxMB:           rb.RSSMaxMB,
 		RSSOnceMaxMB:       rb.RSSOnceMaxMB,
 		CPUIdlePercent:     rb.CPUIdlePercent,
 		CPUStormPercent:    rb.CPUStormPercent,
 		RSSMargin:          rb.RSSMargin,
 		CPUMarginPoints:    rb.CPUMarginPoints,
-		CPUBaseWeakPercent: 0.05, // R9: base de CPU < 0.05 % → relativo no significativo
+		CPUBaseWeakPercent: 0.05, // R9: CPU base < 0.05 % → relative not significant
 	})
-	if len(envAplicada) > 0 {
-		t.Logf("caps con override de env: %v", envAplicada)
+	if len(appliedEnv) > 0 {
+		t.Logf("caps with env override: %v", appliedEnv)
 	}
 
-	// Duraciones (defaults CI-friendly; §9.4 completo: FULL=1 → 60/120 s).
+	// Durations (CI-friendly defaults; full §9.4: FULL=1 → 60/120 s).
 	idleDur := durEnv("SCOUT_RESBUDGET_IDLE", 15*time.Second)
 	stormDur := durEnv("SCOUT_RESBUDGET_STORM", 15*time.Second)
-	// N ventanas del escenario D. DEFAULT 3: la PRIMERA ventana se DESCARTA
-	// del delta (ver escenario D: con el residente arrancando mide el
-	// arranque, no el estado estacionario); quedan ≥2 ventanas comparables.
-	// Auditoría más larga con SCOUT_RESBUDGET_CYCLES=10. (El ratchet del
-	// working set de Windows ~1.8 MB/ciclo que motivaba un default bajo era
-	// el pico del Save con marshalIndent + los buckets históricos del estado
-	// de dedup: corregidos en v1.5 — Save en streaming + rebuild de mapas
-	// tras consolidación.)
-	ciclos := intEnv("SCOUT_RESBUDGET_CYCLES", 3)
+	// N windows of scenario D. DEFAULT 3: the FIRST window is DISCARDED
+	// from the delta (see scenario D: with the resident starting up it
+	// measures the startup, not the steady state); ≥2 comparable windows
+	// remain. Longer audit with SCOUT_RESBUDGET_CYCLES=10. (The Windows
+	// working-set ratchet of ~1.8 MB/cycle that motivated a low default
+	// was the Save peak with marshalIndent + the historical buckets of the
+	// dedup state: fixed in v1.5 — streaming Save + map rebuild after
+	// consolidation.)
+	cycles := intEnv("SCOUT_RESBUDGET_CYCLES", 3)
 	onceLimit := durEnv("SCOUT_RESBUDGET_ONCE_LIMIT", 5*time.Minute)
 	// CPU measurement windows: each scenario is split into consecutive
 	// windows and the MEDIAN of their averages is taken (a periodic daemon
 	// tick —e.g. the WAL checkpoint— lands in one window only and must not
-	// decide the verdict; see cpuMediana).
-	ventanaCPU := idleDur / ventanasCPUN
-	ventanaStorm := stormDur / ventanasCPUN
+	// decide the verdict; see cpuMedian).
+	cpuWindow := idleDur / cpuWindowsN
+	stormWindow := stormDur / cpuWindowsN
 	if os.Getenv("SCOUT_RESBUDGET_FULL") != "" {
 		idleDur, stormDur = 60*time.Second, 120*time.Second
 	}
 
-	// Binario REAL + generador §9.4 (50 proyectos × 20 sesiones × 2000 líneas
-	// = 1000 sesiones, ~594 MB). ESCALA POR DEFECTO DEL TEST: 1/10 (100
-	// sesiones, corridas locales rápidas). La CI corre la ESCALA COMPLETA
-	// del diseño (SCOUT_RESBUDGET_SCALE=1/1 en ci.yml): con la
-	// optimización del estado de dedup H1 (v1.5: Save en streaming + cap
-	// global a escala Store + rebuild de mapas — ver README) el presupuesto
-	// RSS < 50 MB SÍ se sostiene a escala completa (medido 40.1 MB en v1.5;
-	// re-medido 42.6–43.1 MB el 8-dic-2026 en 3 corridas, escalado
-	// acotado/sublineal (1/10 → 1/5: +6.3–7.6 MB; el one-shot tiene además
-	// su cap propio de 46 MB, T4).
-	// Aserción DUAL intacta (R9): margen relativo ×1.25 + cap absoluto.
-	const designSlugs, designLineas = 50, 2000
-	slugs, lineas := designSlugs/10, designLineas/10
+	// REAL binary + §9.4 generator (50 projects × 20 sessions × 2000 lines
+	// = 1000 sessions, ~594 MB). TEST'S DEFAULT SCALE: 1/10 (100 sessions,
+	// fast local runs). CI runs the FULL design scale
+	// (SCOUT_RESBUDGET_SCALE=1/1 in ci.yml): with the H1 dedup-state
+	// optimization (v1.5: streaming Save + global cap at Store scale + map
+	// rebuild — see README) the RSS < 50 MB budget DOES hold at full scale
+	// (measured 40.1 MB in v1.5; re-measured 42.6–43.1 MB on 2026-12-08 in
+	// 3 runs, bounded/sublinear scaling (1/10 → 1/5: +6.3–7.6 MB; the
+	// one-shot also has its own 46 MB cap, T4).
+	// DUAL assertion intact (R9): relative margin ×1.25 + absolute cap.
+	const designSlugs, designLines = 50, 2000
+	slugs, lines := designSlugs/10, designLines/10
 	if scale := strings.TrimSpace(os.Getenv("SCOUT_RESBUDGET_SCALE")); scale != "" {
 		var num, den int
 		if _, err := fmt.Sscanf(scale, "%d/%d", &num, &den); err == nil && num > 0 && den > 0 {
-			slugs, lineas = designSlugs*num/den, designLineas*num/den
-			slugs, lineas = max(slugs, 2), max(lineas, 4)
+			slugs, lines = designSlugs*num/den, designLines*num/den
+			slugs, lines = max(slugs, 2), max(lines, 4)
 		}
 	}
-	bin := buildBinario(t)
+	bin := buildBinary(t)
 	home, _, ps := runDirs(t)
 	writeTestConfig(t, home)
-	const sesionesPorSlug = 20
-	treeBytes := generarArbolClaudeCode(t, home, slugs, sesionesPorSlug, lineas)
-	sesionesTotal := slugs * sesionesPorSlug
-	t.Logf("árbol sintético: %d slugs × %d sesiones × %d líneas = %d sesiones, %.1f MB (§9.4)",
-		slugs, sesionesPorSlug, lineas, sesionesTotal, float64(treeBytes)/(1<<20))
+	const sessionsPerSlug = 20
+	treeBytes := generateClaudeCodeTree(t, home, slugs, sessionsPerSlug, lines)
+	sessionsTotal := slugs * sessionsPerSlug
+	t.Logf("synthetic tree: %d slugs × %d sessions × %d lines = %d sessions, %.1f MB (§9.4)",
+		slugs, sessionsPerSlug, lines, sessionsTotal, float64(treeBytes)/(1<<20))
 
-	// Línea base del MISMO runner (binario real, subproceso) — R9.
-	base, rssHalfBase := medirBase(t, bin, min(idleDur, 4*time.Second), slugs, lineas)
-	t.Logf("LÍNEA BASE mismo runner (R9, registro de CI): minimal=%.1f MB, media-escala=%.1f MB, cpu_idle=%.2f%%, plataforma=%s",
+	// Baseline of the SAME runner (real binary, subprocess) — R9.
+	base, rssHalfBase := measureBaseline(t, bin, min(idleDur, 4*time.Second), slugs, lines)
+	t.Logf("BASELINE same runner (R9, CI record): minimal=%.1f MB, half-scale=%.1f MB, cpu_idle=%.2f%%, platform=%s",
 		base.RSSPeakMB, rssHalfBase, base.CPUIdlePct, PlatformString())
 	if base.RSSPeakMB <= 0 || rssHalfBase <= 0 {
-		t.Fatalf("línea base inválida (minimal=%.1f, media=%.1f): el medidor no funciona en %s",
+		t.Fatalf("invalid baseline (minimal=%.1f, half=%.1f): the meter does not work on %s",
 			base.RSSPeakMB, rssHalfBase, PlatformString())
 	}
-	// R9: el chequeo RELATIVO de RSS solo aplica cuando la base NO está
-	// dominada por el suelo del binario — regla DETERMINISTA (base < 3 ×
-	// suelo): a escala CI el árbol de media escala queda pegado al suelo del
-	// binario (18-24 MB contra 9-12 MB) y el ratio mediría el coste del
-	// trabajo, no una regresión; a la escala del generador §9.4 la base
-	// (≈379 MB ≫ 3 × suelo) SÍ activa el relativo. El cap absoluto cubre el
-	// caso débil SIEMPRE, y los números quedan en el log de CI para
-	// comparabilidad entre runs (R9).
+	// R9: the RELATIVE RSS check only applies when the base is NOT
+	// dominated by the binary's floor — DETERMINISTIC rule (base < 3 ×
+	// floor): at CI scale the half-scale tree stays stuck to the binary's
+	// floor (18-24 MB vs 9-12 MB) and the ratio would measure the cost of
+	// the work, not a regression; at the §9.4 generator's scale the base
+	// (≈379 MB ≫ 3 × floor) DOES trigger the relative check. The absolute
+	// cap covers the weak case ALWAYS, and the numbers land in the CI log
+	// for run-to-run comparability (R9).
 	rssWeak := rssHalfBase < 3*base.RSSPeakMB
 
 	globalPeak := 0.0
 
-	// ---- Escenario A: `watch --once` sobre el árbol grande (§9.4.1) ----
-	// ×2 corridas: el pico del working set es ruidoso (GC de Go); el máximo
-	// de dos es el pico real (conservador).
+	// ---- Scenario A: `watch --once` over the large tree (§9.4.1) ----
+	// ×2 runs: the working-set peak is noisy (Go GC); the max of two is
+	// the real (conservative) peak.
 	t0 := time.Now()
 	peakA := 0.0
 	for i := 0; i < 2; i++ {
@@ -665,35 +664,35 @@ func TestResourceBudget(t *testing.T) {
 	}
 	durA := time.Since(t0) / 2
 	globalPeak = max(globalPeak, peakA)
-	t.Logf("A one-shot árbol grande: %s/corrida, rss_peak=%.1f MB (cap one-shot %.0f MB; base media-escala %.1f MB)",
+	t.Logf("A one-shot large tree: %s/run, rss_peak=%.1f MB (one-shot cap %.0f MB; half-scale baseline %.1f MB)",
 		durA, peakA, caps.RSSOnceMaxMB, rssHalfBase)
-	// T4: el one-shot en frío aserta contra SU cap (medido a escala completa +
-	// ~7 % de margen). El residente de 50 MB queda para reposo/tormenta/
-	// ciclos y el pico global; la aserción DUAL (margen + cap) sigue intacta.
+	// T4: the cold one-shot asserts against ITS OWN cap (measured at full
+	// scale + ~7 % margin). The 50 MB resident is for idle/storm/cycles and
+	// the global peak; the DUAL assertion (margin + cap) stays intact.
 	assertDual(t, Assertion{
-		Scenario: "escenario A: one-shot sobre árbol grande", Metric: "rss_peak_mb", Unit: "MB",
+		Scenario: "scenario A: one-shot over large tree", Metric: "rss_peak_mb", Unit: "MB",
 		Measured: peakA, Base: rssHalfBase, Margin: caps.RSSMargin, Cap: caps.RSSOnceMaxMB, BaseWeak: rssWeak,
 	})
 
-	// ---- Residente para reposo (C) y tormenta (B) ----
-	res := arrancarResidente(t, bin, home, ps, sesionesTotal, "")
+	// ---- Resident for idle (C) and storm (B) ----
+	res := startResident(t, bin, home, ps, sessionsTotal, "")
 	// The daemon finishes its startup work (first cycle + the watcher
 	// promotion flush after the initial reconcile): wait until the buffer
 	// settles BEFORE measuring the idle window — otherwise that work lands
 	// inside the idle window and pollutes the baseline.
-	esperarQuieto(t, ps, 2*time.Second)
+	waitForQuiet(t, ps, 2*time.Second)
 
-	// ---- Escenario C: reposo (§9.4.3): sin eventos → CPU casi nula, RSS estable ----
-	// Ventana REAL de CPU (Times dentro de la ventana, tras settle): el
-	// primer ciclo es trabajo real y no se le atribuye al reposo. The
-	// duration is split into consecutive windows and the MEDIAN of their
-	// averages is taken (a periodic tick lands in one window only).
-	time.Sleep(3 * time.Second) // settle: régimen permanente
+	// ---- Scenario C: idle (§9.4.3): no events → near-zero CPU, stable RSS ----
+	// REAL CPU window (Times inside the window, after settle): the first
+	// cycle is real work and is not charged to idle. The duration is split
+	// into consecutive windows and the MEDIAN of their averages is taken (a
+	// periodic tick lands in one window only).
+	time.Sleep(3 * time.Second) // settle: steady state
 	rssIdle0, err := res.sampler.RSSMB()
 	if err != nil {
 		t.Fatal(err)
 	}
-	avgIdle, ventanasIdle := cpuMediana(t, res.sampler, ventanaCPU, ventanasCPUN)
+	avgIdle, idleWindows := cpuMedian(t, res.sampler, cpuWindow, cpuWindowsN)
 	rssIdle1, err := res.sampler.RSSMB()
 	if err != nil {
 		t.Fatal(err)
@@ -701,21 +700,21 @@ func TestResourceBudget(t *testing.T) {
 	peakIdle := res.sampler.PeakRSSMB()
 	globalPeak = max(globalPeak, peakIdle)
 	deltaIdle := rssIdle1 - rssIdle0
-	t.Logf("C reposo %s: cpu=%.2f%% (median of %d windows of %s: %v, base %.2f%%), rss %.1f → %.1f MB (delta %.2f MB)",
-		idleDur, avgIdle, ventanasCPUN, ventanaCPU, ventanasIdle, base.CPUIdlePct, rssIdle0, rssIdle1, deltaIdle)
+	t.Logf("C idle %s: cpu=%.2f%% (median of %d windows of %s: %v, base %.2f%%), rss %.1f → %.1f MB (delta %.2f MB)",
+		idleDur, avgIdle, cpuWindowsN, cpuWindow, idleWindows, base.CPUIdlePct, rssIdle0, rssIdle1, deltaIdle)
 	assertDual(t, Assertion{
-		Scenario: "escenario C: reposo sin eventos", Metric: "cpu_avg_percent", Unit: "%",
+		Scenario: "scenario C: idle without events", Metric: "cpu_avg_percent", Unit: "%",
 		Measured: avgIdle, Base: base.CPUIdlePct, MarginPoints: caps.CPUMarginPoints,
 		Cap: caps.CPUIdlePercent, BaseWeak: base.CPUIdlePct < caps.CPUBaseWeakPercent,
 	})
 	if deltaIdle > 5 {
-		t.Errorf("escenario C: RSS creció %.2f MB en %s de reposo (> 5 MB: fuga en el loop de eventos, §9.4.3)", deltaIdle, idleDur)
+		t.Errorf("scenario C: RSS grew %.2f MB during %s of idle (> 5 MB: leak in the event loop, §9.4.3)", deltaIdle, idleDur)
 	}
 
-	// ---- Escenario B: tormenta de eventos con debounce P4 activo (§9.4.2) ----
-	// El escritor corre en SU PROPIO subproceso (generador de carga, no
-	// presupuesto); el ChildSampler mide SOLO al daemon, and the CPU is the
-	// MEDIAN of the storm windows (not the resident's whole life).
+	// ---- Scenario B: event storm with the P4 debounce active (§9.4.2) ----
+	// The writer runs in ITS OWN subprocess (load generator, not budget);
+	// the ChildSampler measures ONLY the daemon, and the CPU is the MEDIAN
+	// of the storm windows (not the resident's whole life).
 	//
 	// The writer runs IN PARALLEL with the measurement: if it finished
 	// first, the last window would measure idle and the median would hide
@@ -727,208 +726,210 @@ func TestResourceBudget(t *testing.T) {
 		"SCOUT_RESBUDGET_MODE":      "storm-writer",
 		"SCOUT_RESBUDGET_STORM_DIR": filepath.Join(home, ".claude", "projects"),
 		// + one window: the storm covers EVERY measured window.
-		"SCOUT_RESBUDGET_STORM": (stormDur + ventanaStorm).String(),
+		"SCOUT_RESBUDGET_STORM": (stormDur + stormWindow).String(),
 	})
 	var writerOut bytes.Buffer
 	writer.Stdout = &writerOut
 	writer.Stderr = &writerOut
 	if err := writer.Start(); err != nil {
-		t.Fatalf("escritor de tormenta: %v", err)
+		t.Fatalf("storm writer: %v", err)
 	}
-	avgStorm, ventanasStorm := cpuMediana(t, res.sampler, ventanaStorm, ventanasCPUN)
+	avgStorm, stormWindows := cpuMedian(t, res.sampler, stormWindow, cpuWindowsN)
 	if werr := writer.Wait(); werr != nil {
-		t.Fatalf("escritor de tormenta: %v\n%s", werr, writerOut.String())
+		t.Fatalf("storm writer: %v\n%s", werr, writerOut.String())
 	}
 	peakStorm := res.sampler.PeakRSSMB()
 	globalPeak = max(globalPeak, peakStorm)
-	t.Logf("B tormenta %s: cpu=%.2f%% (median of %d windows of %s: %v, cap %.1f%%, idle base of the same daemon %.2f%%), rss_peak=%.1f MB",
-		stormDur, avgStorm, ventanasCPUN, ventanaStorm, ventanasStorm, caps.CPUStormPercent, avgIdle, peakStorm)
+	t.Logf("B storm %s: cpu=%.2f%% (median of %d windows of %s: %v, cap %.1f%%, idle base of the same daemon %.2f%%), rss_peak=%.1f MB",
+		stormDur, avgStorm, cpuWindowsN, stormWindow, stormWindows, caps.CPUStormPercent, avgIdle, peakStorm)
 	assertDual(t, Assertion{
-		Scenario: "escenario B: tormenta de eventos (debounce P4)", Metric: "cpu_avg_percent", Unit: "%",
+		Scenario: "scenario B: event storm (debounce P4)", Metric: "cpu_avg_percent", Unit: "%",
 		Measured: avgStorm, Base: avgIdle, MarginPoints: caps.CPUMarginPoints,
 		Cap: caps.CPUStormPercent, BaseWeak: avgIdle < caps.CPUBaseWeakPercent,
 	})
 	assertDual(t, Assertion{
-		Scenario: "escenario B: tormenta de eventos", Metric: "rss_peak_mb", Unit: "MB",
+		Scenario: "scenario B: event storm", Metric: "rss_peak_mb", Unit: "MB",
 		Measured: peakStorm, Base: rssHalfBase, Margin: caps.RSSMargin, Cap: caps.RSSMaxMB, BaseWeak: rssWeak,
 	})
 
-	res.detener()
+	res.stop()
 
-	// ---- Escenario D: corrida larga con N ciclos (memoria estable, §9.4) ----
-	// Residente con reconciliación corta (config via --config): cada tick
-	// corre UN ciclo del pipeline (§6.1: una muestra por sesión por ciclo) —
-	// la RSS se muestrea cada 500 ms durante los N ciclos.
+	// ---- Scenario D: long run with N cycles (stable memory, §9.4) ----
+	// Resident with SHORT reconciliation (config via --config): each tick
+	// runs ONE pipeline cycle (§6.1: one sample per session per cycle) —
+	// RSS is sampled every 500 ms across the N cycles.
 	cyclesCfg := filepath.Join(t.TempDir(), "cycles.toml")
 	writeCyclesConfig(t, cyclesCfg, 2*time.Second)
-	// El residente D reutiliza el buffer de los escenarios A/B/C: el conteo
-	// ABSOLUTO de arrancarResidente ya se cumple y NO esperaría su primer
-	// ciclo (el muestreo empezaría en el arranque). Anclar en el conteo
-	// previo y esperar `sesionesTotal` muestras NUEVAS = primer ciclo D
-	// completo antes de muestrear.
+	// The D resident reuses the buffer from scenarios A/B/C: startResident's
+	// ABSOLUTE count is already satisfied and would NOT wait for its first
+	// cycle (sampling would begin at startup). Anchor on the previous count
+	// and wait for `sessionsTotal` NEW samples = first complete D cycle
+	// before sampling.
 	baseD := bufferSamples(ps)
 	if baseD < 0 {
-		t.Fatal("no se pudo leer el buffer antes del escenario D")
+		t.Fatal("could not read the buffer before scenario D")
 	}
-	resD := arrancarResidente(t, bin, home, ps, sesionesTotal, cyclesCfg)
-	// Deadline del PRIMER ciclo D a escala 1/1: el barrido inicial relee el
-	// árbol completo (594 MB) en un runner lento y compite con la base del
-	// runner; 3 min era justo (flake potencial). 8 min deja margen sin tapar
-	// un cuelgue real: el fallo sigue siendo explícito con la salida real.
-	esperarMuestras(t, ps, baseD+sesionesTotal, 8*time.Minute, resD.salida.String)
-	// Muestreo cada 250 ms: por VENTANA se toma el MÍNIMO de RSS — el mínimo
-	// filtra el ratchet del working set (cada ciclo toca su pico de
-	// DedupStateStore.Save — corregido v1.5: Save en streaming —) y deja
-	// pasar SOLO una fuga real (el suelo del working set sube ventana a
-	// ventana). La PRIMERA ventana se DESCARTA: mide el transitorio del
-	// arranque/fin del primer ciclo (12–20 MB) contra la rampa del escaneo
-	// (hasta 28 MB) y era el rojo intermitente a escala 1/1; el delta se
-	// calcula entre las ventanas 2..N, ya en régimen estacionario.
-	const muestrasPorCiclo = 8
-	var minPorCiclo []float64
+	resD := startResident(t, bin, home, ps, sessionsTotal, cyclesCfg)
+	// Deadline for the FIRST D cycle at 1/1 scale: the initial sweep re-reads
+	// the whole tree (594 MB) on a slow runner and competes with the
+	// runner's baseline; 3 min was tight (potential flake). 8 min leaves
+	// margin without hiding a real hang: the failure stays explicit with the
+	// real output.
+	waitForSamples(t, ps, baseD+sessionsTotal, 8*time.Minute, resD.output.String)
+	// Sampling every 250 ms: per WINDOW the RSS MINIMUM is taken — the
+	// minimum filters the working-set ratchet (each cycle touches its
+	// DedupStateStore.Save peak — fixed in v1.5: streaming Save —) and lets
+	// only a REAL leak through (the working-set floor rises window by
+	// window). The FIRST window is DISCARDED: it measures the startup/end
+	// transient of the first cycle (12–20 MB) against the scan ramp (up to
+	// 28 MB) and was the intermittent red at 1/1 scale; the delta is
+	// computed across windows 2..N, already in steady state.
+	const samplesPerCycle = 8
+	var minPerCycle []float64
 	curMin := 1e9
-	for i := 0; i < ciclos*muestrasPorCiclo; i++ {
+	for i := 0; i < cycles*samplesPerCycle; i++ {
 		time.Sleep(250 * time.Millisecond)
 		if rss, rerr := resD.sampler.RSSMB(); rerr == nil && rss > 0 {
 			curMin = min(curMin, rss)
 		}
-		if (i+1)%muestrasPorCiclo == 0 {
-			minPorCiclo = append(minPorCiclo, curMin)
+		if (i+1)%samplesPerCycle == 0 {
+			minPerCycle = append(minPerCycle, curMin)
 			curMin = 1e9
 		}
 	}
 	peakD := resD.sampler.PeakRSSMB()
 	globalPeak = max(globalPeak, peakD)
-	cpuD, salidaD := resD.detener()
-	if salidaD != "" {
-		t.Logf("D salida del binario (m8): %s", salidaD)
+	cpuD, outputD := resD.stop()
+	if outputD != "" {
+		t.Logf("D binary output (m8): %s", outputD)
 	}
-	// Auditoría: TODAS las ventanas medidas (incluida la descartada) van al
-	// log de CI — sin esto el descarte de la primera no es auditable.
-	t.Logf("ventanas medidas: %v", minPorCiclo)
-	ventanas := minPorCiclo
-	if len(ventanas) > 1 {
-		ventanas = ventanas[1:] // descartar el arranque (ver arriba)
+	// Audit: ALL measured windows (including the discarded one) go to the
+	// CI log — without this the first-window discard is not auditable.
+	t.Logf("measured windows: %v", minPerCycle)
+	windows := minPerCycle
+	if len(windows) > 1 {
+		windows = windows[1:] // discard the startup (see above)
 	}
-	if len(ventanas) < 2 {
-		t.Fatalf("escenario D: %d ventana(s) medidas (%v) — tras descartar la primera hacen falta ≥2 para medir un delta real; con SCOUT_RESBUDGET_CYCLES=2 el delta sería 0.00 y el gate pasaría en vacío. Sube CYCLES (≥3) o el intervalo de reconciliación",
-			len(minPorCiclo), minPorCiclo)
+	if len(windows) < 2 {
+		t.Fatalf("scenario D: %d window(s) measured (%v) — after discarding the first, ≥2 are needed to measure a real delta; with SCOUT_RESBUDGET_CYCLES=2 the delta would be 0.00 and the gate would pass vacuously. Raise CYCLES (≥3) or the reconciliation interval",
+			len(minPerCycle), minPerCycle)
 	}
-	fMin, lMin := ventanas[0], ventanas[len(ventanas)-1]
+	fMin, lMin := windows[0], windows[len(windows)-1]
 	deltaMin := lMin - fMin
-	t.Logf("D corrida larga: %d ventanas medidas, %d comparadas (primera descartada), rss mínima por ventana %.1f → %.1f MB (delta mínimos %.2f MB), rss pico %.1f MB, cpu_total=%.2f%%",
-		len(minPorCiclo), len(ventanas), fMin, lMin, deltaMin, peakD, cpuD)
-	// §9.4: sin fuga — se comparan los mínimos de las ventanas 2..N (el
-	// delta bruto lo domina el ratchet de picos de Save y el transitorio del
-	// arranque, que NO son señal de fuga). Umbral intacto: < 5 MB.
+	t.Logf("D long run: %d windows measured, %d compared (first discarded), min rss per window %.1f → %.1f MB (min delta %.2f MB), peak rss %.1f MB, cpu_total=%.2f%%",
+		len(minPerCycle), len(windows), fMin, lMin, deltaMin, peakD, cpuD)
+	// §9.4: no leak — the minima of windows 2..N are compared (the raw
+	// delta is dominated by the Save peak ratchet and the startup
+	// transient, which are NOT leak signals). Threshold intact: < 5 MB.
 	if deltaMin > 5 {
-		t.Errorf("escenario D: la RSS mínima por ventana creció %.2f MB tras %d ventanas (> 5 MB: fuga por ciclo, §9.4)", deltaMin, len(ventanas))
+		t.Errorf("scenario D: the min rss per window grew %.2f MB across %d windows (> 5 MB: per-cycle leak, §9.4)", deltaMin, len(windows))
 	}
 	assertDual(t, Assertion{
-		Scenario: "escenario D: corrida larga con ciclos", Metric: "rss_peak_mb", Unit: "MB",
+		Scenario: "scenario D: long run with cycles", Metric: "rss_peak_mb", Unit: "MB",
 		Measured: peakD, Base: rssHalfBase, Margin: caps.RSSMargin, Cap: caps.RSSMaxMB, BaseWeak: rssWeak,
 	})
 	_ = cpuD
 
-	// ---- RSS pico GLOBAL del presupuesto bajo el cap absoluto (§1.1.5) ----
+	// ---- GLOBAL peak RSS of the budget under the absolute cap (§1.1.5) ----
 	assertDual(t, Assertion{
-		Scenario: "RSS pico global (one-shot + reposo + tormenta + ciclos)", Metric: "rss_peak_mb", Unit: "MB",
+		Scenario: "global peak RSS (one-shot + idle + storm + cycles)", Metric: "rss_peak_mb", Unit: "MB",
 		Measured: globalPeak, Base: rssHalfBase, Margin: caps.RSSMargin, Cap: caps.RSSMaxMB, BaseWeak: rssWeak,
 	})
 
-	t.Logf("REPORTE resbudget (%s): bases minimal=%.1f MB media=%.1f MB cpu_idle=%.2f%% | A once=%.1fs rss=%.1f MB | "+
-		"C reposo cpu=%.2f%% rss_delta=%.2f MB | B tormenta cpu=%.2f%% rss=%.1f MB | "+
-		"D %d ciclos rss_min %.1f→%.1f MB (delta %.2f) | global rss=%.1f MB | caps one-shot<%.0f MB, residente<%.0f MB, cpu<%.1f%%/%.1f%%, margen rss×%.2f, cpu+%.2f pts",
+	t.Logf("REPORT resbudget (%s): bases minimal=%.1f MB media=%.1f MB cpu_idle=%.2f%% | A once=%.1fs rss=%.1f MB | "+
+		"C idle cpu=%.2f%% rss_delta=%.2f MB | B storm cpu=%.2f%% rss=%.1f MB | "+
+		"D %d cycles rss_min %.1f→%.1f MB (delta %.2f) | global rss=%.1f MB | caps one-shot<%.0f MB, resident<%.0f MB, cpu<%.1f%%/%.1f%%, margin rss×%.2f, cpu+%.2f pts",
 		PlatformString(), base.RSSPeakMB, rssHalfBase, base.CPUIdlePct, durA.Seconds(), peakA,
-		avgIdle, deltaIdle, avgStorm, peakStorm, ciclos, fMin, lMin, deltaMin, globalPeak,
+		avgIdle, deltaIdle, avgStorm, peakStorm, cycles, fMin, lMin, deltaMin, globalPeak,
 		caps.RSSOnceMaxMB, caps.RSSMaxMB, caps.CPUIdlePercent, caps.CPUStormPercent, caps.RSSMargin, caps.CPUMarginPoints)
 }
 
-// escaladoMargenMB es el margen ADITIVO fijo del test de escalado (§9.4/T5):
-// pico(1/5) ≤ pico(1/10) + escaladoMargenMB. RE-MEDIDO con el datadir LIMPIO
-// en cada corrida (los cursores persistidos hacían que las corridas 2 y 3 no
-// releyeran: 4.52 s → 0.63 s, y el pico era arranque + contabilidad, no el
-// escaneo): 1/10 = 22.7 MB, 1/5 = 29.1–30.0 MB → delta +6.3–7.6 MB al
-// duplicar el árbol de 5.9 → 23.8 MB. 10 MB deja ~1.3× de holgura sobre ese
-// delta (el working set es ruidoso entre corridas) y sigue siendo MENOS que
-// la mitad del árbol que se duplica (23.8 MB): si el pico creciera con el
-// input —p. ej. volver a materializar el estado de dedup en memoria— el
-// salto lo supera y el test salta.
-const escaladoMargenMB = 10.0
+// scalingMarginMB is the FIXED ADDITIVE margin of the scaling test
+// (§9.4/T5): peak(1/5) ≤ peak(1/10) + scalingMarginMB. RE-MEASURED with a
+// CLEAN datadir on every run (persisted cursors made runs 2 and 3 not
+// re-read: 4.52 s → 0.63 s, and the peak was startup + accounting, not the
+// scan): 1/10 = 22.7 MB, 1/5 = 29.1–30.0 MB → delta +6.3–7.6 MB when
+// doubling the tree from 5.9 → 23.8 MB. 10 MB leaves ~1.3× slack over that
+// delta (the working set is noisy across runs) and is still LESS than half
+// the doubled tree (23.8 MB): if the peak grew with the input —e.g.
+// re-materializing the dedup state in memory— the jump exceeds it and the
+// test fails.
+const scalingMarginMB = 10.0
 
-// TestEscaladoPicoAcotado (T5, §9.4): el pico del one-shot crece de forma
-// ACOTADA al duplicar el árbol del generador §9.4 — 1/10 (½ de 1/5) vs 1/5
-// del árbol completo, en el MISMO runner y con el MISMO binario real. Mide
-// ×2 corridas por escala (el working set es ruidoso) y toma el máximo.
+// TestEscaladoPicoAcotado (T5, §9.4): the one-shot peak grows in a
+// BOUNDED way when doubling the §9.4 generator tree — 1/10 (½ of 1/5) vs
+// 1/5 of the full tree, on the SAME runner and with the SAME real binary.
+// It measures ×2 runs per scale (the working set is noisy) and takes the
+// maximum.
 //
-// Por qué debe ser acotado/sublineal: el coste del pico es el ESCANEO
-// (streaming línea a línea, buckets acotados) y el estado de dedup H1 vive POR
-// FILAS en SQLite (v1.10), no en un documento en memoria; duplicar fuentes no
-// duplica el working set (medido: +6.3–7.6 MB al duplicar el árbol). Cada
-// corrida MEDIDA parte de un datadir limpio (cursor a 0):
-// con los cursores persistidos el one-shot no re-lee nada y el pico medido
-// sería el arranque + la contabilidad del cursor, no el barrido — una
-// regresión que acumulara estado proporcional al árbol durante el escaneo no
-// se detectaría. La aserción es el detector de que el pico real sigue siendo
-// acotado/sublineal: si alguien vuelve a materializar el estado de todas las
-// fuentes, 1/5 lo paga y el margen fijo salta.
+// WHY it must be bounded/sublinear: the peak's cost is the SCAN
+// (line-by-line streaming, bounded buckets) and the H1 dedup state lives
+// PER ROW in SQLite (v1.10), not in an in-memory document; doubling sources
+// does not double the working set (measured: +6.3–7.6 MB when doubling the
+// tree). Every MEASURED run starts from a clean datadir (cursor at 0):
+// with persisted cursors the one-shot re-reads nothing and the measured
+// peak would be startup + cursor accounting, not the sweep — a regression
+// that accumulated state proportional to the tree during the scan would go
+// undetected. The assertion is the detector that the real peak is still
+// bounded/sublinear: if someone re-materializes the state of all sources,
+// 1/5 pays for it and the fixed margin trips.
 func TestEscaladoPicoAcotado(t *testing.T) {
 	if testing.Short() {
-		t.Skip("test de escalado omitido en -short (medición en tiempo real)")
+		t.Skip("scaling test skipped in -short (real-time measurement)")
 	}
-	bin := buildBinario(t)
-	const designSlugs, designLineas, sesionesPorSlug = 50, 2000, 20
+	bin := buildBinary(t)
+	const designSlugs, designLines, sessionsPerSlug = 50, 2000, 20
 
-	medirEscala := func(num, den int, etiqueta string) (float64, float64, int) {
+	measureScale := func(num, den int, label string) (float64, float64, int) {
 		t.Helper()
 		slugs := max(designSlugs*num/den, 2)
-		lineas := max(designLineas*num/den, 4)
+		lines := max(designLines*num/den, 4)
 		home, datadir, _ := runDirs(t)
 		writeTestConfig(t, home)
-		treeBytes := generarArbolClaudeCode(t, home, slugs, sesionesPorSlug, lineas)
-		// Calentamiento DESCARTADO: la PRIMERA ejecución del binario recién
-		// compilado paga la carga del ejecutable en el working set (medido:
-		// 59.7 MB en frío vs ~29 MB en caliente para el MISMO árbol de
-		// 5.9 MB). Sin calentar, el orden de las escalas decidiría el
-		// resultado y el test mediría el file cache, no el escalado.
+		treeBytes := generateClaudeCodeTree(t, home, slugs, sessionsPerSlug, lines)
+		// Warm-up DISCARDED: the FIRST run of the freshly compiled binary
+		// pays the executable's load in the working set (measured: 59.7 MB
+		// cold vs ~29 MB hot for the SAME 5.9 MB tree). Without warming up,
+		// the order of the scales would decide the result and the test
+		// would measure the file cache, not the scaling.
 		_, _, _ = runOnceChild(t, bin, home, 10*time.Minute)
-		// Pero CADA corrida MEDIDA debe ver cursor a 0: los cursores viven en
-		// buffer.db y, si sobreviven al calentamiento/corrida anterior, el
-		// one-shot no re-lee ningún transcript (medido con el binario real:
-		// 1.ª pasada 4.52 s, siguientes 0.63 s) y el pico medido sería el
-		// arranque + contabilidad del cursor, NO el escaneo que el test debe
-		// acotar. El binario sigue caliente; el datadir se descarta.
+		// But EVERY MEASURED run must see cursor at 0: the cursors live in
+		// buffer.db and, if they survive the warm-up/previous run, the
+		// one-shot re-reads no transcript (measured with the real binary:
+		// 1st pass 4.52 s, later ones 0.63 s) and the measured peak would
+		// be startup + cursor accounting, NOT the sweep the test must bound.
+		// The binary stays hot; the datadir is discarded.
 		peak := 0.0
-		for i := 0; i < 2; i++ { // ×2: pico robusto ante el ruido del working set
+		for i := 0; i < 2; i++ { // ×2: robust peak against working-set noise
 			if err := os.RemoveAll(datadir); err != nil {
-				t.Fatalf("limpiando el datadir antes de la corrida medida: %v", err)
+				t.Fatalf("cleaning the datadir before the measured run: %v", err)
 			}
 			_, p, _ := runOnceChild(t, bin, home, 10*time.Minute)
 			peak = max(peak, p)
 		}
 		mb := float64(treeBytes) / (1 << 20)
-		t.Logf("escalado %s: %d slugs × %d sesiones × %d líneas = %d sesiones, %.1f MB → rss_peak=%.1f MB",
-			etiqueta, slugs, sesionesPorSlug, lineas, slugs*sesionesPorSlug, mb, peak)
-		return peak, mb, slugs * sesionesPorSlug
+		t.Logf("scaling %s: %d slugs × %d sessions × %d lines = %d sessions, %.1f MB → rss_peak=%.1f MB",
+			label, slugs, sessionsPerSlug, lines, slugs*sessionsPerSlug, mb, peak)
+		return peak, mb, slugs * sessionsPerSlug
 	}
 
-	peak10, mb10, ses10 := medirEscala(1, 10, "1/10")
-	peak5, mb5, ses5 := medirEscala(1, 5, "1/5")
+	peak10, mb10, ses10 := measureScale(1, 10, "1/10")
+	peak5, mb5, ses5 := measureScale(1, 5, "1/5")
 
-	// El árbol 1/5 es EXACTAMENTE el doble (slugs y líneas) — precondición
-	// del detector: si no, el margen fijo no hablaría de escalado.
+	// The 1/5 tree is EXACTLY double (slugs and lines) — the detector's
+	// precondition: otherwise the fixed margin would not speak of scaling.
 	if ses5 != 2*ses10 || mb5 < 1.8*mb10 {
-		t.Fatalf("precondición de escalado rota: 1/10=%d sesiones/%.1f MB, 1/5=%d sesiones/%.1f MB (1/5 debe ser ×2)",
+		t.Fatalf("scaling precondition broken: 1/10=%d sessions/%.1f MB, 1/5=%d sessions/%.1f MB (1/5 must be ×2)",
 			ses10, mb10, ses5, mb5)
 	}
 
-	limite := peak10 + escaladoMargenMB
-	t.Logf("ESCALADO (%s): pico 1/10=%.1f MB (%.1f MB de árbol) → 1/5=%.1f MB (%.1f MB de árbol), "+
-		"delta=%+.1f MB, margen fijo=%.1f MB → límite %.1f MB",
-		PlatformString(), peak10, mb10, peak5, mb5, peak5-peak10, escaladoMargenMB, limite)
-	if peak5 > limite {
-		t.Errorf("escalado NO acotado: pico 1/5 (%.1f MB) > pico 1/10 (%.1f MB) + %.1f MB = %.1f MB. "+
-			"Duplicar el árbol duplicó el working set — ¿se volvió a materializar el estado de dedup en memoria? (§9.4/T5)",
-			peak5, peak10, escaladoMargenMB, limite)
+	limit := peak10 + scalingMarginMB
+	t.Logf("SCALING (%s): peak 1/10=%.1f MB (%.1f MB of tree) → 1/5=%.1f MB (%.1f MB of tree), "+
+		"delta=%+.1f MB, fixed margin=%.1f MB → limit %.1f MB",
+		PlatformString(), peak10, mb10, peak5, mb5, peak5-peak10, scalingMarginMB, limit)
+	if peak5 > limit {
+		t.Errorf("UNBOUNDED scaling: peak 1/5 (%.1f MB) > peak 1/10 (%.1f MB) + %.1f MB = %.1f MB. "+
+			"Doubling the tree doubled the working set — was the dedup state re-materialized in memory? (§9.4/T5)",
+			peak5, peak10, scalingMarginMB, limit)
 	}
 }

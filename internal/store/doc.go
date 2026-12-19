@@ -1,5 +1,6 @@
-// Package store implementa el buffer SQLite local <datadir>/buffer.db en WAL
-// (§5): esquema consolidado de 6 tablas de contrato + 1 auxiliar, un solo
-// escritor, retención y compactación (rollup horario antes de podar crudo,
-// C5), outbox de sync futuro y observations de schema para drift (A1).
+// Package store implements the local SQLite buffer <datadir>/buffer.db in WAL
+// mode (§5): a consolidated schema of 6 contract tables + 1 auxiliary table,
+// one writer, retention and compaction (hourly rollup before raw-data
+// pruning, C5), a future sync outbox, and schema observations for drift
+// (A1).
 package store

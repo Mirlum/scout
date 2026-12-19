@@ -10,23 +10,23 @@ import (
 	"github.com/mirlum/scout/internal/redact"
 )
 
-// TestCapturaRealClaudeCodeVerificada valida la captura REAL de claude-code
-// 2.1.347 (mock Anthropic, 2026-12-15) contra el manifiesto corregido:
-// el hash del esquema coincide, se conoce (SchemaKnown) y no hay líneas
-// desconocidas ni errores de parseo en la única fuente.
+// TestCapturaRealClaudeCodeVerificada validates the REAL claude-code
+// 2.1.347 capture (mock Anthropic, 2026-12-15) against the corrected manifest:
+// the schema hash matches, it is known (SchemaKnown), and the only source has
+// no unknown lines or parse errors.
 //
-// MUTACIÓN-REVERSIÓN (ver §4 del encargo):
-//  1. Comentar/eliminar `api-request-route` de known_discarded en
-//     claude-code.yaml → el test falla (unknown_lines > 0); restaurar → verde.
-//  2. Vaciar la entrada del hash en daemon.KnownSchemaHashes → el test falla
-//     (SchemaKnown == false); restaurar → verde.
+// MUTATION-REVERSAL (see §4 of the assignment):
+//  1. Comment out/remove `api-request-route` from known_discarded in
+//     claude-code.yaml → the test fails (unknown_lines > 0); restore → green.
+//  2. Clear the hash entry in daemon.KnownSchemaHashes → the test fails
+//     (SchemaKnown == false); restore → green.
 func TestCapturaRealClaudeCodeVerificada(t *testing.T) {
 	captureDir := filepath.Join("..", "..", "..", "testdata", "fixtures", "claude-code", "2.1.347-capture")
 	expHash := "3876ed146c55a761a4174c23101482f6745e4107b86ab57275d4ae574fc02881"
 
 	ms, errs, err := manifest.LoadEmbedded()
 	if err != nil || len(errs) > 0 {
-		t.Fatalf("manifiestos embebidos: %v %v", err, errs)
+		t.Fatalf("embedded manifests: %v %v", err, errs)
 	}
 	sc, err := NewJSONLScan(*ms["claude-code"], Thresholds{
 		ActiveAfter: time.Duration(goldenActiveAfterMS) * time.Millisecond,
@@ -48,34 +48,34 @@ func TestCapturaRealClaudeCodeVerificada(t *testing.T) {
 		KnownSchemaHashes: known,
 	})
 	if err != nil {
-		t.Fatalf("Scan captura real: %v", err)
+		t.Fatalf("real capture Scan: %v", err)
 	}
 
 	if res.SchemaHash != expHash {
 		t.Fatalf("schema_hash = %q, want %q", res.SchemaHash, expHash)
 	}
 	if !res.SchemaKnown {
-		t.Fatalf("schema_known = false, want true (hash %s registrado en KnownSchemaHashes)", expHash)
+		t.Fatalf("schema_known = false, want true (hash %s registered in KnownSchemaHashes)", expHash)
 	}
 	if res.SchemaIssue != "" {
-		t.Fatalf("schema_issue = %q, want '' (hash conocido)", res.SchemaIssue)
+		t.Fatalf("schema_issue = %q, want '' (known hash)", res.SchemaIssue)
 	}
 	if len(res.Files) != 1 {
-		t.Fatalf("fuentes = %d, want 1 (una sola fuente en la captura)", len(res.Files))
+		t.Fatalf("sources = %d, want 1 (a single source in the capture)", len(res.Files))
 	}
 	fr := res.Files[0]
 	if fr.UnknownLines != 0 {
-		t.Fatalf("unknown_lines = %d, want 0 (los 8 tipos de bookkeeping en known_discarded)", fr.UnknownLines)
+		t.Fatalf("unknown_lines = %d, want 0 (the 8 bookkeeping types in known_discarded)", fr.UnknownLines)
 	}
 	if len(fr.ParseErrors) != 0 {
 		t.Fatalf("parse_errors = %d, want 0", len(fr.ParseErrors))
 	}
 	if len(res.Samples) == 0 {
-		t.Fatal("sin muestras (captura vacía)")
+		t.Fatal("no samples (empty capture)")
 	}
 	s := res.Samples[0]
 	if s.Estado == model.EstadoUnknown {
-		t.Fatalf("estado = UNKNOWN, want distinto (captura verificada → no UNKNOWN)")
+		t.Fatalf("state = UNKNOWN, want a different one (verified capture → not UNKNOWN)")
 	}
 	if s.Confidence != model.ConfidenceMeasured {
 		t.Fatalf("confidence = %q, want %q", s.Confidence, model.ConfidenceMeasured)

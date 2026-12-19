@@ -1,10 +1,10 @@
-# CI de scout — matriz SIEMPRE de 3 plataformas (§9.3):
-# windows-latest / macos-latest / ubuntu-latest con build + vet + gofmt + test
-# completos en cada una, MÁS las verificaciones obligatorias por plataforma del
-# paso 6 (§12): resbudget (§9.4/R9), JSON1 probe R16 + G2, eventos del FS
-# (kqueue/inotify/RDCW) y RLIMIT_NOFILE con fixture de 1000 sesiones (§2.5/R3).
-# Linux y macOS son los objetivos principales del daemon (§1.4); Windows es el
-# entorno de desarrollo interactivo verificado — pero se testea SIEMPRE.
+# scout CI — ALWAYS a 3-platform matrix (§9.3):
+# windows-latest / macos-latest / ubuntu-latest with build + vet + gofmt + full
+# tests on each one, PLUS the mandatory per-platform checks of step 6 (§12):
+# resbudget (§9.4/R9), JSON1 probe R16 + G2, FS events (kqueue/inotify/RDCW)
+# and RLIMIT_NOFILE with the 1000-session fixture (§2.5/R3).
+# Linux and macOS are the daemon's main targets (§1.4); Windows is the
+# verified interactive dev environment — but it is ALWAYS tested.
 name: ci
 
 on:
@@ -16,14 +16,14 @@ permissions:
   contents: read
 
 env:
-  CGO_ENABLED: "0" # binario estático puro-Go (D1/ADR-0001) en todo el CI
+  CGO_ENABLED: "0" # pure static Go binary (D1/ADR-0001) across the whole CI
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest] # §9.3: SIEMPRE las 3
+        os: [windows-latest, macos-latest, ubuntu-latest] # §9.3: ALWAYS the 3
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -36,72 +36,79 @@ jobs:
         run: go build ./...
       - name: Vet
         run: go vet ./...
-      - name: "Gofmt (§8.3): gofmt -l -s . debe salir vacío"
+      - name: "Gofmt (§8.3): gofmt -l -s . must print nothing"
         shell: bash
         run: |
           files=$(gofmt -l -s .)
           if [ -n "$files" ]; then
-            echo "gofmt pendiente:"
+            echo "pending gofmt:"
             echo "$files"
             exit 1
           fi
-      - name: Test completos (golden §9.1 + canario §9.2 + G1/G2 + watcher)
-        # Los tests de MEDICIÓN corren como pasos PROPIOS más abajo (miden en
-        # tiempo real y tardan minutos): se excluyen aquí para no ejecutarlos
-        # DOS veces con `./...` y para que la suite de corrección no dependa de
-        # la carga de la máquina. -p 1 serializa los paquetes para que no
-        # compitan entre sí. El resto de paquetes/tests se ejecutan enteros.
-        run: go test -p 1 ./... -count=1 -skip '^(TestEscaladoPicoAcotado|TestResourceBudget|TestCriterio13CaminoCaliente|TestCriterio13CaminoFrio)$'
-      - name: Resbudget — TestResourceBudget (§9.4, R9, en esta plataforma)
-        # ESCALA COMPLETA del generador §9.4 (50 slugs × 20 sesiones × 2000
-        # líneas ≈ 594 MB, 1000 sesiones): con el estado de dedup H1 por
-        # filas (v1.10 — escritura incremental, cap global a escala Store;
-        # ver README) el presupuesto RSS < 50 MB se cumple a escala completa:
-        # pico global MEDIDO 42.6–43.1 MB en Windows, cap 50 MB → ~14 % de
-        # margen (el margen relativo ×1.25 contra la base media-escala del
-        # mismo runner también se cumple; escalado acotado/sublineal). La aserción DUAL
-        # queda intacta (R9) y a la escala que el diseño define; el default
-        # del test (1/10) sigue para corridas locales rápidas. Coste real:
-        # 194 s y 531 s por plataforma ×3 (peor 8,9 min en la misma máquina;
-        # el árbol de 594 MB y la línea base del runner dominan). 3 ventanas
-        # del escenario D: la primera se descarta (arranque vs estacionario).
+      - name: Full tests (golden §9.1 + canary §9.2 + G1/G2 + watcher)
+        # The MEASUREMENT tests run as their own steps below (they measure in
+        # real time and take minutes): they are excluded here so they do not
+        # run TWICE with `./...` and so the correction suite does not depend on
+        # machine load. -p 1 serializes the packages so they do not compete
+        # with each other. The remaining packages/tests run in full.
+        run: go test -p 1 ./... -count=1 -skip '^(TestEscaladoPicoAcotado|TestResourceBudget|TestCriterion13HotPath|TestCriterion13ColdPath)$'
+      - name: Resbudget — TestResourceBudget (§9.4, R9, on this platform)
+        # FULL SCALE of the §9.4 generator (50 slugs × 20 sessions × 2000
+        # lines ≈ 594 MB, 1000 sessions): with the H1 dedup state per row
+        # (v1.10 — incremental write, global cap at Store scale; see README)
+        # the RSS < 50 MB budget holds at full scale: MEASURED global peak
+        # 42.6–43.1 MB on Windows, cap 50 MB → ~14 % headroom (the relative
+        # ×1.25 margin against the medium-scale baseline of the SAME runner
+        # also holds; sublinear/bounded scaling). The DUAL assertion stays
+        # intact (R9) at the scale the design defines; the test default (1/10)
+        # remains for quick local runs.
+        #
+        # DURATIONS = the DESIGN's ones (§9.4.2/§9.4.3): 120 s storm and 60 s
+        # idle. With the default 15 s window the storm scenario never reached
+        # the event path's max-wait (60 s) and would measure a daemon that
+        # scans nothing (a green with no real work: the storm must measure the
+        # event path's WORK). 3 windows for scenario D: the first one is
+        # discarded (startup vs steady state).
         env:
           SCOUT_RESBUDGET_SCALE: "1/1"
           SCOUT_RESBUDGET_CYCLES: "3"
-        # -timeout 30m: la medición a escala COMPLETA (594 MB, línea base del
-        # runner + 4 escenarios) tarda minutos; el timeout por defecto de Go
-        # (10m) cortaría la corrida en un runner lento — y un corte NO es una
-        #measurement válida (§9.4/R9: el veredicto sale de la corrida
-        # completa). El presupuesto NO se relaja: los topes son los mismos.
+          SCOUT_RESBUDGET_STORM: "120s"
+          SCOUT_RESBUDGET_IDLE: "60s"
+        # -timeout 30m: the FULL-scale measurement (594 MB, runner baseline +
+        # 4 scenarios + the 120 s storm) takes minutes; Go's default timeout
+        # (10m) would cut the run on a slow runner — and a cut is NOT a
+        # valid measurement (§9.4/R9: the verdict comes from the complete
+        # run). The budget is NOT relaxed: the caps are the same.
         run: go test ./internal/resbudget -count=1 -run TestResourceBudget -v -timeout 30m
-      - name: Escalado del pico — TestEscaladoPicoAcotado (§9.4, T5)
-        # Por qué el pico debe ser acotado/sublineal: duplicar el árbol (1/10 → 1/5) NO
-        # duplica el working set porque el escaneo es streaming y el estado de
-        # dedup H1 vive POR FILAS en SQLite (v1.10), no en un documento en
-        # memoria. Cada corrida medida usa un datadir LIMPIO (cursor a 0):
-        # con cursores persistidos el one-shot no re-lee y el pico medido era
-        # el arranque + contabilidad, no el ESCANEO. La aserción es
-        # pico(1/5) ≤ pico(1/10) + margen fijo (10 MB: re-medido 22.7 →
-        # 29.1–30.0 MB con datadir limpio, ~1.3× de holgura y aún menos que
-        # la mitad del árbol duplicado; documentado en §9.4): si alguien vuelve a materializar
-        # el estado de todas las fuentes, 1/5 lo paga y el test salta en las
-        # 3 plataformas (mismo job `test`).
+      - name: Peak scaling — TestEscaladoPicoAcotado (§9.4, T5)
+        # Why the peak must be bounded/sublinear: duplicating the tree
+        # (1/10 → 1/5) does NOT double the working set because the scan is
+        # streaming and the H1 dedup state lives PER ROW in SQLite (v1.10),
+        # not in an in-memory document. Every measured run uses a CLEAN
+        # datadir (cursor at 0): with persisted cursors the one-shot does not
+        # re-read and the measured peak was startup + accounting, not the
+        # SCAN. The assertion is peak(1/5) ≤ peak(1/10) + fixed margin (10 MB:
+        # re-measured 22.7 → 29.1–30.0 MB with a clean datadir, ~1.3× slack
+        # and still less than half the duplicated tree; documented in §9.4):
+        # if someone materializes the state of every source again, 1/5 pays
+        # for it and the test fails on all 3 platforms (same `test` job).
         run: go test ./internal/resbudget -count=1 -run TestEscaladoPicoAcotado -v
-      - name: Criterio §13 — caminos caliente y frío (A4/R9, en esta plataforma)
-        # Paso PROPIO y serializado: son MEDICIONES de tiempo real. Medido en
-        # windows/amd64 (2026-12-14): 11,7 s aislado vs 29,3–34,7 s con la
-        # suite en paralelo (contención de CPU); el límite RELATIVO del §13 se
-        # contamina si compite con otros paquetes. Aquí no compite. Los números
-        # quedan en el log por -v (caliente: éxito <1 s; frío: objetivo <30 s,
-        # NO garantía — A4).
-        run: go test -p 1 ./internal/cli -count=1 -run 'TestCriterio13' -v -timeout 20m
-      - name: JSON1 probe + G2 por plataforma (R16/C2 + G2/v1.5)
+      - name: §13 criterion — hot and cold paths (A4/R9, on this platform)
+        # OWN and serialized step: they are REAL-TIME measurements. Measured
+        # on windows/amd64 (2026-12-14): 11.7 s isolated vs 29.3–34.7 s with
+        # the suite in parallel (CPU contention); the RELATIVE §13 limit is
+        # contaminated if it competes with other packages. Here it does not
+        # compete. The numbers stay in the CI log via -v (hot: success <1 s;
+        # cold: target <30 s, NOT a guarantee — A4).
+        run: go test -p 1 ./internal/cli -count=1 -run 'TestCriterion13' -v -timeout 20m
+      - name: JSON1 probe + G2 per platform (R16/C2 + G2/v1.5)
         run: go test ./internal/harness/parse -count=1 -run 'TestR16JSON1Equivalencia|TestG2HarnessCerrado' -v
-      - name: Eventos del FS + hot set + RLIMIT por plataforma (§2.5/§9.3, R3)
+      - name: FS events + hot set + RLIMIT per platform (§2.5/§9.3, R3)
         run: go test ./internal/watcher -count=1 -run 'TestDeteccionPorEventos|TestReconciliacionDetectaActividadYPromueve|TestDemocionDelHotSet|TestNOFILEPorPlataforma|TestWatcher1000SesionesRlimitHotSet' -v
-      # Los números medidos (bases del runner, escenarios A-D, §13) quedan en
-      # el log de CI por el -v: la línea base se registra para comparabilidad
-      # entre runs (R9) y el README "Criterio de éxito" los consolida.
+      # The measured numbers (runner baselines, scenarios A-D, §13) stay in
+      # the CI log via -v: the baseline is recorded for cross-run
+      # comparability (R9) and the README "Success criterion" consolidates
+      # them.
 
   matrix-binaries:
     needs: test
@@ -126,6 +133,6 @@ jobs:
               -o "bin/scout_${os}_${arch}${ext}" ./cmd/scout
           done
           ls -l bin
-      # TODO(M1.x): subir los binarios como artifact (actions/upload-artifact,
-      # pinned por SHA) cuando exista flujo de release; en hito 1 el job solo
-      # verifica que la matriz completa de 5 targets compila (§8.3).
+      # TODO(M1.x): upload the binaries as an artifact (actions/upload-artifact,
+      # SHA-pinned) when a release flow exists; in milestone 1 the job only
+      # verifies that the full 5-target matrix compiles (§8.3).

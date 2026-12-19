@@ -1,21 +1,21 @@
 package parse
 
-// Tests de contrato de la estrategia sqlite_table_scan para opencode
-// (§9.1/§9.2/§9.3 v1.5, §12 paso 3):
+// Contract tests for the sqlite_table_scan strategy for opencode
+// (§9.1/§9.2/§9.3 v1.5, §12 step 3):
 //
-//   - Golden tests: fixtures reales-shape → manifest-expected.json (estado +
-//     confidence incluidos), regenerables con SCOUT_GOLDEN_UPDATE=1.
-//   - G1: reglas de lectura como TESTS (mode=ro, busy_timeout, immutable=1
-//     PROHIBIDO, jamás .db sin su -wal, jamás checkpoint/VACUUM/journal_mode).
-//   - G2: harness cerrado (-wal SIN -shm) → UNKNOWN source_unreadable +
-//     reintento diferido; jamás crear/recuperar -shm; datos del WAL jamás
-//     frescos. Comportamiento de modernc [A VERIFICAR] sondeado en copia.
-//   - C4: regresión de no-duplicación (doble mundo v1/v2).
-//   - C1: schema_drift (crítica faltante) y schema_unverified (hash sin
-//     fixture conocido, A1/§9.5).
-//   - R16: JSON1 en modernc — skip limpio si no está + plan B activo
-//     (equivalencia json_extract ↔ fallback quirúrgico).
-//   - C3: canario opencode ampliado (credential.value, account.*_token,
+//   - Golden tests: real-shape fixtures → manifest-expected.json (including
+//     state + confidence), regenerable with SCOUT_GOLDEN_UPDATE=1.
+//   - G1: read rules as TESTS (mode=ro, busy_timeout, immutable=1
+//     PROHIBITED, never .db without its -wal, never checkpoint/VACUUM/journal_mode).
+//   - G2: closed harness (-wal WITHOUT -shm) → UNKNOWN source_unreadable +
+//     deferred retry; never create/recover -shm; WAL data is never fresh.
+//     modernc behavior [TO VERIFY] probed on a copy.
+//   - C4: no-duplication regression (dual v1/v2 world).
+//   - C1: schema_drift (missing critical) and schema_unverified (hash without
+//     a known fixture, A1/§9.5).
+//   - R16: JSON1 in modernc — clean skip if unavailable + plan B active
+//     (json_extract ↔ surgical fallback equivalence).
+//   - C3: expanded opencode canary (credential.value, account.*_token,
 //     session_share.secret, kv, content, service.json password).
 
 import (
@@ -37,10 +37,10 @@ import (
 	"github.com/mirlum/scout/internal/store"
 )
 
-// fxDir: fixtures opencode desde este paquete (internal/harness/parse).
+// fxDir: opencode fixtures from this package (internal/harness/parse).
 var fxDir = filepath.Join("..", "..", "..", "testdata", "fixtures", "opencode", "2.4.3")
 
-// expectedShape del manifest-expected.json (escrito por el generador).
+// expectedShape from manifest-expected.json (written by the generator).
 type expectedCheck struct {
 	CostUSD      float64 `json:"cost_usd"`
 	IdleOutcome  string  `json:"idle_outcome"`
@@ -75,13 +75,13 @@ type expectedFile struct {
 	Sessions []expectedSession `json:"sessions"`
 }
 
-// scanFixture es el pipeline de golden: manifiesto embebido → estrategia →
-// redact → muestras. Devuelve el resultado del scan sobre el caso dado.
+// scanFixture is the golden pipeline: embedded manifest → strategy →
+// redact → samples. Returns the scan result for the given case.
 func scanFixture(t *testing.T, casename string, opts ScanOptions) (*SQLiteScan, *SQLiteScanResult, *expectedFile) {
 	t.Helper()
 	ms, errs, err := manifest.LoadEmbedded()
 	if err != nil || len(errs) > 0 {
-		t.Fatalf("manifiestos embebidos: %v %v", err, errs)
+		t.Fatalf("embedded manifests: %v %v", err, errs)
 	}
 	sc, err := NewSQLiteScan(*ms["opencode"], Thresholds{
 		ActiveAfter: 90 * time.Second,
@@ -93,11 +93,11 @@ func scanFixture(t *testing.T, casename string, opts ScanOptions) (*SQLiteScan, 
 	dir := filepath.Join(fxDir, casename)
 	expRaw, err := os.ReadFile(filepath.Join(dir, "manifest-expected.json"))
 	if err != nil {
-		t.Fatalf("golden ausente para %s: %v", casename, err)
+		t.Fatalf("missing golden for %s: %v", casename, err)
 	}
 	var exp expectedFile
 	if err := json.Unmarshal(expRaw, &exp); err != nil {
-		t.Fatalf("golden inválido %s: %v", casename, err)
+		t.Fatalf("invalid golden %s: %v", casename, err)
 	}
 
 	key, err := redact.LoadOrCreate(filepath.Join(t.TempDir(), "hash.key"))
@@ -133,32 +133,32 @@ func expectedStaleAfterMS(casename string) int64 {
 	return exp.StaleAfterMS
 }
 
-// TestGoldenOpenCode (§9.2): fixture → pipeline completo → manifest-expected.
-// Corre para bd-viva y doble-mundo (misma expectativa de sesiones v2).
+// TestGoldenOpenCode (§9.2): fixture → complete pipeline → manifest-expected.
+// Runs for bd-viva and doble-mundo (same expectation of v2 sessions).
 func TestGoldenOpenCode(t *testing.T) {
 	for _, casename := range []string{"bd-viva", "doble-mundo"} {
 		t.Run(casename, func(t *testing.T) {
 			_, res, exp := scanFixture(t, casename, ScanOptions{})
 			if len(exp.Sessions) == 0 {
-				t.Fatal("golden sin sesiones (fixture vacuo)")
+				t.Fatal("golden without sessions (vacuous fixture)")
 			}
 			if len(res.Samples) != len(exp.Sessions) {
-				t.Fatalf("muestras = %d, golden espera %d", len(res.Samples), len(exp.Sessions))
+				t.Fatalf("samples = %d, golden expects %d", len(res.Samples), len(exp.Sessions))
 			}
 			if res.SchemaHash != exp.SchemaHash {
-				t.Fatalf("schema_hash = %q, golden %q (el schema del fixture cambió: regenerar con SCOUT_GOLDEN_UPDATE=1)", res.SchemaHash, exp.SchemaHash)
+				t.Fatalf("schema_hash = %q, golden %q (the fixture's schema changed: regenerate with SCOUT_GOLDEN_UPDATE=1)", res.SchemaHash, exp.SchemaHash)
 			}
 			if !res.SchemaKnown {
-				t.Error("schema del fixture no reconocido como conocido (A1)")
+				t.Error("fixture schema not recognized as known (A1)")
 			}
 			if res.SchemaIssue != "" {
-				t.Fatalf("schema_issue inesperado: %v", res.SchemaIssue)
+				t.Fatalf("unexpected schema_issue: %v", res.SchemaIssue)
 			}
 			if res.SourceUnreadable {
-				t.Fatalf("fuente ilegible inesperada: %s", res.UnreadableDetail)
+				t.Fatalf("unexpected unreadable source: %s", res.UnreadableDetail)
 			}
 			if res.JSONMode != JSONModeExtract && res.JSONMode != JSONModeSurgical {
-				t.Fatalf("json_mode = %q fuera de {json_extract, surgical_fallback}", res.JSONMode)
+				t.Fatalf("json_mode = %q outside {json_extract, surgical_fallback}", res.JSONMode)
 			}
 			for i, es := range exp.Sessions {
 				s := res.Samples[i]
@@ -166,7 +166,7 @@ func TestGoldenOpenCode(t *testing.T) {
 					t.Errorf("sample %d agent_id = %q, golden %q", i, s.AgentID, es.AgentID)
 				}
 				if string(s.Estado) != es.Estado {
-					t.Errorf("sample %d (%s) estado = %s, golden %s (reason %q)", i, s.AgentID, s.Estado, es.Estado, s.Reason)
+					t.Errorf("sample %d (%s) state = %s, golden %s (reason %q)", i, s.AgentID, s.Estado, es.Estado, s.Reason)
 				}
 				if s.Reason != es.Reason {
 					t.Errorf("sample %d reason = %q, golden %q", i, s.Reason, es.Reason)
@@ -178,9 +178,9 @@ func TestGoldenOpenCode(t *testing.T) {
 					t.Errorf("sample %d model = %q, golden %q", i, s.Model, es.Model)
 				}
 				if !equalPtrInt64(s.Tokens, es.Tokens) {
-					t.Errorf("sample %d tokens = %v, golden %v (R14: agregados de session_v2)", i, deref(s.Tokens), deref(es.Tokens))
+					t.Errorf("sample %d tokens = %v, golden %v (R14: session_v2 aggregates)", i, deref(s.Tokens), deref(es.Tokens))
 				}
-				// Subconjunto de attrs (métricas deterministas).
+				// Subset of attrs (deterministic metrics).
 				checks := map[string]func(float64) bool{}
 				wantCost := es.Check.CostUSD
 				checks["cost_usd"] = func(got float64) bool { return got == wantCost }
@@ -203,28 +203,28 @@ func TestGoldenOpenCode(t *testing.T) {
 					t.Errorf("sample %d: %v", i, err)
 				}
 				_ = checks
-				// C4/§6.2: jamás rutas ni contenido en attrs.
+				// C4/§6.2: never paths or content in attrs.
 				for k, v := range s.Attrs {
 					sv := fmt.Sprint(v)
 					if strings.Contains(sv, "C:/Users") || strings.Contains(sv, "<REDACTADO>") {
-						t.Errorf("sample %d attr %s = %q: ruta/contenido en attrs (hash esperado, §6.2)", i, k, sv)
+						t.Errorf("sample %d attr %s = %q: path/content in attrs (hash expected, §6.2)", i, k, sv)
 					}
 				}
 			}
-			// AgentRecord: project_hash HMAC local presente y correlacionado (§6.2).
+			// AgentRecord: local HMAC project_hash present and correlated (§6.2).
 			seen := map[string]string{}
 			for _, a := range res.Agents {
 				if a.ProjectHash == "" || len(a.ProjectHash) != 32 {
-					t.Errorf("agent %s: project_hash vacío o no hex32", a.AgentID)
+					t.Errorf("agent %s: project_hash empty or not hex32", a.AgentID)
 				}
 				if prev, ok := seen[a.ProjectHash]; ok && prev != a.AgentID {
-					// correlación local: mismo proyecto → mismo hash (ADR-0009)
+					// local correlation: same project → same hash (ADR-0009)
 					continue
 				}
 				seen[a.ProjectHash] = a.AgentID
 			}
-			// D6/X2: hijos con parent_agent_id resuelto a un agent_id real;
-			// raíces con NULL.
+			// D6/X2: children with parent_agent_id resolved to a real agent_id;
+			// roots with NULL.
 			agentIDs := map[string]bool{}
 			for _, a := range res.Agents {
 				agentIDs[a.AgentID] = true
@@ -232,31 +232,31 @@ func TestGoldenOpenCode(t *testing.T) {
 			for i, sess := range res.Sessions {
 				if sess.ParentSessionID == "" {
 					if res.Agents[i].ParentAgentID != "" {
-						t.Errorf("raíz %s con parent_agent_id %q (debe ser NULL, X2)", sess.SessionID, res.Agents[i].ParentAgentID)
+						t.Errorf("root %s with parent_agent_id %q (must be NULL, X2)", sess.SessionID, res.Agents[i].ParentAgentID)
 					}
 					continue
 				}
 				pa := res.Agents[i].ParentAgentID
 				if pa == "" || !agentIDs[pa] {
-					t.Errorf("hijo %s: parent_agent_id %q no resuelto a agent_id del padre (D6)", sess.SessionID, pa)
+					t.Errorf("child %s: parent_agent_id %q not resolved to the parent's agent_id (D6)", sess.SessionID, pa)
 				}
 			}
 		})
 	}
 }
 
-// TestGoldenRegenerable regenera el golden con SCOUT_GOLDEN_UPDATE=1
-// (patrón del store, §9.1).
+// TestGoldenRegenerable regenerates the golden with SCOUT_GOLDEN_UPDATE=1
+// (store pattern, §9.1).
 func TestGoldenRegenerable(t *testing.T) {
 	if os.Getenv("SCOUT_GOLDEN_UPDATE") != "1" {
-		t.Skip("regeneración manual: SCOUT_GOLDEN_UPDATE=1")
+		t.Skip("manual regeneration: SCOUT_GOLDEN_UPDATE=1")
 	}
 	for _, casename := range []string{"bd-viva", "doble-mundo", "schema-drift"} {
 		_, res, exp := scanFixture(t, casename, ScanOptions{})
 		out := expectedFile{
-			// El DOC del golden se CONSERVA (la regeneración solo actualiza
-			// los datos esperados; la descripción es del fixture, no del
-			// generador).
+			// The golden DOC is PRESERVED (regeneration only updates the
+			// expected data; the description belongs to the fixture, not the
+			// generator).
 			Doc:            exp.Doc,
 			FixtureVersion: exp.FixtureVersion,
 			Generated:      exp.Generated,
@@ -298,18 +298,18 @@ func TestGoldenRegenerable(t *testing.T) {
 	}
 }
 
-// --- C4: regresión de no-duplicación (§9.2, O3/R14) ---
+// --- C4: no-duplication regression (§9.2, O3/R14) ---
 
-// TestC4NoDuplicacion: fixture doble-mundo (v1 congelada con ids ses_
-// idénticos + v2) → EXACTAMENTE una muestra por sesión v2; los ids de v1 no
-// añaden agentes; la muestra de tokens sale de las columnas de session_v2
-// (R14), NO de la suma de la serie.
+// TestC4NoDuplicacion: dual-world fixture (frozen v1 with identical ses_
+// ids + v2) → EXACTLY one sample per v2 session; v1 ids do not add agents;
+// the token sample comes from the session_v2 columns (R14), NOT from the sum
+// of the series.
 func TestC4NoDuplicacion(t *testing.T) {
 	_, resV2, _ := scanFixture(t, "bd-viva", ScanOptions{})
 	_, resDual, _ := scanFixture(t, "doble-mundo", ScanOptions{})
 
 	if len(resDual.Samples) != len(resV2.Samples) {
-		t.Fatalf("doble-mundo produce %d muestras vs %d de bd-viva: las tablas v1 congeladas SE LEYERON (C4 violada)", len(resDual.Samples), len(resV2.Samples))
+		t.Fatalf("doble-mundo produces %d samples vs %d from bd-viva: the frozen v1 tables WERE READ (C4 violated)", len(resDual.Samples), len(resV2.Samples))
 	}
 	seen := map[string]int{}
 	for _, s := range resDual.Samples {
@@ -323,9 +323,9 @@ func TestC4NoDuplicacion(t *testing.T) {
 	if len(seen) != len(resV2.Samples) {
 		t.Fatalf("agent_ids distintos = %d, want %d", len(seen), len(resV2.Samples))
 	}
-	// R14: los tokens de la muestra = agregados de session_v2 (in+out),
-	// EXACTOS contra las columnas; la suma naive de la serie por mensaje
-	// (prohibida) daría un total distinto.
+	// R14: sample tokens = session_v2 aggregates (in+out), EXACTLY matching
+	// the columns; the prohibited naive sum of the per-message series would
+	// yield a different total.
 	totalSeries := seriesTokensSum(t, filepath.Join(fxDir, "doble-mundo"))
 	columnSum := sessionV2TokensSum(t, filepath.Join(fxDir, "doble-mundo"))
 	var sampleSum int64
@@ -335,15 +335,15 @@ func TestC4NoDuplicacion(t *testing.T) {
 		}
 	}
 	if sampleSum != columnSum {
-		t.Errorf("R14: tokens de muestras (%d) != agregados de columnas session_v2 (%d) — la fuente de agregados no es session_v2_columns", sampleSum, columnSum)
+		t.Errorf("R14: sample tokens (%d) != column aggregates of session_v2 (%d) - the aggregate source is not session_v2_columns", sampleSum, columnSum)
 	}
 	if columnSum == totalSeries {
-		t.Logf("aviso: la suma de la serie coincide con la de columnas (%d) — la aserción de no-doble-conteo es la igualdad exacta de arriba", columnSum)
+		t.Logf("note: the series sum matches the column sum (%d) - the no-double-count assertion is the exact equality above", columnSum)
 	}
 }
 
-// sessionV2TokensSum suma tokens_input+tokens_output de session_v2 DIRECTAMENTE
-// en SQL (ro) — la fuente PRIMARY de agregados (R14).
+// sessionV2TokensSum sums tokens_input+tokens_output from session_v2 DIRECTLY
+// in SQL (ro) — the PRIMARY source of aggregates (R14).
 func sessionV2TokensSum(t *testing.T, dir string) int64 {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "opencode.db"))+"?mode=ro")
@@ -354,14 +354,14 @@ func sessionV2TokensSum(t *testing.T, dir string) int64 {
 	var total sql.NullFloat64
 	err = db.QueryRow(`SELECT sum(tokens_input + tokens_output) FROM session_v2`).Scan(&total)
 	if err != nil {
-		t.Fatalf("suma de columnas session_v2 (solo-test): %v", err)
+		t.Fatalf("column sum session_v2 (test-only): %v", err)
 	}
 	return int64(total.Float64)
 }
 
-// seriesTokensSum suma json_extract(data,'$.tokens.input')+$...output de
-// session_message DIRECTAMENTE en SQL — la lectura "naive" prohibida; si el
-// parser la usara, los tokens se multiplicarían (R14).
+// seriesTokensSum sums json_extract(data,'$.tokens.input')+$...output from
+// session_message DIRECTLY in SQL — the prohibited "naive" read; if the parser
+// used it, the tokens would be multiplied (R14).
 func seriesTokensSum(t *testing.T, dir string) int64 {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "opencode.db"))+"?mode=ro")
@@ -372,30 +372,30 @@ func seriesTokensSum(t *testing.T, dir string) int64 {
 	var total sql.NullFloat64
 	err = db.QueryRow(`SELECT sum(json_extract(data,'$.tokens.input') + json_extract(data,'$.tokens.output')) FROM session_message WHERE type='assistant'`).Scan(&total)
 	if err != nil {
-		t.Fatalf("suma de serie (solo-test): %v", err)
+		t.Fatalf("series sum (test-only): %v", err)
 	}
 	return int64(total.Float64)
 }
 
-// --- G1: reglas de lectura como TESTS (§9.3 v1.5, §3.1 b/c/d) ---
+// --- G1: read rules as TESTS (§9.3 v1.5, §3.1 b/c/d) ---
 
 func TestG1ReadOnlyRules(t *testing.T) {
-	// (a) URI readonly: mode=ro + busy_timeout, construida SIEMPRE por la
-	// estrategia (la del manifiesto es declarativa y validada).
+	// (a) read-only URI: mode=ro + busy_timeout, ALWAYS constructed by the
+	// strategy (the manifest's is declarative and validated).
 	dbPath := filepath.Join(fxDir, "bd-viva", "opencode.db")
 	db, uri, err := openReadOnlySQLite(dbPath)
 	if err != nil {
-		t.Fatalf("abrir fixture bd-viva en mode=ro: %v (¿falta -wal/-shm?, D2)", err)
+		t.Fatalf("opening bd-viva fixture in mode=ro: %v (missing -wal/-shm?, D2)", err)
 	}
 	defer db.Close()
 	if !strings.Contains(uri, "mode=ro") || !strings.Contains(uri, "busy_timeout") {
 		t.Fatalf("URI readonly sin mode=ro/busy_timeout: %s (G1 §3.1 a-b)", uri)
 	}
 	if strings.Contains(strings.ToLower(uri), "immutable") {
-		t.Fatalf("URI con immutable: %s (G1: PROHIBIDO sobre BD vivas)", uri)
+		t.Fatalf("URI with immutable: %s (G1: FORBIDDEN on live DBs)", uri)
 	}
 
-	// (b) immutable=1 en el manifiesto → rechazo EXPLÍCITO al construir.
+	// (b) immutable=1 in the manifest → EXPLICIT rejection at construction.
 	ms, _, err := manifest.LoadEmbedded()
 	if err != nil {
 		t.Fatal(err)
@@ -404,10 +404,10 @@ func TestG1ReadOnlyRules(t *testing.T) {
 	bad.Params = cloneParams(bad.Params)
 	bad.Params["read_only_uri"] = "file:opencode.db?mode=ro&immutable=1"
 	if _, err := NewSQLiteScan(bad, DefaultThresholds()); err == nil || !strings.Contains(err.Error(), "immutable") {
-		t.Errorf("immutable=1 aceptado en read_only_uri (G1/D2): %v", err)
+		t.Errorf("immutable=1 accepted in read_only_uri (G1/D2): %v", err)
 	}
 
-	// (c) jamás checkpoint/VACUUM/journal_mode/escrituras: guard G1.
+	// (c) never checkpoint/VACUUM/journal_mode/writes: G1 guard.
 	for _, q := range []string{
 		"PRAGMA wal_checkpoint(TRUNCATE)", "VACUUM", "PRAGMA journal_mode=DELETE",
 		"INSERT INTO session_v2 VALUES (1)", "DELETE FROM session_v2",
@@ -415,7 +415,7 @@ func TestG1ReadOnlyRules(t *testing.T) {
 		"ATTACH DATABASE 'x' AS y", "PRAGMA busy_timeout(2000)",
 	} {
 		if err := assertReadOnlySQL(q); err == nil {
-			t.Errorf("guard G1 ACEPTÓ sentencia prohibida: %s", q)
+			t.Errorf("guard G1 ACCEPTED a forbidden statement: %s", q)
 		}
 	}
 	for _, q := range []string{
@@ -423,19 +423,20 @@ func TestG1ReadOnlyRules(t *testing.T) {
 		`SELECT "id" AS "id" FROM session_v2 ORDER BY rowid`,
 	} {
 		if err := assertReadOnlySQL(q); err != nil {
-			t.Errorf("guard G1 rechazó sentencia legítima %q: %v", q, err)
+			t.Errorf("guard G1 rejected a legitimate statement %q: %v", q, err)
 		}
 	}
 
-	// (d) jamás copiar .db sin su -wal: el snapshot copia el TRÍO y el lector
-	// ve lo mismo; un .db-only (prohibido) pierde TODO el WAL (O7).
+	// (d) never copy .db without its -wal: the snapshot copies the TRIO and
+	// the reader sees the same thing; a prohibited .db-only copy loses ALL
+	// the WAL (O7).
 	snap := t.TempDir()
 	if err := CopySQLiteSnapshot(filepath.Join(fxDir, "bd-viva"), snap, "opencode.db"); err != nil {
 		t.Fatalf("CopySQLiteSnapshot: %v", err)
 	}
 	for _, suf := range []string{"", "-wal"} {
 		if _, err := os.Stat(filepath.Join(snap, "opencode.db"+suf)); err != nil {
-			t.Errorf("snapshot sin sidecar %q (G1/O7: jamás .db sin su -wal): %v", suf, err)
+			t.Errorf("snapshot without sidecar %q (G1/O7: never a .db without its -wal): %v", suf, err)
 		}
 	}
 	dbOnly := t.TempDir()
@@ -444,30 +445,30 @@ func TestG1ReadOnlyRules(t *testing.T) {
 	}
 	_, resOnly, _ := scanFixtureDir(t, dbOnly, map[string]struct{}{})
 	if len(resOnly.Sessions) != 0 {
-		t.Errorf(".db sin su -wal mostró %d sesiones: el snapshot prohibido NO debería tener datos del WAL (O7)", len(resOnly.Sessions))
+		t.Errorf(".db without its -wal showed %d sessions: the forbidden snapshot must NOT have WAL data (O7)", len(resOnly.Sessions))
 	}
 	_, resSnap, _ := scanFixtureDir(t, snap, map[string]struct{}{})
 	if len(resSnap.Sessions) == 0 {
-		t.Error("snapshot completo (con -wal) no leyó sesiones: el copiado rompió la BD viva")
+		t.Error("full snapshot (with -wal) read no sessions: the copy broke the live DB")
 	}
 
-	// (e) la lectura NO escribe en la BD del harness: bytes de .db y -wal
-	// idénticos tras un Scan completo (jamás checkpoint, jamás frames).
+	// (e) the read does NOT write to the harness DB: the .db and -wal bytes
+	// are identical after a complete Scan (never checkpoint, never frames).
 	beforeDB := readBytes(t, dbPath)
 	beforeWAL := readBytes(t, dbPath+"-wal")
 	_, _, exp := scanFixture(t, "bd-viva", ScanOptions{})
 	_ = exp
 	if !equalBytes(beforeDB, readBytes(t, dbPath)) || !equalBytes(beforeWAL, readBytes(t, dbPath+"-wal")) {
-		t.Error("el Scan MODIFICÓ la BD del harness (G1 §3.1 c: jamás escrituras/checkpoints)")
+		t.Error("the Scan MODIFIED the harness's DB (G1 §3.1 c: never writes/checkpoints)")
 	}
 }
 
-// scanFixtureDir: variante de scanFixture sobre un directorio arbitrario.
+// scanFixtureDir: variant of scanFixture over an arbitrary directory.
 func scanFixtureDir(t *testing.T, dir string, known map[string]struct{}) (*SQLiteScan, *SQLiteScanResult, error) {
 	t.Helper()
 	ms, errs, err := manifest.LoadEmbedded()
 	if err != nil || len(errs) > 0 {
-		t.Fatalf("manifiestos embebidos: %v %v", err, errs)
+		t.Fatalf("embedded manifests: %v %v", err, errs)
 	}
 	sc, err := NewSQLiteScan(*ms["opencode"], DefaultThresholds())
 	if err != nil {
@@ -485,45 +486,45 @@ func scanFixtureDir(t *testing.T, dir string, known map[string]struct{}) (*SQLit
 	return sc, res, err
 }
 
-// --- G2: harness cerrado (§3.1 p, §9.1) ---
+// --- G2: closed harness (§3.1 p, §9.1) ---
 
 func TestG2HarnessCerrado(t *testing.T) {
 	dir := filepath.Join(fxDir, "harness-cerrado")
 	_, res, exp := scanFixture(t, "harness-cerrado", ScanOptions{})
 
 	if !res.SourceUnreadable {
-		t.Fatal("G2: el lector aceptó una BD con -wal sin -shm (debe ser UNKNOWN source_unreadable)")
+		t.Fatal("G2: the reader accepted a DB with -wal but no -shm (must be UNKNOWN source_unreadable)")
 	}
 	if res.DeferredRetry != exp.Source.DeferredRetry {
-		t.Errorf("DeferredRetry = %v, want %v (reintento diferido por reconciliación, R10)", res.DeferredRetry, exp.Source.DeferredRetry)
+		t.Errorf("DeferredRetry = %v, want %v (deferred retry by reconciliation, R10)", res.DeferredRetry, exp.Source.DeferredRetry)
 	}
 	if len(res.Sessions) != 0 || len(res.Samples) != 0 {
-		t.Fatalf("G2: %d sesiones/muestras producidas — los datos del WAL jamás se reportan (una lectura parcial no es confiable, §3.1 p)", len(res.Sessions))
+		t.Fatalf("G2: %d sessions/samples produced - WAL data is never reported (a partial read is not trustworthy, §3.1 p)", len(res.Sessions))
 	}
 	if !strings.Contains(res.UnreadableDetail, exp.Source.DetailContains) {
-		t.Errorf("detalle %q sin la marca %q", res.UnreadableDetail, exp.Source.DetailContains)
+		t.Errorf("detail %q without the marker %q", res.UnreadableDetail, exp.Source.DetailContains)
 	}
-	// PROHIBIDO crear/recuperar el -shm: tras el Scan sigue sin existir.
+	// PROHIBITED to create/recover the -shm: it still does not exist after the Scan.
 	if _, err := os.Stat(filepath.Join(dir, "opencode.db-shm")); !os.IsNotExist(err) {
-		t.Fatal("G2: el -shm APARECIÓ durante el scan — scout escribió en el árbol del harness (PROHIBIDO)")
+		t.Fatal("G2: the -shm APPEARED during the scan - scout wrote into the harness's tree (FORBIDDEN)")
 	}
-	// Los datos del WAL jamás se reportan como frescos: ni una muestra OK.
+	// WAL data is never reported as fresh: not even an OK sample.
 	for _, s := range res.Samples {
 		if s.Estado == model.EstadoOK {
-			t.Errorf("G2: muestra %s con estado OK derivada de una fuente ilegible", s.AgentID)
+			t.Errorf("G2: sample %s with OK state derived from an unreadable source", s.AgentID)
 		}
 	}
 
-	// [A VERIFICAR] comportamiento RAW de modernc con apertura ro directa
-	// sobre -wal sin -shm: se sondea en una COPIA (jamás sobre el fixture, ni
-	// se le permite crear un -shm en él). El test fija el comportamiento
-	// ELEGIDO de la estrategia (fail-closed, sin apertura) y deja documentado
-	// lo que el driver hace si alguien abriera directamente.
+	// [TO VERIFY] RAW behavior of modernc with a direct ro open over -wal
+	// without -shm: this is probed on a COPY (never on the fixture, and it
+	// is not allowed to create an -shm there). The test fixes the strategy's
+	// CHOSEN behavior (fail-closed, without opening) and documents what the
+	// driver does if someone were to open it directly.
 	copia := t.TempDir()
 	if err := copyFile(filepath.Join(copia, "opencode.db"), filepath.Join(dir, "opencode.db")); err != nil {
 		t.Fatal(err)
 	}
-	// Copiar -wal solo si existe (DELETE journal no lo genera).
+	// Copy -wal only if it exists (a DELETE journal does not generate it).
 	if _, err := os.Stat(filepath.Join(dir, "opencode.db-wal")); err == nil {
 		if err := copyFile(filepath.Join(copia, "opencode.db-wal"), filepath.Join(dir, "opencode.db-wal")); err != nil {
 			t.Fatal(err)
@@ -531,29 +532,29 @@ func TestG2HarnessCerrado(t *testing.T) {
 	}
 	pdb, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(copia, "opencode.db"))+"?mode=ro&_pragma=busy_timeout(2000)")
 	if err != nil {
-		t.Logf("[A VERIFICAR modernc/G2] sql.Open ro directo: error de apertura: %v", err)
+		t.Logf("[TO VERIFY modernc/G2] direct ro sql.Open: open error: %v", err)
 	} else {
 		var n int
 		qerr := pdb.QueryRow(`SELECT count(*) FROM session_v2`).Scan(&n)
 		shmAfter := fileExists(filepath.Join(copia, "opencode.db-shm"))
-		t.Logf("[A VERIFICAR modernc/G2] apertura ro directa OK; query err=%v, filas visibles=%d, -shm creado por el driver=%v", qerr, n, shmAfter)
+		t.Logf("[TO VERIFY modernc/G2] direct ro open OK; query err=%v, visible rows=%d, -shm created by the driver=%v", qerr, n, shmAfter)
 		pdb.Close()
 		if n > 0 {
-			t.Logf("[A VERIFICAR modernc/G2] modernc leyó %d filas SIN -shm (recuperación ro): la estrategia fail-closed evita apoyarse en este comportamiento", n)
+			t.Logf("[TO VERIFY modernc/G2] modernc read %d rows WITHOUT -shm (read-only recovery): the fail-closed strategy avoids relying on this behavior", n)
 		}
 	}
 }
 
-// --- C1/A1: schema_drift y schema_unverified (§1.5, §9.5) ---
+// --- C1/A1: schema_drift and schema_unverified (§1.5, §9.5) ---
 
 func TestSchemaDrift(t *testing.T) {
-	// Hash conocido (bd-viva) registrado: el fixture drift difiere Y tiene una
-	// columna CRÍTICA faltante → schema_drift (precedencia sobre unverified).
+	// Known hash (bd-viva) registered: the drift fixture differs AND has a
+	// missing CRITICAL column → schema_drift (takes precedence over unverified).
 	_, resBD, _ := scanFixture(t, "bd-viva", ScanOptions{})
 	known := map[string]struct{}{resBD.SchemaHash: {}}
 	_, res, exp := scanFixture(t, "schema-drift", ScanOptions{KnownSchemaHashes: known})
 	if res.SchemaIssue != model.ReasonSchemaDrift {
-		t.Fatalf("schema_issue = %v, want schema_drift (C1: crítica faltante)", res.SchemaIssue)
+		t.Fatalf("schema_issue = %v, want schema_drift (C1: missing critical column)", res.SchemaIssue)
 	}
 	found := false
 	for _, m := range res.MissingCritical {
@@ -565,29 +566,29 @@ func TestSchemaDrift(t *testing.T) {
 		t.Errorf("MissingCritical = %v, sin session_v2.idle_outcome", res.MissingCritical)
 	}
 	if res.SchemaHash == resBD.SchemaHash {
-		t.Error("el hash del schema drift no puede coincidir con bd-viva (criterio por hash, A1)")
+		t.Error("the schema drift hash cannot match bd-viva (hash criterion, A1)")
 	}
 	if len(res.Samples) != len(exp.Sessions) {
-		t.Fatalf("muestras = %d, want %d (se sigue operando con lo legible, §1.1 p6)", len(res.Samples), len(exp.Sessions))
+		t.Fatalf("samples = %d, want %d (operation continues with what is readable, §1.1 p6)", len(res.Samples), len(exp.Sessions))
 	}
 	for i, es := range exp.Sessions {
 		s := res.Samples[i]
 		if s.Estado != model.EstadoUnknown || s.Reason != string(model.ReasonSchemaDrift) {
-			t.Errorf("sample %d estado = %s/%q, want UNKNOWN/schema_drift", i, s.Estado, s.Reason)
+			t.Errorf("sample %d state = %s/%q, want UNKNOWN/schema_drift", i, s.Estado, s.Reason)
 		}
 		if _, ok := s.Attrs["tokens_cache_write"]; ok {
-			t.Errorf("sample %d: tokens_cache_write (OPCIONAL ausente) presente — debe ser campo vacío, no drift (C1)", i)
+			t.Errorf("sample %d: tokens_cache_write (OPTIONAL, absent) present - must be an empty field, not drift (C1)", i)
 		}
 		if s.Model != es.Model {
-			t.Errorf("sample %d model = %q, want %q (lo legible sigue viajando)", i, s.Model, es.Model)
+			t.Errorf("sample %d model = %q, want %q (the readable part still travels)", i, s.Model, es.Model)
 		}
 	}
 }
 
 func TestSchemaUnverified(t *testing.T) {
-	// Sin hashes conocidos registrados (A1): BD LEGIBLE pero shape sin fixture
-	// validado → UNKNOWN schema_unverified. (scanFixtureDir pasa el mapa tal
-	// cual, sin el auto-fill del helper golden.)
+	// Without registered known hashes (A1): READABLE DB but a shape without a
+	// validated fixture → UNKNOWN schema_unverified. (scanFixtureDir passes
+	// the map as-is, without the golden helper's auto-fill.)
 	dir := filepath.Join(fxDir, "bd-viva")
 	_, res, err := scanFixtureDir(t, dir, nil)
 	if err != nil {
@@ -598,19 +599,19 @@ func TestSchemaUnverified(t *testing.T) {
 	}
 	for i, s := range res.Samples {
 		if s.Estado != model.EstadoUnknown || s.Reason != string(model.ReasonSchemaUnverified) {
-			t.Errorf("sample %d estado = %s/%q, want UNKNOWN/schema_unverified", i, s.Estado, s.Reason)
+			t.Errorf("sample %d state = %s/%q, want UNKNOWN/schema_unverified", i, s.Estado, s.Reason)
 		}
 		if s.Confidence != model.ConfidenceMeasured {
 			t.Errorf("sample %d confidence = %q (D4: opencode expone valores directos)", i, s.Confidence)
 		}
 	}
-	// Y con el hash registrado → estados E1 normales (golden TestGoldenOpenCode).
+	// And with the hash registered → normal E1 states (golden TestGoldenOpenCode).
 }
 
-// --- R16: JSON1 en modernc + plan B quirúrgico (§3.1 l, C2) ---
+// --- R16: JSON1 in modernc + surgical plan B (§3.1 l, C2) ---
 
 func TestR16JSON1Equivalencia(t *testing.T) {
-	// 1) probe del driver sobre el fixture: JSON1 disponible = diseño fuerte.
+	// 1) driver probe over the fixture: JSON1 available = strong design.
 	dbPath := filepath.Join(fxDir, "bd-viva", "opencode.db")
 	db, _, err := openReadOnlySQLite(dbPath)
 	if err != nil {
@@ -618,12 +619,12 @@ func TestR16JSON1Equivalencia(t *testing.T) {
 	}
 	defer db.Close()
 	if !probeJSON1(db) {
-		t.Skip("R16: el driver NO expone JSON1 en este entorno — el plan B quirúrgico es el comportamiento por defecto (verificado en la equivalencia de abajo)")
+		t.Skip("R16: the driver does NOT expose JSON1 in this environment - surgical plan B is the default behavior (verified in the equivalence check below)")
 	}
-	t.Log("R16: json_extract disponible en modernc.org/sqlite (VERIFICADO en el host; por confirmar en las 3 plataformas de CI)")
+	t.Log("R16: json_extract available in modernc.org/sqlite (VERIFIED on the host; to confirm on the 3 CI platforms)")
 
-	// 2) equivalencia: plan A (json_extract EN la SQL) vs plan B (fallback
-	// quirúrgico en Go) → MISMAS muestras.
+	// 2) equivalence: plan A (json_extract IN the SQL) vs plan B (surgical
+	// fallback in Go) → THE SAME samples.
 	forcedA := true
 	_, resA, _ := scanFixture(t, "bd-viva", ScanOptions{ForceJSONExtract: &forcedA})
 	forcedB := false
@@ -632,21 +633,21 @@ func TestR16JSON1Equivalencia(t *testing.T) {
 		t.Fatalf("modos %q/%q, want %q/%q", resA.JSONMode, resB.JSONMode, JSONModeExtract, JSONModeSurgical)
 	}
 	if len(resA.Samples) != len(resB.Samples) {
-		t.Fatalf("plan A/B producen %d/%d sesiones", len(resA.Samples), len(resB.Samples))
+		t.Fatalf("plan A/B produce %d/%d sessions", len(resA.Samples), len(resB.Samples))
 	}
 	for i := range resA.Sessions {
 		a, b := resA.Sessions[i], resB.Sessions[i]
 		if a.SessionID != b.SessionID || a.ModelID != b.ModelID || a.ModelProvider != b.ModelProvider || a.ModelVariant != b.ModelVariant {
-			t.Errorf("sesión %d difiere entre plan A y B: %+v vs %+v", i, a, b)
+			t.Errorf("session %d differs between plan A and B: %+v vs %+v", i, a, b)
 		}
 		if a.Par != b.Par || a.PartsRunning != b.PartsRunning {
-			t.Errorf("sesión %d: estado/series difieren entre plan A y B", i)
+			t.Errorf("session %d: state/series differ between plan A and B", i)
 		}
 		if a.TokensInput != b.TokensInput || a.TokensOutput != b.TokensOutput || a.Cost != b.Cost {
-			t.Errorf("sesión %d: métricas difieren entre plan A y B (R16)", i)
+			t.Errorf("session %d: metrics differ between plan A and B (R16)", i)
 		}
 	}
-	// La variante del model JSON (hallazgo real O5) llega por AMBOS caminos.
+	// The model JSON variant (real-world finding O5) arrives through BOTH paths.
 	found := false
 	for _, s := range resA.Sessions {
 		if s.ModelVariant == "default" {
@@ -654,11 +655,11 @@ func TestR16JSON1Equivalencia(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("model_variant ausente en todas las sesiones (session_v2.model es JSON: $.variant, hallazgo real O5)")
+		t.Error("model_variant absent in all sessions (session_v2.model is JSON: $.variant, real finding O5)")
 	}
 }
 
-// --- C3: canario opencode ampliado (§9.2 v1.5) ---
+// --- C3: expanded opencode canary (§9.2 v1.5) ---
 
 func TestCanarioOpenCode(t *testing.T) {
 	dir := filepath.Join(fxDir, "canario")
@@ -673,20 +674,20 @@ func TestCanarioOpenCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(planted.Markers) < 8 {
-		t.Fatal("canario vacuo: pocos marcadores sembrados")
+		t.Fatal("vacuous canary: few planted markers")
 	}
 
-	// Pipeline completo: scan → redact (obligatorio) → muestras.
+	// Complete pipeline: scan → redact (mandatory) → samples.
 	_, res, err := scanFixtureDirCanario(t, dir)
 	if err != nil {
-		t.Fatalf("scan canario: %v", err)
+		t.Fatalf("canary scan: %v", err)
 	}
 	if len(res.Samples) == 0 {
-		t.Fatal("el canario debe seguir SIENDO útil: cero muestras")
+		t.Fatal("the canary must remain USEFUL: zero samples")
 	}
 
 	var logs strings.Builder
-	// Barrido de la SALIDA del parser: campos de sesión + attrs de muestra.
+	// Sweep of the parser OUTPUT: session fields + sample attrs.
 	for i, sess := range res.Sessions {
 		s := res.Samples[i]
 		sweep := fmt.Sprint(s.Model, s.Reason, sess.SessionID, sess.Directory, sess.ProjectID, sess.Agent, sess.Version)
@@ -695,18 +696,18 @@ func TestCanarioOpenCode(t *testing.T) {
 		}
 		for _, marker := range planted.Markers {
 			if strings.Contains(sweep, marker) {
-				t.Fatalf("C3: marcador %q SOBREVIVIÓ en la salida del parser (sesión %s)", marker, sess.SessionID)
+				t.Fatalf("C3: marker %q SURVIVED the parser output (session %s)", marker, sess.SessionID)
 			}
 		}
 	}
 	for _, s := range res.Samples {
 		if err := s.Validate(); err != nil {
 			logs.WriteString(err.Error() + "\n")
-			t.Fatalf("muestra del canario viola el contrato: %v", err)
+			t.Fatalf("canary sample violates the contract: %v", err)
 		}
 	}
 
-	// Persistir en el buffer real (esquema §5, con parent_agent_id D6/X2).
+	// Persist to the real buffer (§5 schema, with parent_agent_id D6/X2).
 	dbPath := filepath.Join(t.TempDir(), "buffer.db")
 	st, err := store.Open(dbPath, store.ModeWriter)
 	if err != nil {
@@ -714,11 +715,11 @@ func TestCanarioOpenCode(t *testing.T) {
 	}
 	defer st.Close()
 	if err := persistSamples(t, st, res); err != nil {
-		t.Fatalf("buffer del canario: %v", err)
+		t.Fatalf("canary buffer: %v", err)
 	}
 
-	// Barrido del buffer: bytes crudos de .db/-wal/-shm + volcado readonly de
-	// TODAS las tablas + "logs" (errores y detalles del resultado).
+	// Buffer sweep: raw .db/-wal/-shm bytes + read-only dump of ALL tables +
+	// "logs" (errors and result details).
 	dbDump, err := dumpBufferAll(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -728,9 +729,9 @@ func TestCanarioOpenCode(t *testing.T) {
 		b, err := os.ReadFile(dbPath + suf)
 		if err != nil {
 			if os.IsNotExist(err) {
-				continue // DELETE journal no genera -wal/-shm
+				continue // DELETE journal does not generate -wal/-shm
 			}
-			t.Fatalf("barrido incompleto: falta %s%s (§9.2, D2)", dbPath, suf)
+			t.Fatalf("incomplete sweep: missing %s%s (§9.2, D2)", dbPath, suf)
 		}
 		raws = append(raws, string(b))
 	}
@@ -738,13 +739,14 @@ func TestCanarioOpenCode(t *testing.T) {
 	for _, marker := range planted.Markers {
 		for _, src := range raws {
 			if strings.Contains(src, marker) {
-				t.Fatalf("FUGA C3: marcador %q aparece en el buffer o en los logs del canario (§9.2 ampliado: credential.value, account.*_token, session_share.secret, kv, content, service.json)", marker)
+				t.Fatalf("LEAK C3: marker %q appears in the buffer or in the canary's logs (§9.2 extended: credential.value, account.*_token, session_share.secret, kv, content, service.json)", marker)
 			}
 		}
 	}
 
-	// service.json (C3): su password jamás sale del fixture — el parser no lo
-	// abre; un manifiesto que lo referencie NO CARGA (regla de carga C3/m).
+	// service.json (C3): its password NEVER leaves the fixture — the parser
+	// does not open it; a manifest that references it DOES NOT LOAD (C3/m
+	// load rule).
 	ms, errs, err := manifest.LoadEmbedded()
 	if err != nil || len(errs) > 0 {
 		t.Fatalf("manifiestos: %v %v", err, errs)
@@ -753,16 +755,16 @@ func TestCanarioOpenCode(t *testing.T) {
 	mal.Params = cloneParams(mal.Params)
 	mal.Params["db"] = "service.json"
 	if _, err := NewSQLiteScan(mal, DefaultThresholds()); err == nil {
-		t.Error("manifiesto apuntando el parser a service.json aceptado (C3/m)")
+		t.Error("manifest pointing the parser at service.json accepted (C3/m)")
 	}
 }
 
-// scanFixtureDirCanario: scan con redactor propio del canario (clave fresca).
+// scanFixtureDirCanario: scan with the canary's own redactor (fresh key).
 func scanFixtureDirCanario(t *testing.T, dir string) (*SQLiteScan, *SQLiteScanResult, error) {
 	t.Helper()
 	ms, errs, err := manifest.LoadEmbedded()
 	if err != nil || len(errs) > 0 {
-		t.Fatalf("manifiestos embebidos: %v %v", err, errs)
+		t.Fatalf("embedded manifests: %v %v", err, errs)
 	}
 	sc, err := NewSQLiteScan(*ms["opencode"], DefaultThresholds())
 	if err != nil {
@@ -776,7 +778,8 @@ func scanFixtureDirCanario(t *testing.T, dir string) (*SQLiteScan, *SQLiteScanRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Sin hashes conocidos: el canario no premia la verificación, barre fugas.
+	// Without known hashes: the canary does not reward verification; it sweeps
+	// for leaks.
 	res, err := sc.Scan(context.Background(), dir, time.UnixMilli(1764554400000), red, ScanOptions{KnownSchemaHashes: map[string]struct{}{"canario-fixture": {}}})
 	return sc, res, err
 }
@@ -785,8 +788,8 @@ func sampleAttrs(res *SQLiteScanResult, i int) map[string]any {
 	return res.Samples[i].Attrs
 }
 
-// persistSamples escribe agents/samples/cursors como lo hará el paso 4 (§5),
-// con parent_agent_id resuelto (D6/X2) y hash_key_id (R8).
+// persistSamples writes agents/samples/cursors as step 4 will (§5),
+// with parent_agent_id resolved (D6/X2) and hash_key_id (R8).
 func persistSamples(t *testing.T, st *store.Store, res *SQLiteScanResult) error {
 	t.Helper()
 	return st.WithTx(context.Background(), func(tx *sql.Tx) error {
@@ -823,7 +826,7 @@ func nullableInt(p *int64) any {
 	return *p
 }
 
-// dumpBufferAll: volcado readonly de todas las tablas (como doctor --privacy).
+// dumpBufferAll: read-only dump of all tables (like doctor --privacy).
 func dumpBufferAll(dbPath string) (string, error) {
 	rd, err := store.Open(dbPath, store.ModeReadOnly)
 	if err != nil {
@@ -874,9 +877,9 @@ func checkAttrNum(attrs map[string]any, key string, want float64) error {
 	got, ok := attrs[key]
 	if !ok {
 		if want == 0 {
-			return nil // campo vacío legítimo (opcional faltante)
+			return nil // legitimate empty field (missing optional)
 		}
-		return fmt.Errorf("attr %s ausente (want %v)", key, want)
+		return fmt.Errorf("attr %s missing (want %v)", key, want)
 	}
 	if asFloat64(got) != want {
 		return fmt.Errorf("attr %s = %v, want %v", key, got, want)
@@ -913,8 +916,8 @@ func equalBytes(a, b []byte) bool {
 	return true
 }
 
-// cloneParams copia en profundidad el mapa de params del manifiesto (los
-// tests mutan params para probar rechazos sin contaminar el embebido).
+// cloneParams deep-copies the manifest's params map (the tests mutate params
+// to exercise rejections without contaminating the embedded copy).
 func cloneParams(p map[string]any) map[string]any {
 	out := map[string]any{}
 	for k, v := range p {

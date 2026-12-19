@@ -1,8 +1,8 @@
 package cli
 
-// Comando `scout watch` (§7): el daemon residente (o `--once` para un
-// único ciclo — CI y camino frío). Los comandos status/doctor/export (paso 5)
-// leen el buffer en ModeReadOnly y JAMÁS tocan al daemon (D5).
+// `scout watch` command (§7): the resident daemon (or `--once` for a
+// single cycle — CI and cold path). The status/doctor/export commands (step 5)
+// read the buffer in ModeReadOnly and NEVER touch the daemon (D5).
 import (
 	"github.com/spf13/cobra"
 
@@ -11,13 +11,13 @@ import (
 	"github.com/mirlum/scout/internal/paths"
 )
 
-// newWatchCmd construye `scout watch [--once]` (§7). El --config es el
-// flag PERSISTENTE del root (D8), compartido con status/doctor/export.
+// newWatchCmd builds `scout watch [--once]` (§7). --config is the root's
+// PERSISTENT flag (D8), shared with status/doctor/export.
 func newWatchCmd() *cobra.Command {
 	var once bool
 	cmd := &cobra.Command{
 		Use:   "watch",
-		Short: "Corre el daemon residente (o un único ciclo con --once)",
+		Short: "Run the resident daemon (or a single cycle with --once)",
 		RunE: func(c *cobra.Command, args []string) error {
 			ps, err := paths.Default()
 			if err != nil {
@@ -29,11 +29,11 @@ func newWatchCmd() *cobra.Command {
 			}
 			cfg, err := config.Load(configPath)
 			if err != nil {
-				return err // D8: config inválida → error claro, nunca defaults silenciosos
+				return err // D8: invalid config → clear error, never silent defaults
 			}
 			return daemon.Run(c.Context(), daemon.Options{Once: once, Config: &cfg, Paths: &ps})
 		},
 	}
-	cmd.Flags().BoolVar(&once, "once", false, "ejecuta un único ciclo de descubrimiento+extracción y sale (§7)")
+	cmd.Flags().BoolVar(&once, "once", false, "run a single discovery+extraction cycle and exit (§7)")
 	return cmd
 }

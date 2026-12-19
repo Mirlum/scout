@@ -27,7 +27,7 @@ import (
 // whose data had not changed at all.
 //
 // The event path therefore emits ONLY the sources that produced new data
-// (JSONLScanOptions.OnlyChanged + the daemon's soloCambiados flag): the
+// (JSONLScanOptions.OnlyChanged + the daemon's onlyChanged flag): the
 // accumulated values of an untouched source are identical, so re-writing
 // them costs a row per source and carries no information. The periodic
 // cycle keeps its §6.1 contract: one sample per session per cycle.
@@ -151,7 +151,7 @@ func TestEventPathWritesOnlyChangedSources(t *testing.T) {
 
 	// 1) PERIODIC cycle: one sample per session per cycle (§6.1).
 	now := time.Now()
-	n, err := d.cicloJSONLTarget(ctx, hp, slugDir, now, false, nil)
+	n, err := d.jsonlTargetCycle(ctx, hp, slugDir, now, false, nil)
 	if err != nil {
 		t.Fatalf("periodic cycle: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestEventPathWritesOnlyChangedSources(t *testing.T) {
 	// 2) EVENT pass with NO change: nothing is written. The watcher reports
 	// ONE source (the event path scans only the reported sources).
 	now2 := now.Add(time.Second)
-	n, err = d.cicloJSONLTarget(ctx, hp, slugDir, now2, true, []string{targetRel})
+	n, err = d.jsonlTargetCycle(ctx, hp, slugDir, now2, true, []string{targetRel})
 	if err != nil {
 		t.Fatalf("event cycle (no change): %v", err)
 	}
@@ -217,7 +217,7 @@ func TestEventPathWritesOnlyChangedSources(t *testing.T) {
 
 	// 4) EVENT pass after the change: EXACTLY ONE sample, ONE cursor moved.
 	now3 := now.Add(2 * time.Second)
-	n, err = d.cicloJSONLTarget(ctx, hp, slugDir, now3, true, []string{targetRel})
+	n, err = d.jsonlTargetCycle(ctx, hp, slugDir, now3, true, []string{targetRel})
 	if err != nil {
 		t.Fatalf("event cycle (one change): %v", err)
 	}
@@ -228,7 +228,7 @@ func TestEventPathWritesOnlyChangedSources(t *testing.T) {
 		t.Fatalf("event cycle with one changed source wrote %d samples in total, want %d", got, samples0+1)
 	}
 	cursors3 := readCursors()
-	changed := fuenteSegura(key, filepath.ToSlash(filepath.Base(slugDir))) + "/" + targetRel
+	changed := safeSource(key, filepath.ToSlash(filepath.Base(slugDir))) + "/" + targetRel
 	for fuente, before := range cursors0 {
 		after, ok := cursors3[fuente]
 		if !ok {

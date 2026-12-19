@@ -1,10 +1,10 @@
-// `scout install` (Opción A: el binario ES el instalador). Instala
-// scout POR USUARIO (§1.4 — regla de diseño, no opción): binario en
-// ejecución → carpeta del usuario, PATH del usuario, y arranque automático
-// del usuario (tarea programada / unidad systemd --user / LaunchAgent).
-// Idempotente: correrlo de nuevo actualiza el binario si es más nuevo y no
-// duplica nada. La mecánica compartida y lo por-OS viven en lifecycle.go,
-// install_templates.go y los archivos install_* por plataforma.
+// `scout install` (Option A: the binary IS the installer). Installs
+// scout PER USER (§1.4 — design rule, not an option): running
+// binary → the user's folder, the user's PATH, and the user's autostart
+// (scheduled task / systemd --user unit / LaunchAgent).
+// Idempotent: running it again updates the binary if it is newer and
+// duplicates nothing. The shared mechanics and the per-OS code live in
+// lifecycle.go, install_templates.go and the install_* files per platform.
 package cli
 
 import (
@@ -15,11 +15,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// InstallOptions parametriza `scout install`.
+// InstallOptions parameterizes `scout install`.
 type InstallOptions struct {
-	NoTask   bool   // solo binario+PATH (sin arranque automático)
-	RunNow   bool   // lanza el primer `watch` en background tras instalar
-	TaskName string // nombre de la tarea programada (Windows; oculto: tests usan un nombre distinto)
+	NoTask   bool   // binary+PATH only (no autostart)
+	RunNow   bool   // launch the first `watch` in the background after installing
+	TaskName string // the scheduled task's name (Windows; hidden: tests use a different name)
 	JSON     bool
 }
 
@@ -27,98 +27,98 @@ func newInstallCmd() *cobra.Command {
 	var opts InstallOptions
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Instala scout por USUARIO: binario + PATH + arranque automático (sin elevación, §1.4)",
-		Long: `Instala scout por usuario (§1.4: servicio del usuario, NUNCA del sistema — jamás pide elevación):
+		Short: "Install scout PER USER: binary + PATH + autostart (no elevation, §1.4)",
+		Long: `Installs scout per user (§1.4: the USER's service, NEVER the system's — it never requests elevation):
 
-  1. Copia el binario en ejecución a la carpeta del usuario
+  1. Copies the running binary to the user's folder
      (Windows: %LOCALAPPDATA%\scout-bin · Linux/macOS: ~/.local/bin).
-  2. Añade esa carpeta al PATH del usuario (no duplica si ya está).
-  3. Crea el arranque automático del usuario CON SUPERVISIÓN (Encargo 6:
-     si el daemon muere de forma abrupta, se relanza solo):
-     - Windows: tarea programada ONLOGON /RL LIMITED (sin /RU SYSTEM)
-       con reinicio automático (3 reintentos cada 1 min al fallar)
-     - Linux:   unidad systemd --user (~/.config/systemd/user/scout.service)
-       con Restart=on-failure + RestartSec
+  2. Adds that folder to the user's PATH (does not duplicate if already there).
+  3. Creates the user's autostart WITH SUPERVISION (Task 6:
+     if the daemon dies abruptly, it relaunches itself):
+     - Windows: ONLOGON /RL LIMITED scheduled task (no /RU SYSTEM)
+       with automatic restart (3 retries every 1 min on failure)
+     - Linux:   systemd --user unit (~/.config/systemd/user/scout.service)
+       with Restart=on-failure + RestartSec
      - macOS:   LaunchAgent (~/Library/LaunchAgents/com.scout.plist)
-       con KeepAlive (reinicio al fallar, SuccessfulExit=false)
-  4. Imprime un resumen y sugiere ` + "`scout doctor`" + ` (y
-     ` + "`scout service status`" + ` consulta la supervisión).
+       with KeepAlive (restart on failure, SuccessfulExit=false)
+  4. Prints a summary and suggests ` + "`scout doctor`" + ` (and
+     ` + "`scout service status`" + ` queries the supervision).
 
-Idempotente: correrlo de nuevo actualiza el binario si es más nuevo.`,
+Idempotent: running it again updates the binary if it is newer.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			opts.JSON, _ = c.Flags().GetBool("json")
-			// install no carga config (D8): modo auto con el flag --color del
-			// root (mecanismo ÚNICO de color, color.go — renderSteps consulta
-			// colorEnabled()).
+			// install does not load config (D8): auto mode with the root's
+			// --color flag (the UNIQUE color mechanism, color.go — renderSteps
+			// queries colorEnabled()).
 			setupColorMode(c, config.Config{}, os.Stdout)
 			steps, err := runInstall(opts)
 			renderSteps(os.Stdout, "install", steps, opts.JSON, err != nil)
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&opts.NoTask, "no-task", false, "instala solo binario+PATH, sin arranque automático")
-	cmd.Flags().BoolVar(&opts.RunNow, "run-now", false, "lanza el primer 'watch' en background tras instalar")
-	cmd.Flags().StringVar(&opts.TaskName, "task-name", "scout", "nombre de la tarea programada (oculto; para tests)")
+	cmd.Flags().BoolVar(&opts.NoTask, "no-task", false, "install binary+PATH only, no autostart")
+	cmd.Flags().BoolVar(&opts.RunNow, "run-now", false, "launch the first 'watch' in the background after installing")
+	cmd.Flags().StringVar(&opts.TaskName, "task-name", "scout", "the scheduled task's name (hidden; for tests)")
 	_ = cmd.Flags().MarkHidden("task-name")
 	return cmd
 }
 
-// runInstall ejecuta la instalación (los pasos quedan como Checks para el
-// render). Los errores duros (exit 1) se devuelven; el reporte ya se imprimió.
+// runInstall runs the installation (the steps stay as Checks for the
+// render). Hard errors (exit 1) are returned; the report already printed.
 func runInstall(opts InstallOptions) ([]Check, error) {
 	b := &checkBuilder{}
 	g := "install"
 
 	self, err := selfExePath()
 	if err != nil {
-		return nil, fmt.Errorf("install: localizando el binario en ejecución: %w", err)
+		return nil, fmt.Errorf("install: locating the running binary: %w", err)
 	}
 	dir, dest, err := installDest()
 	if err != nil {
 		return nil, err
 	}
 
-	// Regla transversal §1.4: jamás elevación (aviso honesto si el proceso
-	// corre elevado/root: la instalación es del USUARIO).
+	// Cross-cutting rule §1.4: never elevation (honest warning if the process
+	// runs elevated/root: the install is the USER's).
 	warnElevation(b)
 
-	// Residuo de un uninstall anterior corrido desde el propio binario
-	// (Windows lo aparta como <dest>.old): ya no está bloqueado, se borra.
+	// Residue of a previous uninstall run from the binary itself
+	// (Windows moves it aside as <dest>.old): it is no longer locked, delete it.
 	if cleaned := cleanStaleBinary(dest); cleaned != "" {
-		b.add(g, "binario (residuo)", CheckOK, cleaned)
+		b.add(g, "binary (residue)", CheckOK, cleaned)
 	}
 
-	// 1) binario (idempotente: reemplaza si el origen es más nuevo).
+	// 1) binary (idempotent: replaces if the source is newer).
 	detail, err := copyBinaryTo(self, dest)
 	if err != nil {
-		b.add(g, "binario", CheckFAIL, err.Error())
+		b.add(g, "binary", CheckFAIL, err.Error())
 		return nil, err
 	}
-	b.add(g, "binario", CheckOK, detail)
+	b.add(g, "binary", CheckOK, detail)
 
-	// 2) PATH del usuario.
+	// 2) the user's PATH.
 	changed, detail, err := userPathInstall(dir)
 	if err != nil {
-		b.add(g, "PATH de usuario", CheckFAIL, err.Error())
+		b.add(g, "user PATH", CheckFAIL, err.Error())
 		return nil, err
 	}
-	b.add(g, "PATH de usuario", CheckOK, detail)
-	_ = changed // el detalle del paso ya informa si cambió (nota de reabrir terminal va en el render)
+	b.add(g, "user PATH", CheckOK, detail)
+	_ = changed // the step's detail already reports whether it changed (the reopen-terminal note goes in the render)
 
-	// 3) arranque automático del usuario (§1.4).
+	// 3) the user's autostart (§1.4).
 	switch {
 	case opts.NoTask:
-		b.add(g, "arranque automático", CheckINFO, "omitido por --no-task (solo binario+PATH)")
+		b.add(g, "autostart", CheckINFO, "skipped by --no-task (binary+PATH only)")
 	default:
 		autostartInstall(b, dest, opts.TaskName)
 	}
 
-	// 4) --run-now: primer watch en background.
+	// 4) --run-now: first watch in the background.
 	if opts.RunNow {
 		if err := startWatchDetached(dest); err != nil {
-			b.add(g, "run-now", CheckWARN, fmt.Sprintf("no se pudo lanzar el primer watch: %v — corre `scout watch` a mano", err))
+			b.add(g, "run-now", CheckWARN, fmt.Sprintf("could not launch the first watch: %v — run `scout watch` by hand", err))
 		} else {
-			b.add(g, "run-now", CheckOK, fmt.Sprintf("primer `watch` lanzado en background (%s watch); la primera muestra tardará unos segundos — corre `scout status`", dest))
+			b.add(g, "run-now", CheckOK, fmt.Sprintf("first `watch` launched in the background (%s watch); the first sample will take a few seconds — run `scout status`", dest))
 		}
 	}
 	return b.checks, nil

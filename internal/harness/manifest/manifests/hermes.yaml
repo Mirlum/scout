@@ -1,15 +1,15 @@
-# ESTADO: PLACEHOLDER [A VERIFICAR] — construcción diferida (§12: entra después
-# de claude-code y opencode; queda especificado en §2.3/§3.3). El schema de
-# tablas de state.db [A VERIFICAR] contra instalación real: los mapeos van
-# marcados verify: pending y doctor los reporta como no confirmados (UNKNOWN
-# con motivo schema_unverified) hasta que fixtures reales (§9.1) los validen.
+# STATUS: PLACEHOLDER [TO VERIFY] — deferred construction (§12: it enters
+# after claude-code and opencode; it is specified in §2.3/§3.3). The state.db
+# table schema [TO VERIFY] against a real installation: mappings are marked
+# verify: pending and doctor reports them as unconfirmed (UNKNOWN with reason
+# schema_unverified) until real fixtures (§9.1) validate them.
 harness: hermes
 versions: ["*"]
 paths:
   linux:   ["~/.hermes"]
   darwin:  ["~/.hermes"]
-  windows: ["%USERPROFILE%\\.hermes"]         # [A VERIFICAR]
-strategy: sqlite_table_scan                  # state.db; solo lectura (§3.1)
+  windows: ["%USERPROFILE%\\.hermes"]         # [TO VERIFY]
+strategy: sqlite_table_scan                  # state.db; read-only (§3.1)
 params:
   tables:
     session: { columns: [id, created_at, updated_at, model, provider], orderBy: rowid, verify: pending }

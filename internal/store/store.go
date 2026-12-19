@@ -1,8 +1,9 @@
 package store
 
-// El driver SQLite del buffer es puro-Go (modernc.org/sqlite, ADR-0001) para
-// mantener CGO_ENABLED=0 y cross-compile trivial de la matriz de 5 targets
-// (§8.3). El driver se registra en side-effect con el blank import.
+// The buffer's SQLite driver is pure Go (modernc.org/sqlite, ADR-0001) to
+// keep CGO_ENABLED=0 and make cross-compiling the 5-target matrix trivial
+// (§8.3). The driver registers itself as a side effect through the blank
+// import.
 import _ "modernc.org/sqlite"
 
 import (
@@ -14,100 +15,101 @@ import (
 	"path/filepath"
 )
 
-// SchemaVersion es la versión del esquema consolidado del buffer (§5):
-// tablas de contrato + auxiliar interna + agent_locations (v1.6, LOCAL-ONLY)
-// + dedup_sources/dedup_state (v1.5 del esquema — Encargo re-acotado 5: el
-// estado de dedup H1 vive POR FILAS en el buffer, ya no como documento JSON
-// parser_state.json).
-// Se verifica al abrir con error claro si desajusta. La migración 1.2 → 1.3
-// (solo añade agent_locations), la 1.3 → 1.4 (re-key del contrato de
-// identidad, Encargo 7/I4) y la 1.4 → 1.5 (solo añade las tablas de dedup;
-// los DATOS llegan por la migración del JSON legado en el arranque del
-// daemon, internal/aggregate) se aplican en la apertura del escritor; los
-// lectores toleran buffers 1.2/1.3/1.4 aún sin migrar.
+// SchemaVersion is the consolidated buffer schema version (§5): contract
+// tables + internal auxiliary table + agent_locations (v1.6, LOCAL-ONLY) +
+// dedup_sources/dedup_state (schema v1.5 — Task re-scoped 5: the H1 dedup
+// state lives BY ROWS in the buffer, no longer as a parser_state.json JSON
+// document).
+// It is verified on open with a clear error if it does not match. The 1.2 →
+// 1.3 migration (only adds agent_locations), 1.3 → 1.4 (re-key of the
+// identity contract, Task 7/I4), and 1.4 → 1.5 (only adds the dedup tables;
+// DATA arrives through the legacy JSON migration at daemon startup,
+// internal/aggregate) run when the writer opens; readers tolerate unmigrated
+// 1.2/1.3/1.4 buffers.
 const SchemaVersion = "1.5"
 
-// busyTimeoutMs: default del diseño (§5, §7): la CLI abre mode=ro con
-// busy_timeout 2000 ms; el escritor también lo respeta.
+// busyTimeoutMs is the design default (§5, §7): the CLI opens mode=ro with
+// busy_timeout 2000 ms; the writer respects it too.
 const busyTimeoutMs = 2000
 
-// ContractTables son las tablas de contrato + auxiliar + agent_locations
-// (§5). Exportado para diagnóstico (doctor/canario). agent_locations va en
-// el barrido de diagnósticos SOLO para los SECRETOS (canario §9.2): es
-// LOCAL-ONLY por diseño (v1.6) y la ÚNICA tabla donde la ruta del proyecto
-// en claro está SANCIONADA — los barridos de rutas (C4) la excluyen
-// explícitamente; NUNCA viaja (samples, attrs, sync_outbox, export default).
+// ContractTables contains the contract + auxiliary + agent_locations tables
+// (§5). It is exported for diagnostics (doctor/canary). agent_locations is
+// included in diagnostic sweeps ONLY for SECRETS (canary §9.2): it is
+// LOCAL-ONLY by design (v1.6) and is the ONLY table where the cleartext
+// project path is SANCTIONED — path sweeps (C4) explicitly exclude it; it
+// NEVER travels (samples, attrs, sync_outbox, default export).
 var ContractTables = []string{
 	"meta", "agents", "samples", "samples_rollup", "cursors",
 	"commands", "sync_outbox", "schema_observations", "agent_locations",
 	"dedup_sources", "dedup_state",
 }
 
-// ddl del buffer, EXACTO al §5 del diseño (v1.7): meta, agents (contrato de
-// identidad v1: agent_id = harness:<id-nativo>, Encargo 7/I1), samples (con
-// confidence NOT NULL), samples_rollup (C5), cursors (fuente = ruta relativa
-// con slug hasheado y NORMALIZADA antes de hashear, NUNCA ruta en claro, C4/
-// I5), commands (RESERVADA Y VACÍA), sync_outbox (truncada a 8 KB en la
-// escritura, paso 4) y schema_observations (auxiliar interna, A1).
+// ddl is the buffer DDL, EXACTLY as specified in §5 of the design (v1.7):
+// meta, agents (identity contract v1: agent_id = harness:<native-id>, Task
+// 7/I1), samples (with confidence NOT NULL), samples_rollup (C5), cursors
+// (fuente = relative path with a hashed and NORMALIZED slug, NEVER a
+// cleartext path, C4/I5), commands (RESERVED AND EMPTY), sync_outbox
+// (truncated to 8 KB on write, step 4), and schema_observations (internal
+// auxiliary table, A1).
 //
-// CREATE TABLE IF NOT EXISTS hace la init idempotente; la verificación de
-// schema_version en init() detecta buffers de otra versión.
+// CREATE TABLE IF NOT EXISTS makes initialization idempotent; the
+// schema_version check in init() detects buffers from another version.
 const ddl = `
--- meta: estado del sistema (v1.1: añade host_id y hash_key_id para el sync futuro)
+-- meta: system state (v1.1: adds host_id and hash_key_id for future sync)
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,          -- 'schema_version', 'identity_version' (v1.7/I1), 'identity_migrated' (v1.7/I4), 'host_id', 'hash_key_id', 'daemon_lock_file', 'daemon_pid',
-                                   -- 'install_uid' (uuid estable p/ §11), 'last_reconcile'
+                                   -- 'install_uid' (stable uuid for §11), 'last_reconcile'
   value TEXT NOT NULL
 );
 
--- agentes descubiertos (una fila por agente/sesión nativa de un harness)
+-- discovered agents (one row per agent/native session of a harness)
 CREATE TABLE IF NOT EXISTS agents (
-  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<id-nativo>' (contrato de identidad v1, v1.7/I1: SOLO harness + id nativo de sesión; NUNCA ruta, versión ni hash de proyecto. La PK ES la restricción UNIQUE de la composición: la misma sesión nativa → UNA fila, I2)
+  agent_id      TEXT PRIMARY KEY,  -- '<harness>:<native-id>' (identity contract v1, v1.7/I1: ONLY harness + native session id; NEVER path, version or project hash. The PK IS the UNIQUE constraint of the composition: the same native session → ONE row, I2)
   harness       TEXT NOT NULL,
-  version       TEXT,              -- versión del harness inferida (si se pudo determinar)
-  project_hash  TEXT,              -- hash local del slug/ruta de proyecto (§6.2; NUNCA la ruta en claro; DATO de correlación, no identidad — I1)
-  parent_agent_id TEXT,            -- D6/X2 (v1.5): relación raíz→subagente; NULL = sesión raíz; el conteo de "agentes" en status es de SESIONES RAÍZ (presentación, X2)
+  version       TEXT,              -- harness version inferred (if it could be determined)
+  project_hash  TEXT,              -- local hash of the project slug/path (§6.2; NEVER the cleartext path; CORRELATION data, not identity — I1)
+  parent_agent_id TEXT,            -- D6/X2 (v1.5): root→subagent relation; NULL = root session; the "agents" count in status counts ROOT SESSIONS (presentation, X2)
   first_seen    INTEGER NOT NULL,  -- epoch ms
   last_seen     INTEGER NOT NULL   -- epoch ms
 );
 CREATE INDEX IF NOT EXISTS idx_agents_harness ON agents(harness, last_seen DESC);
 
--- muestras: cada medición de estado de un agente (el corazón del hito 1)
+-- samples: each state measurement of an agent (the heart of milestone 1)
 CREATE TABLE IF NOT EXISTS samples (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- = sync_seq (monótono local, patrón fleet_events.seq)
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- = sync_seq (locally monotonic, fleet_events.seq pattern)
   agent_id    TEXT NOT NULL REFERENCES agents(agent_id),
   ts          INTEGER NOT NULL,    -- epoch ms
-  model       TEXT,                -- nombre del modelo (allowlist)
-  tokens      INTEGER,             -- tokens del periodo de la muestra (in+out; desglose en attrs si existe)
+  model       TEXT,                -- model name (allowlist)
+  tokens      INTEGER,             -- tokens for the sample period (in+out; breakdown in attrs if present)
   estado      TEXT NOT NULL,       -- 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN'  (§1.5)
   confidence  TEXT NOT NULL,       -- 'measured' | 'estimated'                    (§1.5)
-  attrs       TEXT                 -- JSON SOLO-MÉTRICAS (allowlist; ≤ 8 KB; incluye status_reason, cost_usd si la fuente lo da, conteo de tool calls). Nada de contenido.
+  attrs       TEXT                 -- METRICS-ONLY JSON (allowlist; ≤ 8 KB; includes status_reason, cost_usd when the source provides it, tool call count). No content.
 );
 CREATE INDEX IF NOT EXISTS idx_samples_agent_ts ON samples(agent_id, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_samples_estado ON samples(estado, ts DESC);
--- rollup horario (v1.2, C5): agregados derivados de samples ANTES de podar el crudo;
--- el borrado del crudo a 7 días no pierde las series largas
+-- hourly rollup (v1.2, C5): aggregates derived from samples BEFORE pruning the raw ones;
+-- deleting the raw data at 7 days does not lose the long series
 CREATE TABLE IF NOT EXISTS samples_rollup (
-  bucket_start INTEGER NOT NULL,      -- epoch ms alineado a 1 hora
+  bucket_start INTEGER NOT NULL,      -- epoch ms aligned to 1 hour
   agent_id     TEXT NOT NULL REFERENCES agents(agent_id),
-  tokens_in    INTEGER NOT NULL DEFAULT 0,   -- desglose si la fuente lo provee (attrs); si no, total en tokens_in
+  tokens_in    INTEGER NOT NULL DEFAULT 0,   -- breakdown when the source provides it (attrs); otherwise total in tokens_in
   tokens_out   INTEGER NOT NULL DEFAULT 0,
-  cost_usd     REAL,                         -- si disponible en la fuente
-  max_estado   TEXT NOT NULL,                -- máxima severidad del bucket (OK < WARNING < CRITICAL; UNKNOWN se cuenta aparte)
-  samples      INTEGER NOT NULL,             -- nº de muestras del bucket
+  cost_usd     REAL,                         -- when available in the source
+  max_estado   TEXT NOT NULL,                -- max severity in the bucket (OK < WARNING < CRITICAL; UNKNOWN counted separately)
+  samples      INTEGER NOT NULL,             -- number of samples in the bucket
   PRIMARY KEY (bucket_start, agent_id)
 );
 
--- cursores del watcher/extractor (por fuente; el watch es por DIRECTORIO, el cursor por fuente)
+-- watcher/extractor cursors (per source; the watch is per DIRECTORY, the cursor per source)
 CREATE TABLE IF NOT EXISTS cursors (
-  fuente      TEXT PRIMARY KEY,    -- ruta RELATIVA al root vigilado con slug hasheado (p. ej. '<H1>/<uuid>.jsonl') o identificador de tabla: NUNCA ruta absoluta en claro (C4). v1.7/I5: la entrada se NORMALIZA antes de hashear (separadores/mayúsculas/8.3 de Windows)
-  cursor      TEXT NOT NULL,       -- offset de archivo | rowid/orderBy
-  inode       TEXT,                -- inodo/file-id del OS (sobrevive a renombres de transcript)
+  fuente      TEXT PRIMARY KEY,    -- path RELATIVE to the watched root with a hashed slug (e.g. '<H1>/<uuid>.jsonl') or table identifier: NEVER a cleartext absolute path (C4). v1.7/I5: the entry is NORMALIZED before hashing (separators/case/Windows 8.3)
+  cursor      TEXT NOT NULL,       -- file offset | rowid/orderBy
+  inode       TEXT,                -- OS inode/file-id (survives transcript renames)
   updated_at  INTEGER NOT NULL
 );
 
--- RESERVADA Y VACÍA en hito 1: canal de control futuro (§4)
--- (id, agente, acción, estado, ts). El daemon solo la crea; ningún comando la llena.
+-- RESERVED AND EMPTY in milestone 1: future control channel (§4)
+-- (id, agent, action, estado, ts). Only the daemon creates it; no command fills it.
 CREATE TABLE IF NOT EXISTS commands (
   id       TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,
@@ -116,72 +118,72 @@ CREATE TABLE IF NOT EXISTS commands (
   ts       INTEGER NOT NULL
 );
 
--- outbox de sincronización futura (NO se envía en hito 1; solo se marca)
+-- outbox for future sync (NOT sent in milestone 1; only marked)
 CREATE TABLE IF NOT EXISTS sync_outbox (
-  sync_seq  INTEGER PRIMARY KEY,   -- samples.id u otros eventos push-ables
+  sync_seq  INTEGER PRIMARY KEY,   -- samples.id or other pushable events
   kind      TEXT NOT NULL,         -- 'sample' | 'state_change' | 'drift' | 'warning' | 'critical'
-  payload   TEXT NOT NULL,         -- JSON ya redactado y TRUNCADO A 8 KB (límite S6a)
+  payload   TEXT NOT NULL,         -- JSON already redacted and TRUNCATED TO 8 KB (S6a limit)
   ready_at  INTEGER NOT NULL,
-  sent_at   INTEGER                -- NULL = pendiente (para el push futuro)
+  sent_at   INTEGER                -- NULL = pending (for the future push)
 );
 
--- AUXILIAR INTERNA (no parte del contrato de sync): registro de shapes observados
--- para alimentar UNKNOWN: schema_drift y schema_unverified (A1) (§1.5, §9.5)
+-- INTERNAL AUXILIARY (not part of the sync contract): registry of observed shapes
+-- feeding UNKNOWN: schema_drift and schema_unverified (A1) (§1.5, §9.5)
 CREATE TABLE IF NOT EXISTS schema_observations (
   harness TEXT NOT NULL, strategy TEXT NOT NULL,
-  schema_hash TEXT NOT NULL,       -- hash estable del shape observado (claves de entries/columnas)
+  schema_hash TEXT NOT NULL,       -- stable hash of the observed shape (entry keys/columns)
   first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
   sample_ok INTEGER NOT NULL, sample_unknown INTEGER NOT NULL,
   PRIMARY KEY (harness, strategy, schema_hash)
 );
 
--- LOCAL-ONLY (v1.6, punto 3): ubicación del agente y nombre legible. FUERA
--- del contrato de sync (jamás en samples, attrs, sync_outbox, export por
--- defecto ni logs; la política paths.path_policy solo relaja el export y el
--- push futuro — NUNCA status local). La ruta en claro vive SOLO aquí (y en
--- la presentación local de la tabla de status): opencode la aporta de
--- session_v2.directory (forward-slashes, O1), claude-code del campo cwd del
--- JSONL (H3). JAMÁS se reconstruye decodificando un slug (R5/H4). El canario
--- §9.2 barre esta tabla contra los SECRETOS y la excluye (sancionado) de los
--- barridos de rutas en claro.
+-- LOCAL-ONLY (v1.6, point 3): agent location and readable name. OUTSIDE
+-- the sync contract (never in samples, attrs, sync_outbox, default export
+-- or logs; the paths.path_policy policy only relaxes export and the
+-- future push — NEVER local status). The cleartext path lives ONLY here (and
+-- in the local presentation of the status table): opencode provides it from
+-- session_v2.directory (forward-slashes, O1), claude-code from the cwd field
+-- of the JSONL (H3). It is NEVER rebuilt by decoding a slug (R5/H4). The canary
+-- §9.2 sweeps this table against the SECRETS and excludes it (sanctioned) from
+-- cleartext-path sweeps.
 CREATE TABLE IF NOT EXISTS agent_locations (
-  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<id-nativo>' (contrato de identidad v1, I1; FK lógica a agents — sin REFERENCES: agents se poda antes). PK = agent_id: el upsert NO crea filas distintas por variación de la ruta (la ruta dejó de estar en la clave, I5)
-  working_directory TEXT,              -- ruta del proyecto en claro (LOCAL-ONLY); NULL = desconocida (no se reconstruye desde el slug, R5)
-  host              TEXT NOT NULL,     -- host_id de meta (§5, sync futuro); no viaja
-  display_name      TEXT NOT NULL,     -- nombre legible: '<carpeta-del-proyecto> <id-corto-de-sesión>' (p. ej. 'mi-proyecto b3f5F'); el título de la sesión NO se usa (contenido derivado del prompt, v1.6)
+  agent_id          TEXT PRIMARY KEY,  -- '<harness>:<native-id>' (identity contract v1, I1; logical FK to agents — no REFERENCES: agents is pruned first). PK = agent_id: the upsert does NOT create different rows for path variation (the path stopped being in the key, I5)
+  working_directory TEXT,              -- cleartext project path (LOCAL-ONLY); NULL = unknown (not rebuilt from the slug, R5)
+  host              TEXT NOT NULL,     -- host_id from meta (§5, future sync); does not travel
+  display_name      TEXT NOT NULL,     -- readable name: '<project-folder> <short-session-id>' (e.g. 'my-project b3f5F'); the session title is NOT used (content derived from the prompt, v1.6)
   updated_at        INTEGER NOT NULL   -- epoch ms
 );
 
--- LOCAL-ONLY (v1.5 del esquema — Encargo re-acotado 5): estado de dedup H1
--- POR FILAS (ya no el documento JSON parser_state.json). FUERA del contrato
--- de sync: jamás en samples, attrs, sync_outbox, cursors ni export. La
--- escritura es incremental (lote por fuente — dif de la pasada contra el
--- estado previo: upserts de ids nuevos/cambiados + deletes de evictados;
--- JAMÁS se materializa el árbol completo — hereda la garantía del Save
--- streaming que reemplaza) y la CARGA es por fuente bajo demanda
--- (O(estado activo), no O(histórico): solo se lee lo que el ciclo toca).
--- El CWD del estado JAMÁS se persiste (§6.2: viaja solo por redact — hoy
--- solo en memoria del daemon entre pasadas). Filas por (fuente, id): el
--- dedup H1 es por message.id DENTRO de una fuente; la consolidación FIFO
--- del cap (internal/aggregate) es por id. Fuente = la MISMA clave segura
--- de cursors.fuente (C4, v2 del formato legado): el estado viaja con su
+-- LOCAL-ONLY (v1.5 of the schema — re-scoped Task 5): H1 dedup state
+-- BY ROW (no longer the JSON document parser_state.json). OUTSIDE the sync
+-- contract: never in samples, attrs, sync_outbox, cursors nor export. The
+-- write is incremental (batch per source — diff of this pass against the
+-- previous state: upserts of new/changed ids + deletes of evicted rows;
+-- the full tree is NEVER materialized — it inherits the guarantee of the Save
+-- streaming it replaces) and the LOAD is per source on demand
+-- (O(active state), not O(history): only what the cycle touches is read).
+-- The state's CWD is NEVER persisted (§6.2: it travels only via redact — today
+-- only in the daemon's memory between passes). Rows per (source, id): the
+-- H1 dedup is per message.id INSIDE a source; the FIFO consolidation
+-- of the cap (internal/aggregate) is per id. Source = the SAME safe key as
+-- cursors.fuente (C4, v2 of the legacy format): the state travels with its
 -- cursor.
 CREATE TABLE IF NOT EXISTS dedup_sources (
-  fuente        TEXT PRIMARY KEY,  -- fuente-segura (misma clave que cursors.fuente, C4)
-  first_seen_ms INTEGER NOT NULL,  -- epoch ms de la primera línea de la fuente
-  last_seen_ms  INTEGER NOT NULL,  -- epoch ms de la última (orden de actividad para el cap GLOBAL)
-  last_timestamp TEXT,              -- ISO 8601 cruda de la última línea con timestamp
-  model         TEXT,              -- último modelo visto (allowlist)
-  version       TEXT,              -- versión del CLI del harness (insumo de drift, H3)
-  session_id    TEXT,              -- id de sesión nativo (allowlist)
-  tool_calls    INTEGER NOT NULL DEFAULT 0,  -- bloques tool_use (SOLO conteo)
-  spawned       TEXT,              -- JSON array de agentIds sembrados (H2: ids nativos, sin contenido)
-  next_ord      INTEGER NOT NULL DEFAULT 0,  -- secuencia FIFO por fuente (ord de la próxima entrada)
-  updated_at    INTEGER NOT NULL   -- epoch ms del último toque (retención/poda de fuentes dormidas, §6.1)
+  fuente        TEXT PRIMARY KEY,  -- source-safe (same key as cursors.fuente, C4)
+  first_seen_ms INTEGER NOT NULL,  -- epoch ms of the first line of the source
+  last_seen_ms  INTEGER NOT NULL,  -- epoch ms of the last one (activity order for the GLOBAL cap)
+  last_timestamp TEXT,              -- raw ISO 8601 of the last line with a timestamp
+  model         TEXT,              -- last model seen (allowlist)
+  version       TEXT,              -- harness CLI version (drift input, H3)
+  session_id    TEXT,              -- native session id (allowlist)
+  tool_calls    INTEGER NOT NULL DEFAULT 0,  -- tool_use blocks (COUNT only)
+  spawned       TEXT,              -- JSON array of seeded agentIds (H2: native ids, no content)
+  next_ord      INTEGER NOT NULL DEFAULT 0,  -- FIFO sequence per source (ord of the next entry)
+  updated_at    INTEGER NOT NULL   -- epoch ms of the last touch (retention/pruning of dormant sources, §6.1)
 );
--- filas de usage dedupado por (fuente, message.id): ÚLTIMO valor gana (H1).
--- '__consolidated__' es la entrada sintética del cap (suma de evictados —
--- los totales acumulados quedan EXACTOS, ver internal/aggregate).
+-- deduped usage rows by (source, message.id): LAST value wins (H1).
+-- '__consolidated__' is the cap's synthetic entry (sum of evicted rows —
+-- accumulated totals stay EXACT, see internal/aggregate).
 CREATE TABLE IF NOT EXISTS dedup_state (
   fuente        TEXT NOT NULL,
   id            TEXT NOT NULL,     -- message.id (H1) o '__consolidated__'
@@ -189,80 +191,86 @@ CREATE TABLE IF NOT EXISTS dedup_state (
   output_tokens     INTEGER NOT NULL DEFAULT 0,
   cache_read_tokens INTEGER NOT NULL DEFAULT 0,   -- cache_read_input_tokens (H3)
   cache_creation_tokens INTEGER NOT NULL DEFAULT 0, -- cache_creation_input_tokens (H3)
-  ord           INTEGER NOT NULL,  -- orden FIFO dentro de la fuente (frente = MIN(ord))
+  ord           INTEGER NOT NULL,  -- FIFO order within the source (front = MIN(ord))
   PRIMARY KEY (fuente, id)
 );
--- el frente del FIFO por fuente (evicción del cap: ORDER BY ord LIMIT n).
+-- the FIFO front per source (cap eviction: ORDER BY ord LIMIT n).
 CREATE INDEX IF NOT EXISTS idx_dedup_state_ord ON dedup_state(fuente, ord);
 `
 
-// Modo de apertura del buffer (§5, D5).
+// Mode is the buffer opening mode (§5, D5).
 type Mode int
 
 const (
-	// ModeWriter: apertura en modo WAL como ÚNICO escritor (daemon o CLI
-	// one-shot con el lock a nivel de SO, C2 — el lock es del archivo
-	// daemon.lock, JAMÁS del SQLite). Una sola conexión abierta.
+	// ModeWriter opens in WAL mode as the ONLY writer (daemon or one-shot
+	// CLI with an OS-level lock, C2 — the lock is on daemon.lock, NEVER on
+	// SQLite). One connection remains open.
 	ModeWriter Mode = iota
-	// ModeReadOnly: apertura mode=ro para la CLI (D5): WAL permite lectores
-	// concurrentes sin bloquear al escritor. busy_timeout 2000 ms.
+	// ModeReadOnly opens mode=ro for the CLI (D5): WAL allows concurrent
+	// readers without blocking the writer. busy_timeout 2000 ms.
 	ModeReadOnly
 )
 
-// ErrReadOnly se devuelve si se intenta escribir en una conexión readonly.
-var ErrReadOnly = errors.New("store: conexión de solo lectura (mode=ro, D5) — el buffer solo lo escribe el único escritor (C2)")
+// ErrReadOnly is returned when a write is attempted on a read-only
+// connection.
+var ErrReadOnly = errors.New("store: read-only connection (mode=ro, D5) — only the unique writer writes the buffer (C2)")
 
-// Store es el buffer SQLite local <datadir>/buffer.db (§5). El paso 4
-// (TODO(M1.4)) añade la lógica de escritura de muestras; aquí: esquema +
-// init/migración idempotente + verificación de schema_version + helpers de
-// transacción.
+// Store is the local SQLite buffer <datadir>/buffer.db (§5). Step 4
+// (TODO(M1.4)) adds the sample-writing logic; this provides the schema +
+// idempotent initialization/migration + schema_version verification +
+// transaction helpers.
 type Store struct {
 	path string
 	mode Mode
 	db   *sql.DB
 }
 
-// Open abre el buffer en el modo pedido y deja el esquema verificado (§5):
-// en escritor, init idempotente del DDL + schema_version; en lector,
-// verificación de schema_version con error claro si desajusta.
+// Open opens the buffer in the requested mode and leaves the schema verified
+// (§5): for the writer, idempotent DDL initialization + schema_version; for
+// the reader, schema_version verification with a clear error on mismatch.
 func Open(path string, mode Mode) (*Store, error) {
 	var u url.URL
 	u.Scheme = "file"
-	u.Path = "/" + filepath.ToSlash(path) // forma autoritativa URI en Windows: /C:/...
+	// Authoritative URI form on Windows: /C:/...
+	u.Path = "/" + filepath.ToSlash(path)
 
 	q := url.Values{}
 	switch mode {
 	case ModeWriter:
-		q.Set("_txlock", "immediate") // el escritor único toma lock de escritura al empezar la tx, no al primer write
+		// The writer locks at transaction start, not on the first write.
+		q.Set("_txlock", "immediate")
 		for _, p := range []string{
 			"busy_timeout(" + fmt.Sprint(busyTimeoutMs) + ")", // §5: 2000 ms
-			"journal_mode(WAL)",        // WAL: lectores concurrentes de la CLI sin bloquear (D5)
-			"synchronous(NORMAL)",      // WAL + NORMAL: durabilidad razonable sin fsync por commit
-			"foreign_keys(ON)",         // samples/rollup referencian agents
-			"auto_vacuum(INCREMENTAL)", // §5: incremental_vacuum + auto_vacuum=incremental
+			// WAL: concurrent CLI readers without blocking (D5).
+			"journal_mode(WAL)",
+			// WAL + NORMAL: reasonable durability without an fsync per commit.
+			"synchronous(NORMAL)",
+			"foreign_keys(ON)", // samples/rollup reference agents
+			// §5: incremental_vacuum + auto_vacuum=incremental.
+			"auto_vacuum(INCREMENTAL)",
 		} {
 			q.Add("_pragma", p)
 		}
 	case ModeReadOnly:
-		q.Set("mode", "ro") // D5: la CLI consume el buffer directo, readonly
+		q.Set("mode", "ro") // D5: the CLI consumes the buffer directly, read-only
 		q.Add("_pragma", "busy_timeout("+fmt.Sprint(busyTimeoutMs)+")")
 	default:
-		return nil, fmt.Errorf("store: modo de apertura %d no conocido", mode)
+		return nil, fmt.Errorf("store: unknown opening mode %d", mode)
 	}
 	u.RawQuery = q.Encode()
 
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
-		return nil, fmt.Errorf("store: abriendo %s: %w", path, err)
+		return nil, fmt.Errorf("store: opening %s: %w", path, err)
 	}
 	s := &Store{path: path, mode: mode, db: db}
 	if mode == ModeWriter {
-		// ÚNICO escritor (§5): una sola conexión; C2 — el lock de daemon es
-		// a nivel de SO sobre daemon.lock, jamás bloqueo del SQLite.
+		// ONLY writer (§5): one connection; C2 — the daemon lock is at the
+		// OS level on daemon.lock, never a SQLite lock.
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
 	} else {
-		// Lectores CLI: WAL permite concurrencia; pocas conexiones bastan.
+		// CLI readers: WAL permits concurrency; a few connections suffice.
 		db.SetMaxOpenConns(2)
 	}
 
@@ -273,11 +281,11 @@ func Open(path string, mode Mode) (*Store, error) {
 			return nil, err
 		}
 	case ModeReadOnly:
-		// Un file:...?mode=ro sobre una BD inexistente falla al primer uso;
-		// ping + verificación de versión dan el error claro en Open.
+		// A file:...?mode=ro on a nonexistent database fails on first use;
+		// ping + version verification produce the clear error in Open.
 		if err := db.Ping(); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("store: buffer %s no abrible en modo ro (¿existe?, D2: BD viva exige .db/-wal/-shm legibles): %w", path, err)
+			return nil, fmt.Errorf("store: buffer %s cannot be opened in read-only mode (does it exist? D2: a live database requires readable .db/-wal/-shm files): %w", path, err)
 		}
 		if err := s.verifyVersion(); err != nil {
 			db.Close()
@@ -287,98 +295,98 @@ func Open(path string, mode Mode) (*Store, error) {
 	return s, nil
 }
 
-// init ejecuta el DDL idempotente (§5) y deja (o verifica) schema_version en
-// meta. Con error claro si la versión del buffer desajusta (§5).
+// init runs the idempotent DDL (§5) and sets (or verifies) schema_version in
+// meta. It returns a clear error if the buffer version does not match (§5).
 func (s *Store) init() error {
-	// ¿El buffer ya existe? (tablas de contrato + meta). Un buffer nuevo no
-	// tiene ninguna; uno existente se verifica ANTES de tocar nada.
-	var pre int
-	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','schema_observations')`).Scan(&pre); err != nil {
-		return fmt.Errorf("store: inspeccionando sqlite_master: %w", err)
+	// Does the buffer already exist? (contract tables + meta). A new buffer
+	// has none; an existing one is verified BEFORE anything is changed.
+	var existingTables int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','schema_observations')`).Scan(&existingTables); err != nil {
+		return fmt.Errorf("store: inspecting sqlite_master: %w", err)
 	}
-	if pre == 0 {
-		// Buffer nuevo: DDL §5 + schema_version, todo antes de servir datos.
+	if existingTables == 0 {
+		// New buffer: §5 DDL + schema_version, all before serving data.
 		if _, err := s.db.Exec(ddl); err != nil {
-			return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
+			return fmt.Errorf("store: applying §5 DDL to %s: %w", s.path, err)
 		}
 		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('schema_version', ?)`, SchemaVersion); err != nil {
-			return fmt.Errorf("store: insertando schema_version: %w", err)
+			return fmt.Errorf("store: inserting schema_version: %w", err)
 		}
-		// El contrato de identidad (Encargo 7/I6) también en buffers FRESCOS:
-		// la clave existe fuera de la migración (sin migración que la escriba).
+		// The identity contract (Task 7/I6) also applies to FRESH buffers:
+		// the key exists outside the migration (no migration writes it).
 		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('identity_version', '1')
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
-			return fmt.Errorf("store: insertando identity_version: %w", err)
+			return fmt.Errorf("store: inserting identity_version: %w", err)
 		}
 		return nil
 	}
-	// Buffer existente: la versión se verifica PRIMERO (error claro si
-	// desajusta o falta, §5); el DDL idempotente corre solo después (asegura
-	// tablas/índices faltantes de una migración ligera).
+	// Existing buffer: the version is verified FIRST (clear error if it does
+	// not match or is missing, §5); the idempotent DDL runs afterward
+	// (ensuring tables/indexes missing from a light migration).
 	var v string
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("store: buffer %s sin fila schema_version en meta — buffer de una versión no reconocida (§5)", s.path)
+			return fmt.Errorf("store: buffer %s has no schema_version row in meta — buffer from an unrecognized version (§5)", s.path)
 		}
-		return fmt.Errorf("store: buffer %s con tablas pero sin schema_version legible (%v) — buffer de una versión no reconocida (§5)", s.path, err)
+		return fmt.Errorf("store: buffer %s has tables but no readable schema_version (%v) — buffer from an unrecognized version (§5)", s.path, err)
 	}
 	switch v {
 	case SchemaVersion:
-		// Versión vigente.
+		// Current version.
 	case "1.2", "1.3", "1.4":
-		// MIGRACIÓN (v1.6/v1.7/v1.5-esquema): 1.2 → 1.3 añade la tabla
-		// agent_locations (CREATE TABLE IF NOT EXISTS del DDL, abajo). 1.3 →
-		// 1.4 (y 1.2 → 1.4 directo) re-key-ea el contrato de identidad
-		// (Encargo 7/I4): filas legacy 'harness:<fuente-segura>:<nativo>' →
-		// 'harness:<nativo>', fusionando duplicados SIN perder muestras.
-		// 1.4 → 1.5 (Encargo re-acotado 5) solo AÑADE las tablas dedup_
-		// sources/dedup_state (DDL idempotente, abajo): ningún dato
-		// existente se toca; los DATOS del estado de dedup legado llegan por
-		// la migración de parser_state.json en el arranque del daemon
-		// (internal/aggregate, Load). Ningún otro dato de las tablas
-		// existentes se toca ni reescribe.
+		// MIGRATION (v1.6/v1.7/schema v1.5): 1.2 → 1.3 adds the
+		// agent_locations table (CREATE TABLE IF NOT EXISTS in the DDL
+		// below). 1.3 → 1.4 (and 1.2 → 1.4 directly) re-keys the identity
+		// contract (Task 7/I4): legacy rows
+		// 'harness:<safe-source>:<native>' → 'harness:<native>', merging
+		// duplicates WITHOUT losing samples. 1.4 → 1.5 (Task re-scoped 5)
+		// only ADDS the dedup_sources/dedup_state tables (idempotent DDL,
+		// below): no existing data is touched; legacy dedup-state DATA
+		// arrives through the parser_state.json migration at daemon startup
+		// (internal/aggregate, Load). No other data in existing tables is
+		// touched or rewritten.
 	default:
-		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de scout que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
+		return fmt.Errorf("store: schema_version mismatch in %s: buffer %q, supported %q — use the scout version that created the buffer or migrate it (§5)", s.path, v, SchemaVersion)
 	}
 	if _, err := s.db.Exec(ddl); err != nil {
-		return fmt.Errorf("store: DDL §5 sobre %s: %w", s.path, err)
+		return fmt.Errorf("store: applying §5 DDL to %s: %w", s.path, err)
 	}
 	if v != SchemaVersion {
-		// Migración aplicada: identidad (I4, solo buffers pre-1.4) y registro
-		// de la versión nueva.
+		// Migration applied: identity (I4, only pre-1.4 buffers) and recording
+		// the new version.
 		if v == "1.2" {
-			// El DDL idempotente NO añade columnas a una tabla existente:
-			// un buffer 1.2 puede carecer de las columnas que v1.5/v1.6
-			// añaden a agents (version/project_hash/parent_agent_id) —
-			// ALTER TABLE ADD COLUMN garantizado (introspección O4/C1).
+			// The idempotent DDL does NOT add columns to an existing table:
+			// a 1.2 buffer may lack the columns that v1.5/v1.6 add to agents
+			// (version/project_hash/parent_agent_id) — ALTER TABLE ADD COLUMN
+			// is guaranteed (introspection O4/C1).
 			if err := ensureAgentCols(s.db); err != nil {
-				return fmt.Errorf("store: columnas de agents del buffer 1.2 en %s: %w", s.path, err)
+				return fmt.Errorf("store: agents columns for the 1.2 buffer in %s: %w", s.path, err)
 			}
 		}
-		fusionadas, err := migrateIdentidad(s.db)
+		merged, err := migrateIdentity(s.db)
 		if err != nil {
-			return fmt.Errorf("store: migración de identidad 1.2/1.3 → 1.4 sobre %s: %w", s.path, err)
+			return fmt.Errorf("store: identity migration 1.2/1.3 → 1.4 on %s: %w", s.path, err)
 		}
 		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('identity_version', '1')
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
 			return fmt.Errorf("store: meta.identity_version: %w", err)
 		}
 		if _, err := s.db.Exec(`INSERT INTO meta (key, value) VALUES ('identity_migrated', ?)
-			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, fmt.Sprint(fusionadas)); err != nil {
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, fmt.Sprint(merged)); err != nil {
 			return fmt.Errorf("store: meta.identity_migrated: %w", err)
 		}
 		if _, err := s.db.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`, SchemaVersion); err != nil {
-			return fmt.Errorf("store: actualizando schema_version tras migración: %w", err)
+			return fmt.Errorf("store: updating schema_version after migration: %w", err)
 		}
 	}
 	return nil
 }
 
-// ensureAgentCols añade a agents las columnas opcionales que falten
-// (buffers 1.2: version/project_hash/parent_agent_id). ALTER TABLE ADD
-// COLUMN en SQLite: añadidas al final con NULL — compatible con el upsert.
+// ensureAgentCols adds missing optional columns to agents (1.2 buffers:
+// version/project_hash/parent_agent_id). ALTER TABLE ADD COLUMN in SQLite:
+// columns are added at the end with NULL — compatible with the upsert.
 func ensureAgentCols(db *sql.DB) error {
-	tiene := map[string]bool{}
+	hasColumn := map[string]bool{}
 	crows, err := db.Query(`PRAGMA table_info(agents)`)
 	if err != nil {
 		return fmt.Errorf("store: PRAGMA table_info(agents): %w", err)
@@ -388,7 +396,7 @@ func ensureAgentCols(db *sql.DB) error {
 		var name, typ string
 		var dflt sql.NullString
 		if crows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk) == nil {
-			tiene[name] = true
+			hasColumn[name] = true
 		}
 	}
 	crows.Close()
@@ -400,7 +408,7 @@ func ensureAgentCols(db *sql.DB) error {
 		{"project_hash", `TEXT`},
 		{"parent_agent_id", `TEXT`},
 	} {
-		if tiene[c.name] {
+		if hasColumn[c.name] {
 			continue
 		}
 		if _, err := db.Exec(`ALTER TABLE agents ADD COLUMN ` + c.name + ` ` + c.ddl); err != nil {
@@ -410,39 +418,39 @@ func ensureAgentCols(db *sql.DB) error {
 	return nil
 }
 
-// verifyVersion verifica schema_version en un lector (error claro si
-// desajusta o falta). Tolerante con buffers "1.2"/"1.3"/"1.4" AÚN sin migrar
-// (v1.6/v1.7/Encargo re-acotado 5: la migración corre en el escritor): las
-// lecturas de agent_locations toleran la tabla ausente (LoadAgentLocations)
-// y los ids legacy se presentan tal cual hasta que el escritor re-key-ee (I4).
-// Las tablas dedup_* son de ESCRITURA (solo el daemon las toca): un lector
-// nunca las consulta.
+// verifyVersion verifies schema_version for a reader (clear error if it does
+// not match or is missing). It tolerates "1.2"/"1.3"/"1.4" buffers that have
+// NOT been migrated (v1.6/v1.7/Task re-scoped 5: the migration runs in the
+// writer): agent_locations reads tolerate an absent table
+// (LoadAgentLocations), and legacy ids are presented as-is until the writer
+// re-keys them (I4). The dedup_* tables are WRITE tables (only the daemon
+// touches them): a reader never queries them.
 func (s *Store) verifyVersion() error {
 	var v string
 	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return fmt.Errorf("store: buffer %s sin schema_version en meta (§5)", s.path)
+		return fmt.Errorf("store: buffer %s has no schema_version in meta (§5)", s.path)
 	case err != nil:
-		return fmt.Errorf("store: leyendo schema_version de %s: %w", s.path, err)
+		return fmt.Errorf("store: reading schema_version from %s: %w", s.path, err)
 	case v != SchemaVersion && v != "1.2" && v != "1.3" && v != "1.4":
-		return fmt.Errorf("store: schema_version desajustado en %s: buffer %q, soportado %q — usa la versión de scout que creó el buffer o migra (§5)", s.path, v, SchemaVersion)
+		return fmt.Errorf("store: schema_version mismatch in %s: buffer %q, supported %q — use the scout version that created the buffer or migrate it (§5)", s.path, v, SchemaVersion)
 	}
 	return nil
 }
 
-// Path devuelve la ruta del buffer.
+// Path returns the buffer path.
 func (s *Store) Path() string { return s.path }
 
-// Mode devuelve el modo de apertura.
+// Mode returns the opening mode.
 func (s *Store) Mode() Mode { return s.mode }
 
-// DB expone la conexión subyacente para consultas de diagnóstico (doctor,
-// canario de privacidad §9.2) y para el acceso de lectura del paso 4-5.
-// Las escrituras SOLO por WithTx (único escritor, C2).
+// DB exposes the underlying connection for diagnostic queries (doctor,
+// §9.2 privacy canary) and step 4-5 read access.
+// Writes happen ONLY through WithTx (unique writer, C2).
 func (s *Store) DB() *sql.DB { return s.db }
 
-// Close cierra la conexión.
+// Close closes the connection.
 func (s *Store) Close() error {
 	if s.db == nil {
 		return nil
@@ -450,9 +458,9 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// WithTx ejecuta fn dentro de una transacción del escritor único con commit
-// atómico; un error de fn hace rollback y se propaga. En modo readonly
-// devuelve ErrReadOnly.
+// WithTx runs fn inside a transaction for the unique writer with an atomic
+// commit; an error from fn rolls back and propagates. In read-only mode it
+// returns ErrReadOnly.
 func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	if s.mode != ModeWriter {
 		return ErrReadOnly
@@ -474,7 +482,8 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return nil
 }
 
-// GetMeta lee una clave de meta (§5). Devuelve sql.ErrNoRows si no está.
+// GetMeta reads a meta key (§5). It returns sql.ErrNoRows if the key is
+// absent.
 func (s *Store) GetMeta(key string) (string, error) {
 	var v string
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v); err != nil {
@@ -483,9 +492,9 @@ func (s *Store) GetMeta(key string) (string, error) {
 	return v, nil
 }
 
-// SetMeta escribe (upsert) una clave de meta (§5): schema_version, host_id,
+// SetMeta writes (upserts) a meta key (§5): schema_version, host_id,
 // hash_key_id, daemon_lock_file, daemon_pid, install_uid, last_reconcile.
-// Requiere escritor.
+// It requires the writer.
 func (s *Store) SetMeta(key, value string) error {
 	return s.WithTx(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)

@@ -1,8 +1,8 @@
-// Package paths resuelve rutas por OS: datadir del usuario
-// (%LOCALAPPDATA%\scout en Windows, ~/.local/share/scout en Linux
-// respetando XDG_DATA_HOME, ~/Library/Application Support/scout en macOS
-// — §1.1 [A VERIFICAR]), configdir (~/.config/scout, D8) y las rutas
-// derivadas: buffer.db (§5), hash.key (§6.2), daemon.lock (C2) y
-// manifests.d (ADR-0007). Sin efectos colaterales al importar: la creación de
-// directorios es explícita vía Ensure().
+// Package paths resolves paths by OS: the user's datadir
+// (%LOCALAPPDATA%\scout on Windows, ~/.local/share/scout on Linux
+// while respecting XDG_DATA_HOME, ~/Library/Application Support/scout on macOS
+// — §1.1 [TO VERIFY]), configdir (~/.config/scout, D8), and the derived
+// paths: buffer.db (§5), hash.key (§6.2), daemon.lock (C2), and
+// manifests.d (ADR-0007). No side effects on import: directory creation
+// is explicit through Ensure().
 package paths

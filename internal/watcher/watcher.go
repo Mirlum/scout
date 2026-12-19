@@ -1,20 +1,20 @@
-// Package watcher implementa la vigilancia del FS por DIRECTORIOS (D9, §1.2
-// D2/ADR-0010) con hot set y reconciliación lenta (§2.5, C3):
+// Package watcher implements filesystem monitoring by DIRECTORIES (D9, §1.2
+// D2/ADR-0010) with a hot set and slow reconciliation (§2.5, C3):
 //
-//   - fsnotify sobre RDCW (Windows, recursivo nativo), inotify (Linux) y
-//     kqueue (macOS — FSEvents descartado: requiere cgo, incompatible con
-//     CGO_ENABLED=0). Kqueue abre un descriptor por archivo dentro de cada
-//     directorio vigilado: el hot set acota el número de directorios activos
-//     y al arrancar se sube RLIMIT_NOFILE soft→hard (R3); si no se puede,
-//     hot set más agresivo + warning — NUNCA EMFILE silencioso.
-//   - Hot set (watcher.hot_window, default 15 min): solo se vigilan
-//     activamente los directorios con actividad reciente. La RECONCILIACIÓN
-//     LENTA (default 60 s, desactivable en config) cubre el resto y
-//     promueve/demueve del hot set (R11: detección diferida hasta 60 s en
-//     dirs fríos; promoción inmediata al descubrir fuentes nuevas).
-//   - El watcher vigila directorios, NUNCA archivos individuales (D9): los
-//     transcripts rotan y cambian de nombre; el directorio es la unidad
-//     estable. El cursor de extracción sigue siendo por fuente (§5 cursors).
+//   - fsnotify over RDCW (Windows, natively recursive), inotify (Linux), and
+//     kqueue (macOS — FSEvents rejected: it requires cgo, which is incompatible
+//     with CGO_ENABLED=0). Kqueue opens one descriptor per file within each
+//     watched directory: the hot set bounds the number of active directories,
+//     and at startup RLIMIT_NOFILE is raised soft→hard (R3); if that is not
+//     possible, a more aggressive hot set + warning — NEVER a silent EMFILE.
+//   - Hot set (watcher.hot_window, default 15 min): only directories with
+//     recent activity are watched actively. SLOW RECONCILIATION
+//     (default 60 s, can be disabled in config) covers the rest and promotes/
+//     demotes them from the hot set (R11: delayed detection up to 60 s in
+//     cold dirs; immediate promotion upon discovering new sources).
+//   - The watcher watches directories, NEVER individual files (D9): transcripts
+//     rotate and change names; the directory is the stable unit. The
+//     extraction cursor remains per source (§5 cursors).
 package watcher
 
 import (
@@ -32,18 +32,18 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-// Ops de evento (el daemon reacciona escaneando la fuente afectada).
+// Event operations (the daemon reacts by scanning the affected source).
 const (
-	OpCreate    = "create"    // fuente nueva descubierta (promoción inmediata del hot set, R11)
-	OpWrite     = "write"     // fuente creció/modificó
-	OpRemove    = "remove"    // fuente desapareció (rotación del transcript)
-	OpReconcile = "reconcile" // actividad descubierta por la reconciliación lenta
+	OpCreate    = "create"    // new source discovered (immediate hot-set promotion, R11)
+	OpWrite     = "write"     // source grew/modified
+	OpRemove    = "remove"    // source disappeared (transcript rotation)
+	OpReconcile = "reconcile" // activity discovered by slow reconciliation
 )
 
-// Event es la señal que el watcher produce para el pipeline.
+// Event is the signal that the watcher produces for the pipeline.
 type Event struct {
-	Root string // root vigilado (ruta absoluta resuelta por paths.Expand)
-	Rel  string // ruta relativa al root, slash-separated, del OBJETIVO afectado ("" = root)
+	Root string // watched root (absolute path resolved by paths.Expand)
+	Rel  string // path relative to the root, slash-separated, of the affected TARGET ("" = root)
 	Kind string // OpCreate | OpWrite | OpRemove | OpReconcile
 	Ts   time.Time
 	// File: the affected FILE relative to the scan TARGET (slash-separated);
@@ -57,29 +57,29 @@ type Event struct {
 	File string
 }
 
-// Root es un directorio raíz vigilado, resuelto por OS desde el manifiesto
-// (§3.1 paths; la resolución ya la hace el daemon con paths.Expand).
+// Root is a watched root directory, resolved by the OS from the manifest
+// (§3.1 paths; resolution is already done by the daemon with paths.Expand).
 type Root struct {
-	Dir      string // ruta absoluta
+	Dir      string // absolute path
 	Harness  string
-	Strategy string // estrategia del manifiesto (determina los objetivos de escaneo)
+	Strategy string // manifest strategy (determines the scan targets)
 }
 
-// Config del watcher (defaults en internal/config).
+// Config holds the watcher configuration (defaults in internal/config).
 type Config struct {
 	HotWindow         time.Duration
 	ReconcileInterval time.Duration
 	ReconcileEnabled  bool
 }
 
-// NOFILEStatus registra el intento de subir RLIMIT_NOFILE (§2.5, R3): lo que
-// doctor (paso 5) reportará; en Windows no aplica (N/A).
+// NOFILEStatus records the attempt to raise RLIMIT_NOFILE (§2.5, R3): what
+// doctor (step 5) will report; it does not apply on Windows (N/A).
 type NOFILEStatus struct {
 	Raised bool
 	Soft   uint64
 	Hard   uint64
 	Err    error
-	N_A    bool // plataforma sin RLIMIT_NOFILE (Windows)
+	N_A    bool // platform without RLIMIT_NOFILE (Windows)
 }
 
 // eventBufferSize is the size of the fsnotify events channel.
@@ -97,19 +97,23 @@ type NOFILEStatus struct {
 // drop).
 const eventBufferSize = 1024
 
-// Watcher vigila los roots por directorios con hot set + reconciliación.
+// Watcher watches roots by directory with a hot set + reconciliation.
 type Watcher struct {
-	cfg    Config
-	roots  []Root
-	byDir  map[string]Root
-	fsw    *fsnotify.Watcher
-	events chan Event
-	log    *slog.Logger
-	nofile NOFILEStatus
+	cfg   Config
+	roots []Root
+	// prefixes[i] = roots[i].Dir + separator: the boundary of the root, used
+	// by the event hot path to reduce a path to its root WITHOUT allocating
+	// (the prefix is computed once, at construction).
+	prefixes []string
+	byDir    map[string]Root
+	fsw      *fsnotify.Watcher
+	events   chan Event
+	log      *slog.Logger
+	nofile   NOFILEStatus
 
 	mu      sync.Mutex
-	hot     map[string]time.Time // objetivo (dir abs) → última actividad conocida
-	watched map[string]struct{}  // objetivos actualmente en fsnotify (además de los roots)
+	hot     map[string]time.Time // target (absolute dir) → last known activity
+	watched map[string]struct{}  // targets currently in fsnotify (in addition to the roots)
 	closed  bool
 	// handler: the callback that receives the events INLINE, in the
 	// watcher's own goroutine. With a handler the events are NOT delivered
@@ -120,19 +124,19 @@ type Watcher struct {
 	handler func(Event)
 }
 
-// New construye el watcher. En POSIX sube RLIMIT_NOFILE soft→hard al
-// arrancar (§2.5/R3): si no puede (o el hard limit es bajo), reduce el hot
-// window a 1/4 (hot set más agresivo: MENOS directorios en fsnotify) y lo
-// deja registrado en NOFILE() para doctor — nunca un fallo silencioso.
+// New constructs the watcher. On POSIX it raises RLIMIT_NOFILE soft→hard at
+// startup (§2.5/R3): if it cannot (or the hard limit is low), it reduces the
+// hot window to 1/4 (a more aggressive hot set: FEWER directories in fsnotify)
+// and records that in NOFILE() for doctor — never a silent failure.
 func New(cfg Config, roots []Root, log *slog.Logger) (*Watcher, error) {
 	if log == nil {
 		log = slog.Default()
 	}
 	if len(roots) == 0 {
-		// Daemon sin harnesses con datos en este OS (D3): watcher IDLE — el
-		// daemon sigue vivo (doctor lo reporta, paso 5; los manifiestos con
-		// rutas nuevas aparecen al rearrancar).
-		log.Warn("watcher: sin roots que vigilar (ningún harness con datos en este OS)")
+		// Daemon with no harnesses with data on this OS (D3): watcher IDLE —
+		// the daemon remains alive (doctor reports it, step 5; manifests with
+		// new paths appear upon restart).
+		log.Warn("watcher: no roots to watch (no harness with data on this OS)")
 		fsw, err := fsnotify.NewBufferedWatcher(eventBufferSize)
 		if err != nil {
 			return nil, fmt.Errorf("watcher: fsnotify: %w", err)
@@ -152,11 +156,11 @@ func New(cfg Config, roots []Root, log *slog.Logger) (*Watcher, error) {
 	if !nofile.N_A {
 		switch {
 		case nofile.Err != nil:
-			log.Warn("RLIMIT_NOFILE no se pudo subir (R3): hot set más agresivo; doctor lo reporta",
+			log.Warn("RLIMIT_NOFILE could not be raised (R3): more aggressive hot set; doctor reports it",
 				"err", nofile.Err.Error())
 			cfg.HotWindow = max(time.Minute, cfg.HotWindow/4)
 		case nofile.Hard < 1024:
-			log.Warn("RLIMIT_NOFILE hard limit bajo (R3, kqueue abre descriptor por archivo): hot set más agresivo; doctor lo reporta",
+			log.Warn("RLIMIT_NOFILE hard limit too low (R3, kqueue opens one descriptor per file): more aggressive hot set; doctor reports it",
 				"soft", nofile.Soft, "hard", nofile.Hard)
 			cfg.HotWindow = max(time.Minute, cfg.HotWindow/4)
 		default:
@@ -172,20 +176,21 @@ func New(cfg Config, roots []Root, log *slog.Logger) (*Watcher, error) {
 		return nil, fmt.Errorf("watcher: fsnotify: %w", err)
 	}
 	w := &Watcher{
-		cfg:     cfg,
-		roots:   roots,
-		byDir:   map[string]Root{},
-		fsw:     fsw,
-		events:  make(chan Event, 1024),
-		log:     log,
-		nofile:  nofile,
-		hot:     map[string]time.Time{},
-		watched: map[string]struct{}{},
+		cfg:      cfg,
+		roots:    roots,
+		prefixes: rootPrefixes(roots),
+		byDir:    map[string]Root{},
+		fsw:      fsw,
+		events:   make(chan Event, 1024),
+		log:      log,
+		nofile:   nofile,
+		hot:      map[string]time.Time{},
+		watched:  map[string]struct{}{},
 	}
 	for _, r := range roots {
 		w.byDir[r.Dir] = r
-		// El root SIEMPRE vigilado: barato (uno por root) y es la unidad que
-		// descubre fuentes nuevas (D9).
+		// The root is ALWAYS watched: it is cheap (one per root) and it is the
+		// unit that discovers new sources (D9).
 		if err := fsw.Add(r.Dir); err != nil {
 			fsw.Close()
 			return nil, fmt.Errorf("watcher: vigilando root %s: %w", r.Dir, err)
@@ -194,11 +199,11 @@ func New(cfg Config, roots []Root, log *slog.Logger) (*Watcher, error) {
 	return w, nil
 }
 
-// NOFILE devuelve el estado del intento RLIMIT_NOFILE (para doctor, paso 5).
+// NOFILE returns the state of the RLIMIT_NOFILE attempt (for doctor, step 5).
 func (w *Watcher) NOFILE() NOFILEStatus { return w.nofile }
 
-// HotSet devuelve los objetivos vigilados activamente (excluye los roots,
-// que siempre lo están): lo que doctor (§2.5, paso 5) reporta.
+// HotSet returns the actively watched targets (excluding the roots, which are
+// always watched): what doctor (§2.5, step 5) reports.
 func (w *Watcher) HotSet() []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -213,28 +218,28 @@ func (w *Watcher) HotSet() []string {
 	return out
 }
 
-// Events es el canal de eventos (buffered; en desbordamiento se descarta con
-// log — la reconciliación lenta es la red de seguridad, D2).
+// Events is the event channel (buffered; on overflow events are dropped with
+// a log entry — slow reconciliation is the safety net, D2).
 func (w *Watcher) Events() <-chan Event { return w.events }
 
-// SetHandler registra el callback que recibe los eventos EN LÍNEA, en el
-// goroutine del watcher. Con handler, los eventos NO se entregan por el canal
-// Events(): el consumidor no necesita un segundo goroutine, y el traspaso de
-// canal que despierta un hilo del SO en cada evento desaparece (§9.4).
+// SetHandler registers the callback that receives events INLINE, in the
+// watcher's goroutine. With a handler, events are NOT delivered through the
+// Events() channel: the consumer does not need a second goroutine, and the
+// channel handoff that wakes an OS thread on every event disappears (§9.4).
 //
-// El handler se llama SIN el lock del watcher: el consumidor puede llamar
-// back al watcher (hot set) sin riesgo de deadlock.
+// The handler is called WITHOUT the watcher's lock: the consumer can call
+// back into the watcher (hot set) without risking deadlock.
 func (w *Watcher) SetHandler(h func(Event)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.handler = h
 }
 
-// Targets devuelve los objetivos de escaneo de un root (D9/§3.3):
-//   - sqlite_table_scan: el root mismo (contiene el .db);
-//   - jsonl_line_schema: los SUBDIRECTORIOS del root (dirs de slug;
-//     claude-code: ~/.claude/projects/<proyecto>/). El parser explora dentro
-//     (incluye subagents/, H2); el watcher vigila el dir del slug.
+// Targets returns the scan targets of a root (D9/§3.3):
+//   - sqlite_table_scan: the root itself (it contains the .db);
+//   - jsonl_line_schema: the SUBDIRECTORIES of the root (slug dirs;
+//     claude-code: ~/.claude/projects/<proyecto>/). The parser explores
+//     inside (including subagents/, H2); the watcher watches the slug dir.
 func Targets(r Root) []string {
 	switch r.Strategy {
 	case "jsonl_line_schema":
@@ -251,17 +256,35 @@ func Targets(r Root) []string {
 		sort.Strings(out)
 		return out
 	default:
-		// sqlite_table_scan (y cualquier estrategia con fuente única en el
-		// root): el root es el objetivo.
+		// sqlite_table_scan (and any strategy with a single source at the
+		// root): the root is the target.
 		return []string{r.Dir}
 	}
 }
 
-// relOf calcula la ruta relativa (slash) de dir respecto a su root.
+// rootPrefixes builds the boundary prefix of every root (dir + separator):
+// the event hot path uses it to reduce a path to its root without allocating.
+func rootPrefixes(roots []Root) []string {
+	out := make([]string, len(roots))
+	for i, r := range roots {
+		out[i] = r.Dir + string(os.PathSeparator)
+	}
+	return out
+}
+
+// relOf computes the relative path (slash-separated) of dir with respect to its root.
+//
+// The fast path is a prefix slice: the watched path is always under its root,
+// so the relative path is the remainder of the string. filepath.Rel is the
+// fallback for the shapes the prefix does not cover (§9.4: the storm's hot
+// path must not allocate per event).
 func (w *Watcher) relOf(dir string) (Root, string, bool) {
-	for _, r := range w.roots {
+	for i, r := range w.roots {
 		if dir == r.Dir {
 			return r, "", true
+		}
+		if i < len(w.prefixes) && strings.HasPrefix(dir, w.prefixes[i]) {
+			return r, filepath.ToSlash(dir[len(w.prefixes[i]):]), true
 		}
 		if rel, err := filepath.Rel(r.Dir, dir); err == nil && !strings.HasPrefix(rel, "..") {
 			return r, filepath.ToSlash(rel), true
@@ -270,25 +293,42 @@ func (w *Watcher) relOf(dir string) (Root, string, bool) {
 	return Root{}, "", false
 }
 
-// targetOf reduce un path arbitrario (archivo o dir) al OBJETIVO de escaneo
-// del root: para jsonl, el dir de primer nivel bajo el root (dir de slug);
-// para sqlite, el root mismo.
+// targetOf reduces an arbitrary path (file or dir) to the root's scan
+// TARGET: for jsonl, the first-level dir under the root (slug dir); for
+// sqlite, the root itself.
+//
+// The hot path (the event storm) does NOT allocate: the first segment of the
+// relative path is a SLICE of the event's own path (the separator is the
+// only difference between the OS and the slash form, and the segment has no
+// separator inside).
 func (w *Watcher) targetOf(path string) (Root, string, bool) {
-	r, rel, ok := w.relOf(path)
-	if !ok {
-		return Root{}, "", false
-	}
-	if r.Strategy == "jsonl_line_schema" && rel != "" {
-		seg := strings.SplitN(rel, "/", 2)
-		if len(seg) > 0 && seg[0] != "" {
-			return r, seg[0], true
+	for i, r := range w.roots {
+		if path == r.Dir {
+			return r, "", true
 		}
+		if i >= len(w.prefixes) || !strings.HasPrefix(path, w.prefixes[i]) {
+			continue
+		}
+		rest := path[len(w.prefixes[i]):]
+		if r.Strategy == "jsonl_line_schema" && rest != "" {
+			// The first segment of the rel (the slug dir). IndexAny instead of
+			// SplitN: the hot path must not allocate a slice per event.
+			if j := strings.IndexAny(rest, `/\`); j >= 0 {
+				rest = rest[:j]
+			}
+			if rest != "" {
+				return r, rest, true
+			}
+		}
+		return r, filepath.ToSlash(rest), true
 	}
-	return r, rel, true
+	// Fallback: the path is not under a root by prefix (a shape the prefix
+	// does not cover): the relative path decides.
+	return w.relOf(path)
 }
 
-// Start lanza el bucle interno (fsnotify + reconciliación si está activada)
-// hasta que ctx se cancela o Close(). Los eventos llegan por Events().
+// Start launches the internal loop (fsnotify + reconciliation if enabled)
+// until ctx is canceled or Close() is called. Events arrive through Events().
 func (w *Watcher) Start(ctx context.Context) {
 	go w.loop(ctx)
 }
@@ -299,7 +339,7 @@ func (w *Watcher) loop(ctx context.Context) {
 		t := time.NewTicker(w.cfg.ReconcileInterval)
 		defer t.Stop()
 		reconcileC = t.C
-		// Reconciliación inicial: decide qué objetivos entran al hot set.
+		// Initial reconciliation: decides which targets enter the hot set.
 		w.Reconcile(time.Now())
 	}
 	for {
@@ -315,48 +355,54 @@ func (w *Watcher) loop(ctx context.Context) {
 			if !ok {
 				return
 			}
-			// R3: los errores del watcher NUNCA pasan en silencio (un EMFILE
-			// no reportado dejaría fuentes frías sin vigilancia sin aviso).
-			w.log.Error("watcher: error de fsnotify (R3: doctor lo reporta; la reconciliación lenta cubre)", "err", err.Error())
+			// R3: watcher errors NEVER pass silently (an unreported EMFILE
+			// would leave cold sources unwatched without warning).
+			w.log.Error("watcher: fsnotify error (R3: doctor reports it; slow reconciliation covers it)", "err", err.Error())
 		case <-reconcileC:
 			w.Reconcile(time.Now())
 		}
 	}
 }
 
-// onFSEvent traduce un evento fsnotify a Event del pipeline y mantiene el
-// hot set (promoción inmediata en actividad o fuente nueva, R11).
+// onFSEvent translates an fsnotify event into a pipeline Event and maintains
+// the hot set (immediate promotion on activity or a new source, R11).
 func (w *Watcher) onFSEvent(ev fsnotify.Event) {
 	path := ev.Name
-	// -shm: la memoria compartida de SQLite la toca CUALQUIER lector — el
-	// propio parser (mode=ro) la escribe al leer — así que es ruido por
-	// construcción: un evento de -shm se auto-dispara (escaneo → lectura →
-	// -shm → evento → escaneo…) y rompería el presupuesto <2% CPU bajo
-	// tormenta (P4/§9.4/R9). El latido REAL es el -wal (O7); un -shm sin
-	// -wal asociado lo cubre la reconciliación lenta (D2).
+	// -shm: SQLite shared memory is touched by ANY reader — the parser itself
+	// (mode=ro) writes it when reading — so it is noise by construction: an
+	// -shm event self-triggers (scan → read → -shm → event → scan…) and would
+	// break the <2% CPU budget under a storm (P4/§9.4/R9). The REAL heartbeat
+	// is the -wal (O7); a -shm without an associated -wal is covered by slow
+	// reconciliation (D2).
 	if strings.HasSuffix(path, "-shm") {
 		return
 	}
-	if st, err := os.Stat(path); err == nil && st.IsDir() && ev.Has(fsnotify.Create) {
-		// Directorio nuevo bajo un root (p. ej. slug nuevo de claude-code):
-		// fuente nueva → promoción INMEDIATA al hot set (R11) y evento create.
-		//
-		// El stat SOLO se hace para los eventos CREATE: un Write nunca es un
-		// directorio nuevo, y el stat por evento era una syscall de más en el
-		// camino caliente de la tormenta de eventos (§9.4).
-		//
-		// El evento lleva el OBJETIVO REDUCIDO (targetOf → dir de primer
-		// nivel en jsonl), jamás el rel completo: un dir ANIDADO (p. ej.
-		// <uuid>/subagents) ya no se emite como si fuera un dir de slug, así
-		// el daemon no lo escanea como fuente fantasma hash("subagents")/…
-		// (doble conteo de subagentes). El dir nuevo se promociona COMPLETO:
-		// vigilar <uuid>/subagents cierra además el hueco POSIX de dirs
-		// anidados (R11: lo que el FS del dir padre no reporta queda cubierto
-		// por el watch propio y por la reconciliación lenta, D2).
-		if r, target, ok := w.targetOf(path); ok {
-			w.promote(path, time.Now())
-			w.emit(Event{Root: r.Dir, Rel: target, Kind: OpCreate, Ts: time.Now()})
-			return
+	if ev.Has(fsnotify.Create) {
+		// The stat is ONLY done for CREATE events: a Write is never a new
+		// directory, and stat'ing each event was an extra syscall on the
+		// event storm's hot path (§9.4). The check of the event kind comes
+		// FIRST: evaluating it after the stat meant paying the syscall on
+		// EVERY event (on Windows a stat of a just-written file costs
+		// ~0.16 ms of CPU — at 50 events/s that was most of the storm's
+		// CPU).
+		if st, err := os.Stat(path); err == nil && st.IsDir() {
+			// New directory under a root (e.g. a new claude-code slug):
+			// new source → IMMEDIATE promotion to the hot set (R11) and a create
+			// event.
+			//
+			// The event carries the REDUCED TARGET (targetOf → first-level dir in
+			// jsonl), never the full rel: a NESTED dir (e.g.
+			// <uuid>/subagents) is no longer emitted as if it were a slug dir, so
+			// the daemon does not scan it as the phantom source hash("subagents")/…
+			// (double-counting subagents). The new dir is promoted COMPLETE:
+			// watching <uuid>/subagents also closes the POSIX gap for nested dirs
+			// (R11: what the parent dir's FS does not report is covered by the
+			// watch on it and by slow reconciliation, D2).
+			if r, target, ok := w.targetOf(path); ok {
+				w.promote(path, time.Now())
+				w.emit(Event{Root: r.Dir, Rel: target, Kind: OpCreate, Ts: time.Now()})
+				return
+			}
 		}
 	}
 	r, target, ok := w.targetOf(path)
@@ -369,18 +415,32 @@ func (w *Watcher) onFSEvent(ev fsnotify.Event) {
 	} else if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
 		kind = OpRemove
 	}
-	w.promote(filepath.Join(r.Dir, filepath.FromSlash(target)), time.Now())
-	w.emit(Event{Root: r.Dir, Rel: target, Kind: kind, Ts: time.Now(), File: fileOf(r, target, path)})
+	// The target's absolute path is computed ONCE and shared by the promotion
+	// and the file reduction (§9.4: the storm's hot path must not allocate
+	// per event). The join is a plain concatenation: the target is a single
+	// segment (no separator inside), so filepath.Join's cleaning is not
+	// needed and the hot path saves an allocation.
+	targetDir := r.Dir + string(os.PathSeparator) + target
+	w.promote(targetDir, time.Now())
+	w.emit(Event{Root: r.Dir, Rel: target, Kind: kind, Ts: time.Now(), File: fileOf(targetDir, path)})
 }
 
 // fileOf computes the affected FILE relative to the scan target (the slug
 // dir for jsonl, the root for sqlite). "" = the target itself: the caller
 // must scan the WHOLE target (a directory appeared or disappeared).
-func fileOf(r Root, target, path string) string {
-	if target == "" {
+//
+// The fast path is a prefix slice: the watched path is always under the
+// target dir, so the relative path is the remainder of the string. The
+// fallback (filepath.Rel) covers the shapes the prefix does not (a path
+// outside the target → "").
+func fileOf(targetDir, path string) string {
+	if targetDir == path {
 		return ""
 	}
-	targetDir := filepath.Join(r.Dir, filepath.FromSlash(target))
+	prefix := targetDir + string(os.PathSeparator)
+	if strings.HasPrefix(path, prefix) {
+		return filepath.ToSlash(path[len(prefix):])
+	}
 	rel, err := filepath.Rel(targetDir, path)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return "" // the target itself, or a path outside it
@@ -388,12 +448,12 @@ func fileOf(r Root, target, path string) string {
 	return filepath.ToSlash(rel)
 }
 
-// rootOf busca el root que contiene path.
+// rootOf finds the root that contains path.
 //
-// NOTA (P2, paso 5): usa strings.HasPrefix SIN frontera de separador —
-// "/a/bx" matchearía el root "/a/b". Hoy no tiene callers (la reducción de
-// eventos usa relOf/targetOf, que comparan con filepath.Rel y SÍ respetan la
-// frontera); si se reusa en el paso 5, añadir la frontera: path == r.Dir ||
+// NOTE (P2, step 5): it uses strings.HasPrefix WITHOUT a separator boundary —
+// "/a/bx" would match the root "/a/b". It currently has no callers (event
+// reduction uses relOf/targetOf, which compare with filepath.Rel and DO
+// respect the boundary); if it is reused in step 5, add the boundary: path == r.Dir ||
 // strings.HasPrefix(path, r.Dir+string(os.PathSeparator)).
 func (w *Watcher) rootOf(path string) string {
 	for _, r := range w.roots {
@@ -404,24 +464,24 @@ func (w *Watcher) rootOf(path string) string {
 	return ""
 }
 
-// promote marca actividad reciente del objetivo y lo mete al hot set si no
-// estaba (promoción inmediata, R11).
+// promote marks recent activity for the target and adds it to the hot set if
+// it was not already there (immediate promotion, R11).
 func (w *Watcher) promote(target string, now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.hot[target] = now
 	if _, ok := w.watched[target]; !ok {
 		if err := w.fsw.Add(target); err != nil {
-			// R3: sin fallo silencioso — el log deja constancia; la
-			// reconciliación cubre el objetivo.
-			w.log.Error("watcher: no se pudo vigilar el objetivo (R3: doctor lo reporta)", "err", err.Error())
+			// R3: no silent failure — the log records it; reconciliation
+			// covers the target.
+			w.log.Error("watcher: could not watch the target (R3: doctor reports it)", "err", err.Error())
 			return
 		}
 		w.watched[target] = struct{}{}
 	}
 }
 
-// demote saca el objetivo del hot set (reconciliación: frío > hot_window).
+// demote removes the target from the hot set (reconciliation: cold > hot_window).
 func (w *Watcher) demote(target string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -429,7 +489,7 @@ func (w *Watcher) demote(target string) {
 		return
 	}
 	if err := w.fsw.Remove(target); err != nil && !errors.Is(err, fsnotify.ErrNonExistentWatch) {
-		w.log.Debug("watcher: democión", "err", err.Error())
+		w.log.Debug("watcher: demotion", "err", err.Error())
 	}
 	delete(w.watched, target)
 }
@@ -453,7 +513,7 @@ func (w *Watcher) emit(ev Event) {
 		default:
 		}
 		w.mu.Unlock()
-		w.log.Warn("watcher: canal de eventos lleno — evento descartado (la reconciliación lo recupera, D2)",
+		w.log.Warn("watcher: event channel full — event dropped (reconciliation recovers it, D2)",
 			"kind", ev.Kind)
 		return
 	}
@@ -461,10 +521,10 @@ func (w *Watcher) emit(ev Event) {
 	h(ev)
 }
 
-// activityOf mide la actividad más reciente de un objetivo (mtime más nuevo
-// del dir y sus entradas, con profundidad acotada — stat barato, sin abrir
-// descriptores de watch; para sqlite incluye -wal/-shm, O7: el mtime del WAL
-// es el mejor latido).
+// activityOf measures the most recent activity of a target (newest mtime of
+// the dir and its entries, with bounded depth — cheap stat, without opening
+// watch descriptors; for sqlite it includes -wal/-shm, O7: the WAL mtime is
+// the best heartbeat).
 func activityOf(dir string, strategy string, depth int) (time.Time, bool) {
 	st, err := os.Stat(dir)
 	if err != nil {
@@ -472,17 +532,17 @@ func activityOf(dir string, strategy string, depth int) (time.Time, bool) {
 	}
 	best := st.ModTime()
 	if strategy == "sqlite_table_scan" {
-		// NOTA (P3, paso 5): esta rama es hoy MUERTA para los targets reales:
-		// el target sqlite es el ROOT (que CONTIENE el .db), no el .db — los
-		// sidecars reales son <root>/<x>.db-wal, no <root>-wal. El latido
-		// real llega por la recursión de abajo (los sidecars son entradas del
-		// root, O7). Se conserva documentada por si el target pasa a ser el
-		// propio .db.
+		// NOTE (P3, step 5): this branch is currently DEAD for real targets:
+		// the sqlite target is the ROOT (which CONTAINS the .db), not the .db —
+		// real sidecars are <root>/<x>.db-wal, not <root>-wal. The real
+		// heartbeat arrives through the recursion below (the sidecars are
+		// entries of the root, O7). It is preserved and documented in case the
+		// target becomes the .db itself.
 		for _, suf := range []string{"-wal", "-shm"} {
 			if s2, err := os.Stat(dir + suf); err == nil {
-				// -wal/-shm son hermanos del .db: con dir=<root>/<x>.db no
-				// aplica; el root sqlite contiene el .db — sidecars junto al
-				// .db dentro del root.
+				// -wal/-shm are siblings of the .db: this does not apply with
+				// dir=<root>/<x>.db; the sqlite root contains the .db —
+				// sidecars alongside the .db inside the root.
 				if s2.ModTime().After(best) {
 					best = s2.ModTime()
 				}
@@ -511,10 +571,10 @@ func activityOf(dir string, strategy string, depth int) (time.Time, bool) {
 	return best, true
 }
 
-// Reconcile ejecuta UNA pasada lenta de verificación (§2.5, D2/R11): mide la
-// actividad de cada objetivo, promueve los calientes, demueve los fríos
-// (> hot_window sin actividad) y devuelve los eventos de actividad
-// descubierta. Es un barrido barato de mtime, no un sondeo de fuentes.
+// Reconcile performs ONE slow verification pass (§2.5, D2/R11): it measures
+// the activity of each target, promotes hot targets, demotes cold ones
+// (> hot_window without activity), and returns events for discovered
+// activity. It is a cheap mtime sweep, not a source poll.
 func (w *Watcher) Reconcile(now time.Time) []Event {
 	var out []Event
 	for _, r := range w.roots {
@@ -535,22 +595,22 @@ func (w *Watcher) Reconcile(now time.Time) []Event {
 			}
 		}
 	}
-	// Democión: objetivos vigilados sin actividad dentro del hot window.
+	// Demotion: watched targets with no activity within the hot window.
 	cutoff := now.Add(-w.cfg.HotWindow)
 	w.mu.Lock()
-	var fríos []string
+	var frozen []string
 	for target := range w.watched {
 		if isRootDir(w.roots, target) {
-			continue // el root SIEMPRE vigilado (descubre fuentes nuevas, D9)
+			continue // the root is ALWAYS watched (discovers new sources, D9)
 		}
 		if last, ok := w.hot[target]; !ok || last.Before(cutoff) {
-			fríos = append(fríos, target)
+			frozen = append(frozen, target)
 		}
 	}
 	w.mu.Unlock()
-	for _, target := range fríos {
+	for _, target := range frozen {
 		w.demote(target)
-		w.log.Debug("watcher: objetivo demovido del hot set", "dir", target)
+		w.log.Debug("watcher: target demoted from the hot set", "dir", target)
 	}
 	return out
 }
@@ -564,7 +624,7 @@ func isRootDir(roots []Root, dir string) bool {
 	return false
 }
 
-// Close cierra el watcher (idempotente).
+// Close closes the watcher (idempotent).
 func (w *Watcher) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()

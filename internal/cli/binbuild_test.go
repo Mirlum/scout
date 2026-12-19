@@ -1,10 +1,10 @@
 package cli
 
-// Build del binario REAL para los tests de extremo a extremo (Encargo 6:
-// pánico con exit 70 + log; flujo integrado de install/uninstall en
-// Windows). Patrón de internal/resbudget: CGO_ENABLED=0 (§8.3), el cache de
-// build lo hace instantáneo. Movido aquí (sin build tag) para que CUALQUIER
-// test de CLI lo use en las tres plataformas.
+// Build of the REAL binary for the end-to-end tests (Assignment 6:
+// panic with exit 70 + log; integrated install/uninstall flow on
+// Windows). Pattern from internal/resbudget: CGO_ENABLED=0 (§8.3), the build
+// cache makes it instant. Moved here (no build tag) so ANY
+// CLI test uses it on all three platforms.
 
 import (
 	"os"

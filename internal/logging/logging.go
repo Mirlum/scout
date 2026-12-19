@@ -1,8 +1,8 @@
-// Package logging es el sink de logging real del daemon (§7, D8): log/slog
-// estructurado a archivo en el datadir (+stderr opcional). Regla D1 (§6.2):
-// el log NUNCA lleva contenido de transcript — los errores de parser solo
-// registran offset/hash de posición (redact.ParseError). El canario de
-// privacidad (§9.2) barre EXACTAMENTE el archivo que este sink escribe.
+// Package logging is the daemon's real logging sink (§7, D8): structured
+// log/slog JSON to a file in the datadir (+ optional stderr). Rule D1 (§6.2):
+// the log NEVER contains transcript content — parser errors record only a
+// positional offset/hash (redact.ParseError). The privacy canary (§9.2)
+// scans EXACTLY the file written by this sink.
 package logging
 
 import (
@@ -14,37 +14,38 @@ import (
 	"strings"
 )
 
-// Options del sink (config.toml [log], §7).
+// Options configures the sink (config.toml [log], §7).
 type Options struct {
-	// Stderr: además del archivo, replica a stderr (§7: "log a stderr,
-	// archivo de log rotado en datadir, post-hito" — la rotación es post-hito).
+	// Stderr: in addition to the file, mirrors output to stderr (§7: "log to
+	// stderr, rotated log file in the datadir, post-milestone" — rotation
+	// occurs after the milestone).
 	Stderr bool
-	// Level: "debug" | "info" | "warn" | "error". Vacío → info.
+	// Level: "debug" | "info" | "warn" | "error". Empty → info.
 	Level string
 }
 
-// Sink es el sink de logging abierto: la función Close cierra el archivo
-// (el daemon la llama en el shutdown limpio).
+// Sink is the open logging sink: Close closes the file
+// (the daemon calls it during clean shutdown).
 type Sink struct {
 	log    *slog.Logger
 	closer io.Closer
 	path   string
 }
 
-// Open abre el sink de logging sobre path (p. ej. <datadir>/scout.log):
-// crea el directorio padre si falta, abre en APPEND con permisos de
-// solo-usuario (0600 en POSIX; hereda la ACL del datadir en Windows) y
-// devuelve un *slog.Logger JSON estructurado.
+// Open opens the logging sink at path (e.g. <datadir>/scout.log):
+// it creates the parent directory if missing, opens in APPEND mode with
+// user-only permissions (0600 on POSIX; inherits the datadir ACL on Windows),
+// and returns a structured JSON *slog.Logger.
 func Open(path string, opts Options) (*Sink, error) {
 	if strings.TrimSpace(path) == "" {
-		return nil, fmt.Errorf("logging: ruta de log vacía")
+		return nil, fmt.Errorf("logging: empty log path")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("logging: creando directorio de log: %w", err)
+		return nil, fmt.Errorf("logging: creating log directory: %w", err)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("logging: abriendo %s: %w", path, err)
+		return nil, fmt.Errorf("logging: opening %s: %w", path, err)
 	}
 	var w io.Writer = f
 	if opts.Stderr {
@@ -58,20 +59,20 @@ func Open(path string, opts Options) (*Sink, error) {
 	}, nil
 }
 
-// Logger devuelve el *slog.Logger del sink.
+// Logger returns the sink's *slog.Logger.
 func (s *Sink) Logger() *slog.Logger {
 	if s == nil || s.log == nil {
-		// Sin sink: logger descartado (no debe ocurrir en el daemon; evita
-		// nil-deref en wiring de tests).
+		// No sink: discard logger (should not occur in the daemon; prevents
+		// nil-deref in test wiring).
 		return slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 	return s.log
 }
 
-// Path devuelve la ruta del archivo de log (el canario la barre, §9.2).
+// Path returns the log file path (the canary sweeps it, §9.2).
 func (s *Sink) Path() string { return s.path }
 
-// Close cierra el archivo de log (shutdown limpio, §7).
+// Close closes the log file (clean shutdown, §7).
 func (s *Sink) Close() error {
 	if s == nil || s.closer == nil {
 		return nil

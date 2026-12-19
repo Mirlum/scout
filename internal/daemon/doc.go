@@ -1,10 +1,11 @@
-// Package daemon orquesta el ciclo residente `scout watch` (§1.4, §7):
-// daemon por usuario headless, lock a nivel de SO sobre <datadir>/daemon.lock
-// con PID y fecha (flock/LockFileEx — JAMÁS bloquea el SQLite, C2; el kernel
-// libera al morir), fila de respaldo meta.daemon_pid consultable sin lock,
-// manejo de señales (SIGINT/SIGTERM, CTRL+C en Windows) y coordinación del
-// pipeline watcher → parse (frontera del paso 3, sin tocar) → redact →
-// aggregate → store (escritor único WAL). Modo one-shot `watch --once`
-// (§7). stale/daemon_not_running NO se emiten aquí (C1): son evaluación en
-// lectura de status/doctor (paso 5). Implementado en el paso 4 (§12, M1.4).
+// Package daemon orchestrates the resident cycle `scout watch` (§1.4, §7):
+// one headless daemon per user, an OS-level lock over <datadir>/daemon.lock
+// with the PID and the date (flock/LockFileEx — it NEVER blocks the SQLite,
+// C2; the kernel releases it when the process dies), the fallback row
+// meta.daemon_pid queryable without the lock, signal handling (SIGINT/SIGTERM,
+// CTRL+C on Windows) and the coordination of the watcher → parse (the step 3
+// boundary, untouched) → redact → aggregate → store pipeline (single WAL
+// writer). One-shot mode `watch --once` (§7). stale/daemon_not_running are
+// NOT emitted here (C1): they are an evaluation on the read of status/doctor
+// (step 5). Implemented in step 4 (§12, M1.4).
 package daemon

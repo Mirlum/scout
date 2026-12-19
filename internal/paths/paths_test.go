@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-// Los tests usan env sintética (§9.3: "resuelve rutas con env sintético
-// (USERPROFILE, XDG_DATA_HOME, HOME) y verifica la expansión"), parametrizada
-// por GOOS para no depender del OS del runner.
+// The tests use a synthetic environment (§9.3: "resolve paths with a synthetic
+// environment (USERPROFILE, XDG_DATA_HOME, HOME) and verify expansion"),
+// parameterized by GOOS so they do not depend on the runner's OS.
 
 func fakeEnv(home string) func(string) string {
 	return func(name string) string {
@@ -40,7 +40,7 @@ func TestDatadirPorOS(t *testing.T) {
 }
 
 func TestPathSetDerivadas(t *testing.T) {
-	// Las rutas derivadas del diseño deben colgar del lugar correcto
+	// The design-derived paths must hang from the correct location
 	// (§1.1, §5, §6.2, §1.4 C2, §3.1).
 	p, err := fromEnv(fakeEnv("/h"))
 	if err != nil {
@@ -64,7 +64,7 @@ func TestPathSetDerivadas(t *testing.T) {
 }
 
 func TestXDGRespetado(t *testing.T) {
-	// §2.0: XDG_DATA_HOME respetado cuando está definido (Linux/macOS).
+	// §2.0: XDG_DATA_HOME is respected when defined (Linux/macOS).
 	env := fakeEnv("/h")
 	env = func(name string) string {
 		if name == "XDG_DATA_HOME" {
@@ -81,26 +81,26 @@ func TestXDGRespetado(t *testing.T) {
 	}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		if d != filepath.Join("/xdg", "data", "scout") {
-			t.Errorf("datadir con XDG_DATA_HOME = %s, want /xdg/data/scout", d)
+			t.Errorf("datadir with XDG_DATA_HOME = %s, want /xdg/data/scout", d)
 		}
 		c, err := configDir(env)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if c != filepath.Join("/xdg", "cfg", "scout") {
-			t.Errorf("configdir con XDG_CONFIG_HOME = %s, want /xdg/cfg/scout", c)
+			t.Errorf("configdir with XDG_CONFIG_HOME = %s, want /xdg/cfg/scout", c)
 		}
 	}
 }
 
 func TestWindowsSinLOCALAPPDATAFalla(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("solo aplica a windows")
+		t.Skip("applies to windows only")
 	}
 	env := func(string) string { return "" }
 	_, err := datadir(env)
 	if err == nil {
-		t.Fatal("datadir windows sin LOCALAPPDATA no falló")
+		t.Fatal("windows datadir without LOCALAPPDATA did not fail")
 	}
 	var noResuelto ErrDatadirNoResuelto
 	if !errors.As(err, &noResuelto) {
@@ -108,16 +108,16 @@ func TestWindowsSinLOCALAPPDATAFalla(t *testing.T) {
 	}
 }
 
-// Ensure explícito (nunca efecto colateral de importar): crea datadir,
-// configdir y manifests.d.
+// Explicit Ensure (never a side effect of import): creates the datadir,
+// configdir, and manifests.d.
 func TestEnsureCreaDirectorios(t *testing.T) {
 	base := t.TempDir()
 	p, err := fromEnv(fakeEnv(base))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Con XDG indefinido, en Linux/macOS el datadir depende de HOME: apúntalo
-	// manualmente al base para que el test no ensucie fuera de TempDir.
+	// With XDG undefined, on Linux/macOS the datadir depends on HOME: point it
+	// manually to base so the test does not create files outside TempDir.
 	p.Datadir = filepath.Join(base, "datadir")
 	p.Buffer = filepath.Join(p.Datadir, "buffer.db")
 	p.HashKey = filepath.Join(p.Datadir, "hash.key")
@@ -131,17 +131,17 @@ func TestEnsureCreaDirectorios(t *testing.T) {
 	for _, dir := range []string{p.Datadir, p.ConfigDir, p.ManifestsD} {
 		fi, err := os.Stat(dir)
 		if err != nil {
-			t.Fatalf("Ensure no creó %s: %v", dir, err)
+			t.Fatalf("Ensure did not create %s: %v", dir, err)
 		}
 		if !fi.IsDir() {
-			t.Fatalf("%s no es directorio", dir)
+			t.Fatalf("%s is not a directory", dir)
 		}
 	}
 }
 
-// TestExpandReglas verifica las reglas de expansión de §2.0 con env sintética
-// (§9.3): ~/ %VAR% $VAR ${VAR}; una variable indefinida devuelve
-// ErrRutaNoResuelta (no error fatal: genera harness.not_installed, §2.0).
+// TestExpandReglas verifies the §2.0 expansion rules with a synthetic
+// environment (§9.3): ~/ %VAR% $VAR ${VAR}; an undefined variable returns
+// ErrRutaNoResuelta (not a fatal error: it generates harness.not_installed, §2.0).
 func TestExpandReglas(t *testing.T) {
 	getenv := func(name string) string {
 		switch name {
@@ -169,7 +169,7 @@ func TestExpandReglas(t *testing.T) {
 		got, err := expandWith(getenv, c.in)
 		if c.wantErr {
 			if err == nil {
-				t.Errorf("Expand(%q) = %q sin error, want ErrRutaNoResuelta", c.in, got)
+				t.Errorf("Expand(%q) = %q without error, want ErrRutaNoResuelta", c.in, got)
 			} else if !errors.Is(err, ErrRutaNoResuelta) {
 				t.Errorf("Expand(%q): err %v, want ErrRutaNoResuelta", c.in, err)
 			}

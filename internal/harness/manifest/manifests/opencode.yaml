@@ -1,38 +1,55 @@
-# Manifiesto REAL de opencode (v1.5, §3.3) — derivado del análisis empírico del
-# host (v1.4, O1–O7) y de las decisiones del propietario (v1.5: D1–D7, C1–C5,
-# X1–X2, G1–G2). NO es placeholder: cada shape fue verificado contra
-# ~/.local/share/opencode/opencode.db (tablas v1 congeladas + v2 vivas, O3/O5).
+# REAL opencode manifest (v1.5, §3.3) — derived from the empirical analysis of
+# the host (v1.4, O1–O7) and the owner's decisions (v1.5: D1–D7, C1–C5,
+# X1–X2, G1–G2). It is NOT a placeholder: every shape was verified against
+# ~/.local/share/opencode/opencode.db (frozen v1 tables + live v2, O3/O5).
 #
-# El DDL de opencode NO es contrato (columnas añadidas inline, 4 marcadores de
-# migración — O4): sin `versions` (v1.5, C1); el criterio es la INTROSPECCIÓN
-# con PRAGMA table_info en runtime + hash del schema observado contra los
-# fixtures conocidos (schema_observations, A1/§9.5) — jamás por versión del
-# harness. Los datos reales del host mezclan sesiones 1.2.24→2.4.3.
+# opencode's DDL is NOT a contract (columns added inline, 4 migration markers
+# — O4): no `versions` (v1.5, C1); the criterion is INTROSPECTION with
+# PRAGMA table_info at runtime + the observed schema hash against known
+# fixtures (schema_observations, A1/§9.5) — NEVER by harness version. The
+# host's real data mixes sessions 1.2.24→2.4.3.
 harness: opencode
-installed_check:                         # D3: "instalado" = existencia de DATOS, no PATH ni binario
-  primary:   ["~/.local/share/opencode"]              # datos (D1: se resuelve en las 3 OS respetando XDG_DATA_HOME)
-  secondary: ["%LOCALAPPDATA%\\opencode"]             # D1: SOLO para detectar "instalado sin datos"
-paths:                                   # XDG sobre USERPROFILE incluso en Windows (O1, VERIFICADO)
+installed_check:
+  # D3: "installed" = presence of DATA, not PATH or binary.
+  # Data (D1: resolved on all 3 OSes while respecting XDG_DATA_HOME).
+  primary: ["~/.local/share/opencode"]
+  # D1: ONLY to detect "installed without data".
+  secondary: ["%LOCALAPPDATA%\\opencode"]
+# XDG over USERPROFILE even on Windows (O1, VERIFIED).
+paths:
   linux:   ["~/.local/share/opencode"]
   darwin:  ["~/.local/share/opencode"]
   windows: ["~/.local/share/opencode"]
-strategy: sqlite_table_scan              # D2: fuente primaria
+strategy: sqlite_table_scan # D2: primary source
 params:
-  db: "opencode.db"                          # journal_mode=wal activo; -wal de 17 MB no checkpointeado (O2/O7)
-  read_only_uri: "file:opencode.db?mode=ro"  # + busy_timeout; exige acceso a -wal/-shm (O7); reglas = tests G1 (§9.3)
-  introspect: true                           # D7/O4: PRAGMA table_info en runtime; jamás DDL fijo
-  columns_as_candidates: true                # C1: cada dato = lista ORDENADA de columnas candidatas → plan de lectura
-  json_extract: true                         # C2: json_extract EN la SQL (contenido jamás en memoria del daemon)
-  json_extract_fallback: surgical            # C2 plan B [A VERIFICAR] JSON1 en modernc (R16): proyección de columnas
-                                             # + parseo quirúrgico en Go de SOLO data
-  tokens_source: session_v2_columns          # O5: PRIMARY = columnas agregadas; session_message solo serie temporal (R14)
+  # journal_mode=wal active; 17 MB -wal not checkpointed (O2/O7).
+  db: "opencode.db"
+  # + busy_timeout; requires access to -wal/-shm (O7); rules = G1 tests
+  # (§9.3).
+  read_only_uri: "file:opencode.db?mode=ro"
+  # D7/O4: PRAGMA table_info at runtime; NEVER fixed DDL.
+  introspect: true
+  # C1: each datum = ORDERED list of candidate columns → read plan.
+  columns_as_candidates: true
+  # C2: json_extract IN SQL (content NEVER in daemon memory).
+  json_extract: true
+  # C2 plan B [TO VERIFY] JSON1 in modernc (R16): column projection + surgical
+  # parsing in Go of ONLY data.
+  json_extract_fallback: surgical
+  # O5: PRIMARY = aggregate columns; session_message only temporal series
+  # (R14).
+  tokens_source: session_v2_columns
   tables:
-    session_v2:                              # tabla plana: vive casi todo (O5)
-      columns:                               # C1: nombre → lista ORDENADA de columnas candidatas
+    # Flat table: contains almost everything (O5).
+    session_v2:
+      # C1: name → ORDERED list of candidate columns.
+      columns:
         id: [id]
         project_id: [project_id]
-        parent_id: [parent_id]               # subagentes/child (D6 → parent_agent_id en el modelo)
-        directory: [directory, directory_path]   # ejemplo de candidatas si renombra entre builds
+        # Subagents/child (D6 → parent_agent_id in the model).
+        parent_id: [parent_id]
+        # Example of candidate columns if renamed between builds.
+        directory: [directory, directory_path]
         title: [title]
         version: [version]
         agent: [agent]
@@ -43,7 +60,8 @@ params:
         tokens_reasoning: [tokens_reasoning]
         tokens_cache_read: [tokens_cache_read]
         tokens_cache_write: [tokens_cache_write]
-        time_created: [time_created, created_at]   # ejemplo de alternativa histórica
+        # Example of a historical alternative.
+        time_created: [time_created, created_at]
         time_updated: [time_updated, updated_at]
         time_busy: [time_busy]
         time_idle: [time_idle]
@@ -53,15 +71,18 @@ params:
         time_compacting: [time_compacting]
       optional: [tokens_reasoning, tokens_cache_read, tokens_cache_write,
                  time_suspended, resume_attempts, time_compacting]
-      # C1: columnas NO listadas en `optional` son CRÍTICAS (faltantes → UNKNOWN schema_drift)
-      # HALLAZGO REAL (verificación O5 contra el host): session_v2.model NO es
-      # texto plano — es JSON {"id","providerID","variant"} → se extrae por
-      # json_column (json_extract sobre la propia columna), no por $.data.
+      # C1: columns NOT listed in `optional` are CRITICAL (missing → UNKNOWN
+      # schema_drift).
+      # REAL FINDING (O5 verification against the host): session_v2.model is NOT
+      # plain text — it is JSON {"id","providerID","variant"} → extracted with
+      # json_column (json_extract on the column itself), not with $.data.
       json_extract:
         model_id: { column: model, path: "$.id" }
         model_provider: { column: model, path: "$.providerID" }
-        model_variant: { column: model, path: "$.variant" }   # [A VERIFICAR con fixtures: presencia de variant entre builds]
-    session_message:                         # serie temporal POR MENSAJE (no fuente de agregados, R14)
+        # [TO VERIFY with fixtures: variant presence between builds].
+        model_variant: { column: model, path: "$.variant" }
+    # Temporal series PER MESSAGE (not an aggregate source, R14).
+    session_message:
       columns:
         id: [id]
         session_id: [session_id]
@@ -69,11 +90,13 @@ params:
         seq: [seq]
         time_created: [time_created]
         time_updated: [time_updated]
-      json_extract:                          # C2: leído por json_extract EN la SQL (quirúrgico)
+      # C2: read with json_extract IN SQL (surgical).
+      json_extract:
         agent: "$.agent"
         model_provider: "$.model.providerID"
         model_id: "$.model.id"
-        model_variant: "$.model.variant"     # [A VERIFICAR con fixtures: presencia de variant]
+        # [TO VERIFY with fixtures: variant presence].
+        model_variant: "$.model.variant"
         cost: "$.cost"
         tokens_input: "$.tokens.input"
         tokens_output: "$.tokens.output"
@@ -82,13 +105,16 @@ params:
         tokens_cache_write: "$.tokens.cache.write"
         finish: "$.finish"
         raw_finish: "$.rawFinish"
-        outcome: "$.outcome"                 # solo en type='idle' (fin de turno; E1)
+        # Only in type='idle' (end of turn; E1).
+        outcome: "$.outcome"
         time_created: "$.time.created"
         time_completed: "$.time.completed"
         time_streamed: "$.time.streamed"
         time_first_token: "$.time.firstToken"
-      # C2: toda clave fuera de esta lista no existe para el parser (content jamás se proyecta)
-    session_part:                            # actividad de tools (jamás state.input/content/error)
+      # C2: every key outside this list does not exist for the parser (content
+      # is NEVER projected).
+    # Tool activity (NEVER state.input/content/error).
+    session_part:
       columns:
         message_id: [message_id]
         ordinal: [ordinal]
@@ -110,19 +136,25 @@ params:
       json_extract: {}
 deny: [credential, account, session_share, kv, auth.json, service.json,
        event, event_sequence, session, message, part, storage/*]
-  # C3 deny dura: REGLA DE CARGA — se rechaza cualquier manifiesto que referencie estas tablas/archivos
-  # (en allow, hash, tables o json_keys). C4: session/message/part congeladas PROHIBIDAS.
+  # C3 hard deny: LOAD RULE — any manifest that references these tables/files
+  # is rejected (in allow, hash, tables or json_keys). C4: session/message/part
+  # are frozen and PROHIBITED.
 allow: [id, version, agent, model, model_id, model_provider, model_variant,
         cost_usd, tokens_input, tokens_output, tokens_reasoning,
         tokens_cache_read, tokens_cache_write, time_created, time_updated,
         time_busy, time_idle, idle_outcome, parent_agent_id, parts_running,
         tool_calls, seq_last, schema_hash, tokens_source]
-hash: [directory, project_id]                # directory con FORWARD slashes incluso en Windows (O1) — no normalizar asumiendo \
-states: opencode_e1                          # D5/C5: estados específicos (§2.2) — CRITICAL por idle_outcome=failed
-                                             # con motivo propio `agent_turn_failed`
-capabilities: [observe]                      # luego: pause, switch_model
-exec: null                                   # reservado para WASM o subproceso
-cost_source: session_column                  # O5/D4: cost REAL agregado por sesión; 0.0 es DATO VÁLIDO
-confidence: measured                         # D4: opencode expone valores directos
-# json_dir_scan (storage/ JSON) = ESTRATEGIA DE COMPATIBILIDAD (D2): desactivada sin dirs JSON de
-# sesiones (en el host no existen; migración completa)
+# Directory with FORWARD slashes even on Windows (O1) — do not normalize
+# assuming \.
+hash: [directory, project_id]
+# D5/C5: harness-specific states (§2.2) — CRITICAL for idle_outcome=failed with
+# its own `agent_turn_failed` reason.
+states: opencode_e1
+capabilities: [observe] # later: pause, switch_model
+exec: null              # reserved for WASM or a subprocess
+# O5/D4: real cost aggregated per session; 0.0 is VALID DATA.
+cost_source: session_column
+# D4: opencode exposes direct values.
+confidence: measured
+# json_dir_scan (storage/ JSON) = COMPATIBILITY STRATEGY (D2): disabled without
+# JSON session directories (none exist on the host; complete migration)

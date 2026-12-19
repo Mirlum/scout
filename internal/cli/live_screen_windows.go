@@ -2,11 +2,11 @@
 
 package cli
 
-// Guardado/restauración del MODO de consola de Windows para el --live (req 3
-// del punto 4): el soporte VT lo activó el mecanismo del punto 2
-// (enableWindowsVT, color_windows.go); aquí el modo OBSERVADO al entrar en
-// la pantalla alterna se guarda y al salir (Ctrl+C incluido) se devuelve con
-// SetConsoleMode — la terminal queda como estaba (test:
+// Saving/restoring the Windows console MODE for --live (req 3 of point 4):
+// VT support was enabled by point 2's mechanism (enableWindowsVT,
+// color_windows.go); here the mode OBSERVED when entering the alternate
+// screen is saved and on exit (Ctrl+C included) it is restored with
+// SetConsoleMode — the terminal ends up as it was (test:
 // TestLiveRestauraModoConsolaWindows, live_test_windows.go).
 
 import (
@@ -15,8 +15,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// saveConsoleMode observa el modo actual del handle (false si no es consola:
-// stdout redirigido → no hay modo que restaurar).
+// saveConsoleMode observes the handle's current mode (false if it is not a
+// console: stdout redirected → no mode to restore).
 func saveConsoleMode(out *os.File) (uint32, bool) {
 	var m uint32
 	if err := windows.GetConsoleMode(windows.Handle(out.Fd()), &m); err != nil {
@@ -25,8 +25,8 @@ func saveConsoleMode(out *os.File) (uint32, bool) {
 	return m, true
 }
 
-// restoreConsoleMode repone el modo guardado (la MISMA llamada que el camino
-// de Ctrl+C ejecuta vía liveScreen.restore).
+// restoreConsoleMode puts back the saved mode (the SAME call the Ctrl+C
+// path executes via liveScreen.restore).
 func restoreConsoleMode(out *os.File, m uint32) bool {
 	return windows.SetConsoleMode(windows.Handle(out.Fd()), m) == nil
 }

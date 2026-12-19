@@ -1,11 +1,11 @@
 package cli
 
-// Mecanismo ÚNICO de decisión de color (§7): los comandos lo resuelven UNA
-// vez al arrancar (setupColorMode) y TODO el render consulta colorEnabled()
-// — no hay segundas puertas (el isTTY directo que tenía renderSteps y los
-// opts.Colors por-comando se retiraron). En Windows la puerta incluye la
-// activación del modo VT de la consola (color_windows.go): sin ella el
-// terminal imprime los escapes como texto literal (`←[90m`).
+// UNIQUE color decision mechanism (§7): the commands resolve it ONCE at
+// startup (setupColorMode) and ALL render code consults colorEnabled()
+// — there are no second gates (the direct isTTY that renderSteps had and the
+// per-command opts.Colors were removed). On Windows the gate includes the
+// console VT mode activation (color_windows.go): without it the terminal
+// prints the escapes as literal text (`←[90m`).
 
 import (
 	"os"
@@ -15,20 +15,20 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// colorOn es la decisión resuelta; colorEnabled() es la ÚNICA puerta de
-// consulta del render (status, doctor, install/uninstall).
+// colorOn is the resolved decision; colorEnabled() is the UNIQUE query gate
+// of the render (status, doctor, install/uninstall).
 var colorOn bool
 
-// colorEnabled informa si el render debe emitir secuencias ANSI.
+// colorEnabled reports whether the render must emit ANSI sequences.
 func colorEnabled() bool { return colorOn }
 
-// setupColorMode resuelve el modo de color UNA vez por ejecución (un comando
-// por proceso). Orden: flag --color (root persistente: auto|always|never;
-// on/off quedan como alias de config) > config status.colors > auto. En auto
-// el color exige: stdout TTY, sin NO_COLOR (estándar https://no-color.org —
-// definida con CUALQUIER valor), TERM != dumb y —en Windows— consola con el
-// modo VT activado (enableWindowsVT: degradación silenciosa a sin color si
-// falla: consola legacy o stdout redirigido).
+// setupColorMode resolves the color mode ONCE per execution (one command
+// per process). Order: --color flag (root persistent: auto|always|never;
+// on/off remain as config aliases) > config status.colors > auto. In auto
+// the color requires: stdout TTY, no NO_COLOR (standard https://no-color.org —
+// defined with ANY value), TERM != dumb and —on Windows— a console with
+// VT mode enabled (enableWindowsVT: silent fallback to no color if it
+// fails: legacy console or redirected stdout).
 func setupColorMode(cmd *cobra.Command, cfg config.Config, out *os.File) {
 	mode := cfg.Status.Colors
 	if f := cmd.Flags().Lookup("color"); f != nil && f.Changed {
@@ -38,10 +38,10 @@ func setupColorMode(cmd *cobra.Command, cfg config.Config, out *os.File) {
 	colorOn = resolverColor(mode, isTTY(out), noColor, termDumb, enableWindowsVT(out))
 }
 
-// resolverColor es la decisión pura (testeable con entradas sintéticas):
-// never/off gana SIEMPRE; always/on fuerza SIEMPRE (captura en CI/testing
-// aunque la salida vaya a un pipe); auto exige terminal + sin NO_COLOR +
-// TERM != dumb + VT disponible (siempre true fuera de Windows).
+// resolverColor is the pure decision (testable with synthetic inputs):
+// never/off ALWAYS wins; always/on ALWAYS forces (capture in CI/testing
+// even when output goes to a pipe); auto requires terminal + no NO_COLOR +
+// TERM != dumb + VT available (always true outside Windows).
 func resolverColor(mode string, tty, noColor, termDumb, vt bool) bool {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "never", "off":
@@ -53,8 +53,8 @@ func resolverColor(mode string, tty, noColor, termDumb, vt bool) bool {
 	}
 }
 
-// colorEnv lee las señales estándar del entorno en TODAS las plataformas:
-// NO_COLOR definida (cualquier valor, https://no-color.org) y TERM=dumb.
+// colorEnv reads the standard environment signals on ALL platforms:
+// NO_COLOR defined (any value, https://no-color.org) and TERM=dumb.
 func colorEnv() (noColor, termDumb bool) {
 	_, noColor = os.LookupEnv("NO_COLOR")
 	termDumb = strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb")

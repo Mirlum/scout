@@ -39,10 +39,10 @@ import (
 // agenteDe prueba y su fila (helpers de status_test.go: tmpPathSet,
 // writeBuffer, agentRow, sampleOf, relojFalso, holdLockFile).
 
-var liveAgente = "a:root:one"
+var liveAgent = "a:root:one"
 
 func liveAgents(ts int64) []store.AgentRow {
-	return []store.AgentRow{agentRow(liveAgente, "claude-code", "", ts)}
+	return []store.AgentRow{agentRow(liveAgent, "claude-code", "", ts)}
 }
 
 // ---------------------------------------------------------------- intervalo
@@ -51,29 +51,29 @@ func TestLiveResolverInterval(t *testing.T) {
 	var errb bytes.Buffer
 	ck := func(raw string) (time.Duration, string) {
 		errb.Reset()
-		d, _ := resolverInterval(raw, &errb)
+		d, _ := resolveInterval(raw, &errb)
 		return d, errb.String()
 	}
-	if d, aviso := ck(""); d != liveIntervalDefault || aviso != "" {
-		t.Fatalf("default: %v aviso %q, want 2s sin aviso", d, aviso)
+	if d, warning := ck(""); d != liveIntervalDefault || warning != "" {
+		t.Fatalf("default: %v aviso %q, want 2s sin aviso", d, warning)
 	}
-	if d, aviso := ck("3s"); d != 3*time.Second || aviso != "" {
-		t.Fatalf("3s: %v aviso %q, want 3s sin aviso", d, aviso)
+	if d, warning := ck("3s"); d != 3*time.Second || warning != "" {
+		t.Fatalf("3s: %v aviso %q, want 3s sin aviso", d, warning)
 	}
-	if d, aviso := ck("500ms"); d != liveIntervalMin || aviso != "" {
-		t.Fatalf("500ms: %v aviso %q, want 500ms sin aviso", d, aviso)
+	if d, warning := ck("500ms"); d != liveIntervalMin || warning != "" {
+		t.Fatalf("500ms: %v aviso %q, want 500ms sin aviso", d, warning)
 	}
-	d, aviso := ck("100ms")
+	d, warning := ck("100ms")
 	if d != liveIntervalMin {
 		t.Fatalf("100ms: %v, want recalco a 500ms", d)
 	}
-	if !strings.Contains(aviso, "500ms") || !strings.Contains(aviso, "aviso") {
-		t.Fatalf("100ms sin aviso de recalco: %q", aviso)
+	if !strings.Contains(warning, "500ms") || !strings.Contains(warning, "warning") {
+		t.Fatalf("100ms sin aviso de recalco: %q", warning)
 	}
-	if _, err := resolverInterval("no-es-duracion", &errb); err == nil {
+	if _, err := resolveInterval("no-es-duracion", &errb); err == nil {
 		t.Fatal("duración inválida aceptada")
 	}
-	if _, err := resolverInterval("-2s", &errb); err == nil {
+	if _, err := resolveInterval("-2s", &errb); err == nil {
 		t.Fatal("duración negativa aceptada")
 	}
 }
@@ -82,31 +82,31 @@ func TestLiveResolverInterval(t *testing.T) {
 
 // Aceptación "una línea por cambio en pipe": dos estados idénticos
 // consecutivos → cero líneas nuevas; un cambio de estado → exactamente 1.
-func TestLivePipeDeltaUnaLineaPorCambio(t *testing.T) {
+func TestLivePipeDeltaOneLinePerChange(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	release := holdLockFile(t, ps.DaemonLock) // el "daemon" vivo (C2)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var out, errb bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: &out, errw: &errb, now: ck.Now,
 	}
 
 	// Ciclo 1: baseline (no emite — establece la referencia).
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	// Ciclo 2 idéntico (dos estados iguales consecutivos): 0 líneas nuevas.
 	ck.t = ck.t.Add(2 * time.Second)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
@@ -119,26 +119,26 @@ func TestLivePipeDeltaUnaLineaPorCambio(t *testing.T) {
 	// El "daemon" persiste un cambio de estado: OK → WARNING.
 	ts3 := ck.t.Add(-time.Minute).UnixMilli()
 	if err := wr.PersistCycle(ctx, liveAgents(ts3),
-		[]model.Sample{sampleOf(liveAgente, ts3, model.EstadoWarning, "sin procesos vivos", 100, nil)},
+		[]model.Sample{sampleOf(liveAgent, ts3, model.EstadoWarning, "sin procesos vivos", 100, nil)},
 		nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	ck.t = ck.t.Add(2 * time.Second)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	lines := nonEmptyLines(out.String())
 	if len(lines) != 1 {
 		t.Fatalf("un cambio de estado emitió %d líneas (want 1): %q", len(lines), out.String())
 	}
-	if !strings.Contains(lines[0], "pasó a WARNING") {
+	if !strings.Contains(lines[0], "is now WARNING") {
 		t.Fatalf("la línea no reporta la transición: %q", lines[0])
 	}
 
 	// Ciclo 4 sin cambios: cero líneas nuevas (no por tick).
 	n := out.Len()
 	ck.t = ck.t.Add(2 * time.Second)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != n {
@@ -153,17 +153,17 @@ func TestLivePipeDeltaJSONL(t *testing.T) {
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var out bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck, JSON: true},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: &out, errw: io.Discard, now: ck.Now,
 	}
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() != 0 {
@@ -171,26 +171,26 @@ func TestLivePipeDeltaJSONL(t *testing.T) {
 	}
 	ts := ck.t.Add(-time.Minute).UnixMilli()
 	if err := wr.PersistCycle(ctx, liveAgents(ts),
-		[]model.Sample{sampleOf(liveAgente, ts, model.EstadoCritical, "presupuesto agotado", 100, nil)},
+		[]model.Sample{sampleOf(liveAgent, ts, model.EstadoCritical, "presupuesto agotado", 100, nil)},
 		nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	ck.t = ck.t.Add(2 * time.Second)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	lines := nonEmptyLines(out.String())
 	if len(lines) != 1 {
 		t.Fatalf("want 1 línea JSON, hay %d: %q", len(lines), out.String())
 	}
-	var e eventoVivo
+	var e liveEvent
 	if err := json.Unmarshal([]byte(lines[0]), &e); err != nil {
 		t.Fatalf("la línea no es un objeto JSON: %v — %q", err, lines[0])
 	}
-	if e.De != string(model.EstadoOK) || e.A != string(model.EstadoCritical) || e.AgenteID != liveAgente {
+	if e.From != string(model.EstadoOK) || e.To != string(model.EstadoCritical) || e.AgentID != liveAgent {
 		t.Fatalf("JSON del delta incompleto: %+v", e)
 	}
-	if e.Motivo != "presupuesto agotado" || e.Tipo != "estado" || e.AtMS == 0 {
+	if e.Reason != "presupuesto agotado" || e.Type != "estado" || e.AtMS == 0 {
 		t.Fatalf("JSON del delta sin motivo/ts/tipo: %+v", e)
 	}
 }
@@ -211,15 +211,15 @@ func nonEmptyLines(s string) []string {
 // hace trabajo adicional — el lector ro no dispara escaneos ni escribe: el
 // -wal del buffer queda IGUAL, no hay muestras nuevas y no aparecen archivos
 // nuevos en el datadir (el latido del buffer como métrica).
-func TestLiveReposoSinTrabajoExtra(t *testing.T) {
+func TestLiveIdleNoExtraWork(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	snapshot := func() (wal int64, raw int, files []string) {
 		if st, err := os.Stat(ps.Buffer + "-wal"); err == nil {
@@ -240,14 +240,14 @@ func TestLiveReposoSinTrabajoExtra(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: &out, errw: io.Discard, now: ck.Now,
 	}
-	espera := func(d time.Duration) error { ck.t = ck.t.Add(d); return nil }
+	wait := func(d time.Duration) error { ck.t = ck.t.Add(d); return nil }
 	wal0, raw0, files0 := snapshot()
-	exit, _, err := correrLive(ctx, lv, espera, 5)
+	exit, _, err := runLive(ctx, lv, wait, 5)
 	if err != nil || exit != 0 {
 		t.Fatalf("correrLive: exit %d err %v", exit, err)
 	}
@@ -273,34 +273,34 @@ func TestLiveReposoSinTrabajoExtra(t *testing.T) {
 // durante varios minutos SIMULADOS (80 ciclos de escritura con attrs ~7 KB,
 // como las reales), el -wal permanece acotado: los lectores ro se cierran
 // POR CICLO (req 7) y no bloquean el checkpoint 60 s del daemon.
-func TestLiveWALAcotadoConEscritorActivo(t *testing.T) {
+func TestLiveBoundedWALWithActiveWriter(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var out bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: &out, errw: io.Discard, now: ck.Now,
 	}
 	// Cada "minuto" simulado: el daemon escribe una muestra con actividad y
 	// la vista corre su ciclo (abre/lee/cierra). Reloj de la vista avanza.
-	minuto := func(i int) {
+	minute := func(i int) {
 		ts := base.Add(time.Duration(i) * time.Minute).UnixMilli()
 		attrs := map[string]any{"payload": strings.Repeat("x", 7000)}
 		if err := wr.PersistCycle(ctx, liveAgents(ts),
-			[]model.Sample{sampleOf(liveAgente, ts, model.EstadoOK, "actividad", int64(100+i), attrs)},
+			[]model.Sample{sampleOf(liveAgent, ts, model.EstadoOK, "actividad", int64(100+i), attrs)},
 			nil, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		ck.t = ck.t.Add(time.Minute)
-		if err := lv.ciclo(ctx); err != nil {
+		if err := lv.cycle(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -313,16 +313,16 @@ func TestLiveWALAcotadoConEscritorActivo(t *testing.T) {
 		return st.Size()
 	}
 	for i := 1; i <= 40; i++ {
-		minuto(i)
+		minute(i)
 	}
 	// El checkpoint 60 s del daemon (checkpoint PASSIVE del §5) con el
 	// lector ro recurrente por el medio: NUNCA debe quedar bloqueado.
 	if err := wr.CheckpointWAL(ctx); err != nil {
 		t.Fatalf("el checkpoint del daemon quedó bloqueado por los lectores del --live: %v", err)
 	}
-	medio := wal()
+	middle := wal()
 	for i := 41; i <= 80; i++ {
-		minuto(i)
+		minute(i)
 	}
 	final := wal()
 	if lv.prev == nil {
@@ -331,8 +331,8 @@ func TestLiveWALAcotadoConEscritorActivo(t *testing.T) {
 	if final > 4*1024*1024 {
 		t.Fatalf("el -wal quedó sin acotar tras %d minutos: %d bytes (> 4 MB, tope de autocheckpoint)", 80, final)
 	}
-	if final > medio+1024*1024 {
-		t.Fatalf("el -wal crece linealmente con N: tras el checkpoint %d, al final %d (escritura simulada total ≈ 560 KB)", medio, final)
+	if final > middle+1024*1024 {
+		t.Fatalf("el -wal crece linealmente con N: tras el checkpoint %d, al final %d (escritura simulada total ≈ 560 KB)", middle, final)
 	}
 }
 
@@ -342,55 +342,55 @@ func TestLiveWALAcotadoConEscritorActivo(t *testing.T) {
 // bucle es ciclo → espera → ciclo (un ciclo nuevo jamás arranca antes de que
 // el anterior termine) y cada espera recibe EXACTAMENTE el --interval —
 // jamás se acumulan lectores en paralelo (un ciclo lento se ENCADENA).
-func TestLiveCicloSecuencialSinArrastre(t *testing.T) {
+func TestLiveSequentialCycleWithoutOverlap(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
-	var esperas []time.Duration
-	lv := &liveVista{
+	var waits []time.Duration
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: io.Discard, errw: io.Discard, now: ck.Now,
 	}
 	wait := func(d time.Duration) error {
-		esperas = append(esperas, d)
-		return errInterrumpido // termina el bucle tras el 1er ciclo
+		waits = append(waits, d)
+		return errInterrupted // termina el bucle tras el 1er ciclo
 	}
-	if _, _, err := correrLive(ctx, lv, wait, 0); err != nil {
+	if _, _, err := runLive(ctx, lv, wait, 0); err != nil {
 		t.Fatal(err)
 	}
-	if len(esperas) != 1 {
-		t.Fatalf("want 1 espera para 1 ciclo, hay %d", len(esperas))
+	if len(waits) != 1 {
+		t.Fatalf("want 1 espera para 1 ciclo, hay %d", len(waits))
 	}
-	if esperas[0] != lv.interval {
-		t.Fatalf("la espera recibió %v, want el --interval %v", esperas[0], lv.interval)
+	if waits[0] != lv.interval {
+		t.Fatalf("la espera recibió %v, want el --interval %v", waits[0], lv.interval)
 	}
 
 	// Bucle más largo: 4 ciclos → 3 esperas, TODAS con el intervalo; y el
 	// reloj de la vista avanza dentro de cada ciclo (ciclos encadenados, no
 	// solapados: cada ciclo arranca solo cuando el anterior terminó).
-	esperas = nil
+	waits = nil
 	wait = func(d time.Duration) error {
-		esperas = append(esperas, d)
-		if len(esperas) >= 3 {
-			return errInterrumpido
+		waits = append(waits, d)
+		if len(waits) >= 3 {
+			return errInterrupted
 		}
 		return nil
 	}
-	exit, _, err := correrLive(ctx, lv, wait, 0)
+	exit, _, err := runLive(ctx, lv, wait, 0)
 	if err != nil || exit != 0 {
 		t.Fatalf("salida por señal: exit %d err %v (want 0/nil)", exit, err)
 	}
-	if len(esperas) != 3 {
-		t.Fatalf("want 3 esperas para 4 ciclos, hay %d", len(esperas))
+	if len(waits) != 3 {
+		t.Fatalf("want 3 esperas para 4 ciclos, hay %d", len(waits))
 	}
-	for _, d := range esperas {
+	for _, d := range waits {
 		if d != lv.interval {
 			t.Fatalf("una espera recibió %v (want %v): el intervalo se desdibujó", d, lv.interval)
 		}
@@ -401,14 +401,14 @@ func TestLiveCicloSecuencialSinArrastre(t *testing.T) {
 
 // Secuencias de la pantalla alterna (req 3): entrar, refrescar con
 // cursor-home (JAMÁS limpieza de pantalla entera) y restaurar al salir.
-func TestLiveTerminalSecuencias(t *testing.T) {
+func TestLiveTerminalSequences(t *testing.T) {
 	var buf bytes.Buffer
 	s := &liveScreen{out: &buf, tty: true}
 	s.enter()
 	s.home()
 	// El frame del --live termina con clear-below (así lo escribe
 	// renderFrame): solo desde el cursor hacia abajo, jamás la pantalla.
-	s.escribir("frame de prueba\n" + seqClearBelow)
+	s.write("frame de prueba\n" + seqClearBelow)
 	s.restore()
 
 	out := buf.String()
@@ -433,32 +433,32 @@ func TestLiveTerminalSecuencias(t *testing.T) {
 // (errInterrumpido) pasa por el MISMO camino de restauración — pantalla
 // alterna activada al entrar y desactivada al final de TODAS las rutas.
 // (El modo de consola de Windows: live_test_windows.go; POSIX: secuencias.)
-func TestLiveCtrlCRestauraTerminal(t *testing.T) {
+func TestLiveCtrlCRestoresTerminal(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var buf bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: io.Discard, errw: io.Discard, now: ck.Now,
 		screen: &liveScreen{out: &buf, tty: true},
 	}
-	esperas := 0
+	waits := 0
 	wait := func(time.Duration) error {
-		esperas++
-		if esperas >= 3 {
-			return errInterrumpido // el "Ctrl+C" del test
+		waits++
+		if waits >= 3 {
+			return errInterrupted // el "Ctrl+C" del test
 		}
 		return nil
 	}
-	exit, _, err := correrLive(ctx, lv, wait, 0)
+	exit, _, err := runLive(ctx, lv, wait, 0)
 	if err != nil || exit != 0 {
 		t.Fatalf("Ctrl+C → exit %d err %v, want salida limpia 0/nil", exit, err)
 	}
@@ -469,8 +469,8 @@ func TestLiveCtrlCRestauraTerminal(t *testing.T) {
 	if !strings.HasSuffix(out, seqCursorShow+seqAltExit) {
 		t.Fatalf("tras Ctrl+C la terminal NO quedó restaurada: %q", out)
 	}
-	if esperas != 3 {
-		t.Fatalf("want 3 esperas, hay %d", esperas)
+	if waits != 3 {
+		t.Fatalf("want 3 esperas, hay %d", waits)
 	}
 }
 
@@ -479,7 +479,7 @@ func TestLiveCtrlCRestauraTerminal(t *testing.T) {
 // El frame (req 3/5/6): cabecera con la salud del daemon (TextoCabecera del
 // punto 1), filas cambiadas resaltadas SOLO con color, registro de eventos
 // (más reciente arriba) y edad de los datos.
-func TestLiveFrameResaltaCambiosYEventos(t *testing.T) {
+func TestLiveFrameHighlightsChangesAndEvents(t *testing.T) {
 	ctx := context.Background()
 	colorOn = true // mecánica única del punto 2 (así la testean también en color_test.go)
 	t.Cleanup(func() { colorOn = false })
@@ -488,18 +488,18 @@ func TestLiveFrameResaltaCambiosYEventos(t *testing.T) {
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var buf bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: io.Discard, errw: io.Discard, now: ck.Now,
 		screen: &liveScreen{out: &buf, tty: true},
 	}
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	frame1 := buf.String()
@@ -508,7 +508,7 @@ func TestLiveFrameResaltaCambiosYEventos(t *testing.T) {
 	}
 	// El holder del fixture escribe su PID PROPIO (Encargo 6: la validación
 	// de identidad del poseedor exige un PID vivo coherente con el lock).
-	if !strings.Contains(frame1, "daemon: vivo (PID ") {
+	if !strings.Contains(frame1, "daemon: alive (PID ") {
 		t.Fatalf("la cabecera no lleva la salud del daemon (TextoCabecera): %q", frame1)
 	}
 	if strings.Contains(frame1, "eventos:") {
@@ -520,22 +520,22 @@ func TestLiveFrameResaltaCambiosYEventos(t *testing.T) {
 	// el evento más reciente arriba.
 	ts := ck.t.Add(-time.Minute).UnixMilli()
 	if err := wr.PersistCycle(ctx, liveAgents(ts),
-		[]model.Sample{sampleOf(liveAgente, ts, model.EstadoWarning, "sin procesos vivos", 100, nil)},
+		[]model.Sample{sampleOf(liveAgent, ts, model.EstadoWarning, "sin procesos vivos", 100, nil)},
 		nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	ck.t = ck.t.Add(2 * time.Second)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	frame2 := buf.String()
 	if !strings.Contains(frame2, ansiBold) {
 		t.Error("la fila cambiada no quedó resaltada (ansiBold) con color activo")
 	}
-	if !strings.Contains(frame2, "pasó a "+ansiYellow+"WARNING") {
+	if !strings.Contains(frame2, "is now "+ansiYellow+"WARNING") {
 		t.Fatalf("sin evento de la transición: %q", frame2)
 	}
-	if !strings.Contains(frame2, "datos de hace 0s") {
+	if !strings.Contains(frame2, "data from 0s") {
 		t.Fatalf("sin edad de los datos en el pie: %q", frame2)
 	}
 	if strings.Contains(frame2, "\x1b[2J") {
@@ -545,40 +545,40 @@ func TestLiveFrameResaltaCambiosYEventos(t *testing.T) {
 
 // req 6: el daemon que cae ENTRE refrescos se anuncia en el ciclo siguiente
 // (sondeo fresco por ciclo) y todos los estados pasan a daemon_not_running.
-func TestLiveDaemonCaeEntreCiclos(t *testing.T) {
+func TestLiveDaemonFallsBetweenCycles(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var buf bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: io.Discard, errw: io.Discard, now: ck.Now,
 		screen: &liveScreen{out: &buf, tty: true},
 	}
 	release := holdLockFile(t, ps.DaemonLock)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "daemon: vivo") {
+	if !strings.Contains(buf.String(), "daemon: alive") {
 		t.Fatalf("el daemon vivo no se anuncia: %q", buf.String())
 	}
 	buf.Reset()
 
 	release() // el daemon "cae": lock liberado, PID del holder muerto
 	ck.t = ck.t.Add(2 * time.Second)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	frame := buf.String()
-	if !strings.Contains(frame, "no corriendo") {
+	if !strings.Contains(frame, "not running") {
 		t.Fatalf("la caída del daemon no aparece en el ciclo siguiente: %q", frame)
 	}
-	if !strings.Contains(frame, "el daemon pasó a") {
+	if !strings.Contains(frame, "the daemon is now") {
 		t.Fatalf("la caída no entró al registro de eventos: %q", frame)
 	}
 	if !strings.Contains(frame, "daemon_not_running") {
@@ -590,24 +590,24 @@ func TestLiveDaemonCaeEntreCiclos(t *testing.T) {
 // DESIGN.md): si la lectura falla el --live NO muere; el frame REDIBUJA los
 // últimos datos (la tabla del último refresco exitoso) con el aviso — y su
 // edad — ENCIMA de la tabla.
-func TestLiveLecturaFallidaMantieneDatos(t *testing.T) {
+func TestLiveFailedReadKeepsData(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var buf, errb bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: io.Discard, errw: &errb, now: ck.Now,
 		screen: &liveScreen{out: &buf, tty: true},
 	}
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	buf.Reset() // el frame del ciclo siguiente se aserta SOLO (falla de lectura)
@@ -618,28 +618,28 @@ func TestLiveLecturaFallidaMantieneDatos(t *testing.T) {
 	if err := os.Remove(ps.Buffer); err != nil {
 		t.Fatal(err)
 	}
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatalf("una lectura fallida no debe matar la vista: %v", err)
 	}
 	frame := buf.String()
-	if !strings.Contains(frame, "lectura del buffer falló") {
+	if !strings.Contains(frame, "buffer read failed") {
 		t.Fatalf("sin aviso de lectura fallida: %q", frame)
 	}
-	if !strings.Contains(frame, "de hace 2s") {
+	if !strings.Contains(frame, "from 2s") {
 		t.Fatalf("sin edad de los datos vigentes: %q", frame)
 	}
-	if !strings.Contains(frame, "daemon: vivo") {
+	if !strings.Contains(frame, "daemon: alive") {
 		t.Fatalf("la salud del daemon debe seguir reportándose: %q", frame)
 	}
 	// Conducta fijada: los datos del último refresco exitoso SIGUEN en
 	// pantalla (resumen + fila del agente), con el aviso ENCIMA de la tabla.
-	if !strings.Contains(frame, "1 agentes (raíz)") {
+	if !strings.Contains(frame, "1 agents (root)") {
 		t.Fatalf("el resumen de los últimos datos no se redibujó: %q", frame)
 	}
 	if !strings.Contains(frame, "claude-code") {
 		t.Fatalf("la fila del agente de los últimos datos no se redibujó: %q", frame)
 	}
-	if i, j := strings.Index(frame, "aviso: lectura del buffer falló"), strings.Index(frame, "claude-code"); i < 0 || j < 0 || i > j {
+	if i, j := strings.Index(frame, "warning: buffer read failed"), strings.Index(frame, "claude-code"); i < 0 || j < 0 || i > j {
 		t.Fatalf("el aviso no va encima de la tabla redibujada (aviso@%d, tabla@%d): %q", i, j, frame)
 	}
 	if !strings.HasSuffix(strings.TrimSpace(frame), strings.TrimSpace(seqClearBelow)) {
@@ -648,20 +648,20 @@ func TestLiveLecturaFallidaMantieneDatos(t *testing.T) {
 }
 
 // req 6 + cabecera (primer ciclo fallido): si la PRIMERA lectura falla, la
-// cabecera NO imprime el sondeo cero — "no corriendo (sin archivo de lock)" —
+// cabecera NO imprime el sondeo cero — "not running (sin archivo de lock)" —
 // sino el diagnóstico REAL del sondeo del mismo ciclo ("vivo").
-func TestLivePrimerCicloFallidoCabeceraFresca(t *testing.T) {
+func TestLiveFirstFailedCycleFreshHeader(t *testing.T) {
 	ctx := context.Background()
 	ps := tmpPathSet(t)
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var buf bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: io.Discard, errw: io.Discard, now: ck.Now,
@@ -673,20 +673,20 @@ func TestLivePrimerCicloFallidoCabeceraFresca(t *testing.T) {
 	if err := os.Remove(ps.Buffer); err != nil {
 		t.Fatal(err)
 	}
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatalf("una lectura fallida no debe matar la vista: %v", err)
 	}
 	frame := buf.String()
-	if strings.Contains(frame, "sin archivo de lock") {
+	if strings.Contains(frame, "no lock file") {
 		t.Fatalf("la cabecera imprimió el sondeo cero en el primer ciclo fallido: %q", frame)
 	}
-	if !strings.Contains(frame, "daemon: vivo") {
+	if !strings.Contains(frame, "daemon: alive") {
 		t.Fatalf("la cabecera no refleja el sondeo concluyente del ciclo: %q", frame)
 	}
-	if !strings.Contains(frame, "sin datos en pantalla aún") {
+	if !strings.Contains(frame, "no data on screen yet") {
 		t.Fatalf("sin aviso de que aún no hay datos: %q", frame)
 	}
-	if !strings.Contains(frame, "(sin datos aún · Ctrl+C para salir)") {
+	if !strings.Contains(frame, "(no data yet · Ctrl+C to exit)") {
 		t.Fatalf("pie incorrecto sin datos previos: %q", frame)
 	}
 }
@@ -695,7 +695,7 @@ func TestLivePrimerCicloFallidoCabeceraFresca(t *testing.T) {
 
 // El --live es LECTOR puro: sin buffer NO dispara el barrido frío del
 // one-shot — error claro pidiendo `scout watch` y NADA escrito.
-func TestLiveSinBufferNoEscanear(t *testing.T) {
+func TestLiveNoBufferNoScan(t *testing.T) {
 	ps := tmpPathSet(t) // sin buffer, sin nada
 	_, _, err := runStatusLive(context.Background(), ps, defaultCfg(), StatusOptions{}, 2*time.Second, os.Stdout, io.Discard)
 	if err == nil {

@@ -1,27 +1,27 @@
 package resbudget
 
-// Medición del presupuesto de recursos (§9.4, R9, paso 6 §12):
+// Resource-budget measurement (§9.4, R9, step 6 §12):
 //
-//   - RSS y CPU con gopsutil v4, en las tres plataformas (Windows:
-//     GetProcessMemoryInfo/Toolhelp32 vía gopsutil; macOS: ru_maxrss/sysctl;
-//     Linux: /proc). Sin cgo. Sampler mide el PROPIO proceso (doctor, §7);
-//     ChildSampler mide un SUBPROCESO — el TestResourceBudget mide el
-//     BINARIO REAL `scout` (child) porque el presupuesto del diseño es
-//     del daemon, no del binario de test que lo invoca.
-//   - Aserción DUAL (R9): el margen RELATIVO contra una línea base medida en
-//     el MISMO runner (el mismo binario real sobre un árbol MINIMAL —
-//     comparable en forma; el árbol vacío del §9.4 se registra como
-//     referencia) es la aserción primaria; los capes ABSOLUTOS configurables
-//     son la red de seguridad que impide que una línea base débil oculte una
-//     regresión (R9). Hay DOS capes de RSS con nombre distinto (T4): el
-//     residente `rss_max_mb` (50 MB, intacto) y el propio del one-shot en
-//     frío `rss_once_max_mb` (46 MB, fijado con el pico medido a escala
-//     completa); CPU < 1 % reposo / < 2 % tormenta.
-//   - Los capes y el margen viven en config (resbudget.*, §7) y se pueden
-//     pisar por env para iterar: NUNCA hardcoded en el test.
+//   - RSS and CPU with gopsutil v4, on the three platforms (Windows:
+//     GetProcessMemoryInfo/Toolhelp32 via gopsutil; macOS: ru_maxrss/sysctl;
+//     Linux: /proc). No cgo. Sampler measures the process ITSELF (doctor, §7);
+//     ChildSampler measures a SUBPROCESS — TestResourceBudget measures the
+//     REAL `scout` binary (child) because the design budget belongs to the
+//     daemon, not to the test binary that invokes it.
+//   - DUAL assertion (R9): the RELATIVE margin against a baseline measured on
+//     the SAME runner (measured ≤ Margin × Base on the same real binary over a
+//     MINIMAL tree — comparable in shape; the empty tree of §9.4 is recorded as
+//     a reference) is the primary assertion; the configurable ABSOLUTE caps are
+//     the safety net that keeps a weak baseline from hiding a regression (R9).
+//     There are TWO RSS caps with distinct names (T4): the resident
+//     `rss_max_mb` (50 MB, untouched) and the cold one-shot's own
+//     `rss_once_max_mb` (46 MB, set from the peak measured at full scale);
+//     CPU < 1 % idle / < 2 % storm.
+//   - The caps and the margin live in config (resbudget.*, §7) and can be
+//     overridden by env to iterate: NEVER hardcoded in the test.
 //
-// El test de escenarios (TestResourceBudget) vive en resbudget_test.go; este
-// archivo es la librería de medición sin dependencia de testing.
+// The scenario test (TestResourceBudget) lives in resbudget_test.go; this file
+// is the measurement library with no testing dependency.
 
 import (
 	"fmt"
@@ -35,32 +35,33 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
-// Caps son los capes absolutos (red de seguridad) y el margen relativo
-// (aserción primaria) del presupuesto (§9.4, R9). Los defaults del diseño
-// viven en internal/config (ResbudgetConfig); env los puede pisar.
+// Caps are the absolute caps (safety net) and the relative margin (primary
+// assertion) of the budget (§9.4, R9). The design defaults live in
+// internal/config (ResbudgetConfig); env can override them.
 type Caps struct {
-	RSSMaxMB float64 // RSS pico RESIDENTE < 50 MB (resbudget.rss_max_mb; intacto)
-	// RSSOnceMaxMB: cap PROPIO del one-shot en frío (resbudget.rss_once_max_mb,
-	// §9.4/T4) — un proceso que escanea el árbol completo una vez y muere. Se
-	// fijó con el pico MEDIDO a escala completa + ~7 % de margen; separado del
-	// residente para no diluir su red de seguridad.
+	RSSMaxMB float64 // resident peak RSS < 50 MB (resbudget.rss_max_mb; untouched)
+	// RSSOnceMaxMB: the cap of the cold one-shot itself
+	// (resbudget.rss_once_max_mb, §9.4/T4) — a process that scans the whole
+	// tree once and dies. It was set from the peak MEASURED at full scale +
+	// ~7 % of margin; kept apart from the resident one so it does not dilute
+	// that safety net.
 	RSSOnceMaxMB    float64
-	CPUIdlePercent  float64 // CPU < 1 % de un núcleo en reposo (resbudget.cpu_idle_percent)
-	CPUStormPercent float64 // CPU < 2 % bajo tormenta de eventos (resbudget.cpu_storm_percent)
-	RSSMargin       float64 // margen relativo contra línea base (resbudget.rss_margin, default 1.25)
-	// CPUMarginPoints: margen ADITIVO de CPU en puntos porcentuales sobre la
-	// línea base del mismo runner ("CPU promedio ≤ base + margen", §9.4;
-	// resbudget.cpu_margin_points, default 0.5). El chequeo relativo de CPU
-	// solo aplica si la base es significativa (≥ CPUBaseWeakPercent):
-	// una base casi nula haría el margen relativo ruidoso — el cap absoluto
-	// es quien cubre ese caso (R9).
+	CPUIdlePercent  float64 // CPU < 1 % of a core while idle (resbudget.cpu_idle_percent)
+	CPUStormPercent float64 // CPU < 2 % under an event storm (resbudget.cpu_storm_percent)
+	RSSMargin       float64 // relative margin against the baseline (resbudget.rss_margin, default 1.25)
+	// CPUMarginPoints: ADDITIVE CPU margin in percentage points over the
+	// baseline of the same runner ("average CPU ≤ base + margin", §9.4;
+	// resbudget.cpu_margin_points, default 0.5). The relative CPU check only
+	// applies when the baseline is significant (≥ CPUBaseWeakPercent): a
+	// near-zero baseline would make the relative margin noisy — the absolute
+	// cap is what covers that case (R9).
 	CPUMarginPoints    float64
-	CPUBaseWeakPercent float64 // base de CPU bajo la cual el relativo se salta (R9)
+	CPUBaseWeakPercent float64 // baseline below which the relative check is skipped (R9)
 }
 
-// envOverride aplica un override de env sobre un valor si está definido y
-// parseable (una env basura se ignora con aviso del caller; los caps reales
-// viven en config).
+// envOverride applies an env override over a value when it is defined and
+// parseable (a garbage env is ignored with a warning from the caller; the real
+// caps live in config).
 func envOverride(name string, current float64) (float64, bool) {
 	raw, ok := os.LookupEnv(name)
 	if !ok || strings.TrimSpace(raw) == "" {
@@ -73,8 +74,8 @@ func envOverride(name string, current float64) (float64, bool) {
 	return v, true
 }
 
-// CapsFromEnv devuelve los caps con overrides de env (iteración local y
-// ajuste por runner sin recompilar; la fuente primaria sigue siendo config).
+// CapsFromEnv returns the caps with env overrides (local iteration and
+// per-runner tuning without recompiling; config stays the primary source).
 func CapsFromEnv(base Caps) (Caps, []string) {
 	out := base
 	var applied []string
@@ -99,29 +100,31 @@ func CapsFromEnv(base Caps) (Caps, []string) {
 }
 
 // ---------------------------------------------------------------------------
-// Sampler: RSS pico del proceso propio (+ opción de incluir hijos en CPU).
+// Sampler: peak RSS of the process itself (+ the option to include children in
+// the CPU figure).
 
-// Sampler muestrea el RSS y la CPU del PROPIO proceso (Windows:
-// GetProcessMemoryInfo vía gopsutil; macOS: ru_maxrss; Linux: VmHWM/VmRSS de
-// /proc) — lo que doctor (§7) reporta como presupuesto de recursos. El peak
-// se acumula entre Start y Stop; ResetPeak lo re-ancla al RSS actual. Para
-// medir el BINARIO REAL como subproceso (TestResourceBudget) usa ChildSampler.
+// Sampler samples the RSS and CPU of the process ITSELF (Windows:
+// GetProcessMemoryInfo via gopsutil; macOS: ru_maxrss; Linux: VmHWM/VmRSS from
+// /proc) — what doctor (§7) reports as the resource budget. The peak
+// accumulates between Start and Stop; ResetPeak re-anchors it to the current
+// RSS. To measure the REAL binary as a subprocess (TestResourceBudget) use
+// ChildSampler.
 type Sampler struct {
 	p *process.Process
 
 	mu   sync.Mutex
-	peak float64 // MB del proceso propio
+	peak float64 // MB of the process itself
 
 	stop     chan struct{}
 	stopped  chan struct{}
 	stopOnce sync.Once
 }
 
-// NewSampler construye el sampler del proceso propio.
+// NewSampler builds the sampler of the process itself.
 func NewSampler() (*Sampler, error) {
 	p, err := process.NewProcess(int32(os.Getpid()))
 	if err != nil {
-		return nil, fmt.Errorf("resbudget: proceso propio: %w", err)
+		return nil, fmt.Errorf("resbudget: own process: %w", err)
 	}
 	return &Sampler{
 		p:       p,
@@ -130,7 +133,7 @@ func NewSampler() (*Sampler, error) {
 	}, nil
 }
 
-// RSSMB lee el RSS actual del proceso propio en MB.
+// RSSMB reads the current RSS of the process itself, in MB.
 func (s *Sampler) RSSMB() (float64, error) {
 	mem, err := s.p.MemoryInfo()
 	if err != nil {
@@ -139,7 +142,7 @@ func (s *Sampler) RSSMB() (float64, error) {
 	return float64(mem.RSS) / (1 << 20), nil
 }
 
-// Start lanza el muestreo de RSS pico cada interval (goroutine interna).
+// Start launches the peak-RSS sampling every interval (internal goroutine).
 func (s *Sampler) Start(interval time.Duration) {
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
@@ -165,15 +168,16 @@ func (s *Sampler) Start(interval time.Duration) {
 	}()
 }
 
-// PeakRSSMB devuelve el máximo RSS observado desde el arranque/último reset.
+// PeakRSSMB returns the highest RSS seen since startup/the last reset.
 func (s *Sampler) PeakRSSMB() float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.peak
 }
 
-// ResetPeak re-ancla el peak al RSS actual (para aislar el peak de UN
-// escenario). También hace una lectura inmediata para no depender del tick.
+// ResetPeak re-anchors the peak to the current RSS (to isolate the peak of ONE
+// scenario). It also takes an immediate reading so it does not depend on the
+// tick.
 func (s *Sampler) ResetPeak() {
 	if rss, err := s.RSSMB(); err == nil {
 		s.mu.Lock()
@@ -182,25 +186,26 @@ func (s *Sampler) ResetPeak() {
 	}
 }
 
-// Stop detiene el muestreo (idempotente).
+// Stop stops the sampling (idempotent).
 func (s *Sampler) Stop() {
 	s.stopOnce.Do(func() { close(s.stop) })
 	<-s.stopped
 }
 
 // ---------------------------------------------------------------------------
-// ChildSampler: medición de un SUBPROCESO (el binario real de scout).
+// ChildSampler: measurement of a SUBPROCESS (the real scout binary).
 
-// ChildSampler mide RSS pico y CPU acumulada de UN proceso hijo (el binario
-// real `scout`, p. ej. `watch --once` o el daemon residente): el
-// presupuesto §9.4 es del daemon, no del binario de test que lo invoca.
+// ChildSampler measures the peak RSS and the accumulated CPU of ONE child
+// process (the real `scout` binary, e.g. `watch --once` or the resident
+// daemon): the §9.4 budget belongs to the daemon, not to the test binary that
+// invokes it.
 type ChildSampler struct {
 	p        *process.Process
 	interval time.Duration
 
 	mu      sync.Mutex
-	peak    float64 // MB del hijo (RSS)
-	accCPU  float64 // segundos de CPU acumulados por deltas observados
+	peak    float64 // MB of the child (RSS)
+	accCPU  float64 // seconds of CPU accumulated from observed deltas
 	cpuPrev float64
 	wall0   time.Time
 
@@ -208,19 +213,19 @@ type ChildSampler struct {
 	stopped chan struct{}
 }
 
-// NewChildSampler se ancla a un pid vivo.
+// NewChildSampler anchors to a live pid.
 func NewChildSampler(pid int) (*ChildSampler, error) {
 	p, err := process.NewProcess(int32(pid))
 	if err != nil {
-		return nil, fmt.Errorf("resbudget: hijo pid %d: %w", pid, err)
+		return nil, fmt.Errorf("resbudget: child pid %d: %w", pid, err)
 	}
 	return &ChildSampler{p: p, stop: make(chan struct{}), stopped: make(chan struct{})}, nil
 }
 
-// Start lanza el muestreo (RSS pico + CPU por deltas de Times) hasta Stop o
-// muerte del hijo (las lecturas fallidas tras la salida se ignoran: el
-// residual de CPU del último intervalo es desprecable). UNA lectura
-// inmediata: un hijo one-shot puede morir antes del primer tick.
+// Start launches the sampling (peak RSS + CPU from Times deltas) until Stop or
+// the child's death (failed reads after the exit are ignored: the residual CPU
+// of the last interval is negligible). ONE immediate reading: a one-shot child
+// can die before the first tick.
 func (c *ChildSampler) Start(interval time.Duration) {
 	if interval <= 0 {
 		interval = 200 * time.Millisecond
@@ -228,8 +233,8 @@ func (c *ChildSampler) Start(interval time.Duration) {
 	c.interval = interval
 	c.mu.Lock()
 	c.wall0 = time.Now()
-	// Lecturas inmediatas (10 ms × 3): un hijo one-shot puede morir antes
-	// del primer tick y dejar peak=0.
+	// Immediate readings (10 ms × 3): a one-shot child can die before the
+	// first tick and leave peak=0.
 	for i := 0; i < 3; i++ {
 		if mem, err := c.p.MemoryInfo(); err == nil {
 			if rss := float64(mem.RSS) / (1 << 20); rss > c.peak {
@@ -269,24 +274,24 @@ func (c *ChildSampler) Start(interval time.Duration) {
 	}()
 }
 
-// PeakRSSMB: RSS máximo observado del hijo.
+// PeakRSSMB: highest RSS observed for the child.
 func (c *ChildSampler) PeakRSSMB() float64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.peak
 }
 
-// RSSMB lee el RSS actual del hijo (debe estar vivo).
+// RSSMB reads the child's current RSS (it must be alive).
 func (c *ChildSampler) RSSMB() (float64, error) {
 	mem, err := c.p.MemoryInfo()
 	if err != nil {
-		return 0, fmt.Errorf("resbudget: MemoryInfo del hijo: %w", err)
+		return 0, fmt.Errorf("resbudget: child MemoryInfo: %w", err)
 	}
 	return float64(mem.RSS) / (1 << 20), nil
 }
 
-// CPUAverage devuelve el promedio de CPU % de un núcleo del hijo desde Start
-// (Δ CPU acumulado por deltas / segundos de pared × 100).
+// CPUAverage returns the child's average CPU % of a core since Start
+// (accumulated CPU from deltas / wall seconds × 100).
 func (c *ChildSampler) CPUAverage() float64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -297,7 +302,7 @@ func (c *ChildSampler) CPUAverage() float64 {
 	return c.accCPU / wall * 100
 }
 
-// Stop detiene el muestreo (idempotente).
+// Stop stops the sampling (idempotent).
 func (c *ChildSampler) Stop() {
 	select {
 	case <-c.stop:
@@ -307,67 +312,67 @@ func (c *ChildSampler) Stop() {
 	<-c.stopped
 }
 
-// CPUMark es el inicio de una VENTANA de CPU del hijo (los escenarios de
-// reposo/tormenta miden SOLO su ventana: el primer ciclo del residente es
-// trabajo real y no debe inflar el reposo).
+// CPUMark is the start of a CPU WINDOW of the child (the idle/storm scenarios
+// measure ONLY their own window: the resident's first cycle is real work and
+// must not inflate the idle figure).
 type CPUMark struct {
 	cpu0  float64
 	wall0 time.Time
 	valid bool
 }
 
-// CPUMark toma la lectura de Times del hijo (vivo).
+// CPUMark takes the child's Times reading (alive).
 func (c *ChildSampler) CPUMark() (CPUMark, error) {
 	t, err := c.p.Times()
 	if err != nil {
-		return CPUMark{}, fmt.Errorf("resbudget: Times del hijo: %w", err)
+		return CPUMark{}, fmt.Errorf("resbudget: child Times: %w", err)
 	}
 	return CPUMark{cpu0: t.Total(), wall0: time.Now(), valid: true}, nil
 }
 
-// CPUWindowAvg devuelve el promedio de CPU % de un núcleo de la ventana desde
-// el mark (Δ Times / Δ pared × 100). El hijo debe seguir vivo.
+// CPUWindowAvg returns the average CPU % of a core of the window since the
+// mark (Δ Times / Δ wall × 100). The child must still be alive.
 func (c *ChildSampler) CPUWindowAvg(m CPUMark) (float64, error) {
 	if !m.valid {
-		return 0, fmt.Errorf("resbudget: marca de CPU inválida")
+		return 0, fmt.Errorf("resbudget: invalid CPU mark")
 	}
 	t, err := c.p.Times()
 	if err != nil {
-		return 0, fmt.Errorf("resbudget: Times del hijo: %w", err)
+		return 0, fmt.Errorf("resbudget: child Times: %w", err)
 	}
 	wall := time.Since(m.wall0).Seconds()
 	if wall <= 0 {
-		return 0, fmt.Errorf("resbudget: ventana de CPU no positiva")
+		return 0, fmt.Errorf("resbudget: non-positive CPU window")
 	}
 	return (t.Total() - m.cpu0) / wall * 100, nil
 }
 
 // ---------------------------------------------------------------------------
-// Aserción DUAL (§9.4, R9).
+// DUAL assertion (§9.4, R9).
 
-// Assertion es una medición a validar con aserción DUAL:
-//   - PRIMARIA: margen relativo contra la línea base del MISMO runner
-//     (medido ≤ Margin × Base) — solo si Base > 0 y Margin > 0;
-//   - RED DE SEGURIDAD: cap absoluto (medido < Cap) — solo si Cap > 0.
+// Assertion is a measurement to validate with a DUAL assertion:
+//   - PRIMARY: the relative margin against the baseline of the SAME runner
+//     (measured ≤ Margin × Base) — only when Base > 0 and Margin > 0;
+//   - SAFETY NET: the absolute cap (measured < Cap) — only when Cap > 0.
 //
-// R9: una línea base débil puede ocultar una regresión → el cap absoluto
-// SIEMPRE aplica; una base anómala (runner lento) no dispara falsos positivos
-// del cap: BaseWeak lo marca y el fallo explica la política.
+// R9: a weak baseline can hide a regression → the absolute cap ALWAYS applies;
+// an anomalous baseline (slow runner) must not cause false positives of the
+// cap: BaseWeak flags it and the failure explains the policy.
 type Assertion struct {
-	Scenario string  // p. ej. "escenario A: one-shot sobre árbol grande"
-	Metric   string  // p. ej. "rss_peak_mb" | "cpu_avg_percent"
+	Scenario string  // e.g. "scenario A: one-shot over a large tree"
+	Metric   string  // e.g. "rss_peak_mb" | "cpu_avg_percent"
 	Unit     string  // "MB" | "%"
-	Measured float64 // valor medido
-	Base     float64 // línea base del mismo runner (0 = no hay base)
-	Margin   float64 // margen relativo MULTIPLICATIVO (0 = sin chequeo): ≤ Margin × Base
-	// MarginPoints: margen ADITIVO en puntos (CPU §9.4: "≤ base + margen").
-	// Solo uno de Margin/MarginPoints debe ser > 0 por aserción.
+	Measured float64 // measured value
+	Base     float64 // baseline of the same runner (0 = no baseline)
+	Margin   float64 // MULTIPLICATIVE relative margin (0 = no check): ≤ Margin × Base
+	// MarginPoints: ADDITIVE margin in points (CPU §9.4: "≤ base + margin").
+	// Only one of Margin/MarginPoints should be > 0 per assertion.
 	MarginPoints float64
-	Cap          float64 // cap absoluto (0 = sin cap)
-	BaseWeak     bool    // R9: base demasiado débil para el chequeo relativo
+	Cap          float64 // absolute cap (0 = no cap)
+	BaseWeak     bool    // R9: baseline too weak for the relative check
 }
 
-// relativeExceeded evalúa el chequeo relativo (multiplicativo o aditivo).
+// relativeExceeded evaluates the relative check (multiplicative or additive).
 func (a Assertion) relativeExceeded() (bool, float64) {
 	if a.BaseWeak || a.Base <= 0 {
 		return false, 0
@@ -381,27 +386,27 @@ func (a Assertion) relativeExceeded() (bool, float64) {
 	return false, 0
 }
 
-// Violations devuelve las aserciones rotas con salida ACCIONABLE: QUÉ
-// presupuesto se rompió, cuánto se midió, cuál era la línea base y el cap, y
-// qué clave de config/env ajusta la política (§9.4: el test falla explicando,
-// no solo fallando).
+// Violations returns the broken assertions with ACTIONABLE output: WHICH
+// budget broke, how much was measured, what the baseline and the cap were, and
+// which config/env key tunes the policy (§9.4: the test fails explaining, not
+// just failing).
 func (a Assertion) Violations() []string {
 	var out []string
-	ctx := fmt.Sprintf("[%s / %s] medido %.2f %s", a.Scenario, a.Metric, a.Measured, a.Unit)
-	if excedido, limite := a.relativeExceeded(); excedido {
-		modo := fmt.Sprintf("× %.2f", a.Margin)
+	ctx := fmt.Sprintf("[%s / %s] measured %.2f %s", a.Scenario, a.Metric, a.Measured, a.Unit)
+	if exceeded, limit := a.relativeExceeded(); exceeded {
+		mode := fmt.Sprintf("× %.2f", a.Margin)
 		if a.MarginPoints > 0 {
-			modo = fmt.Sprintf("+ %.2f", a.MarginPoints)
+			mode = fmt.Sprintf("+ %.2f", a.MarginPoints)
 		}
 		out = append(out, fmt.Sprintf(
-			"%s — margen RELATIVO EXCEDIDO (R9): %.2f %s > base %.2f %s %s = %.2f %s. "+
-				"Línea base del mismo runner; política: config resbudget.* (env SCOUT_RSS_MARGIN|SCOUT_CPU_MARGIN_PTS)",
-			ctx, a.Measured, a.Unit, a.Base, a.Unit, modo, limite, a.Unit))
+			"%s — RELATIVE MARGIN EXCEEDED (R9): %.2f %s > base %.2f %s %s = %.2f %s. "+
+				"Baseline of the same runner; policy: config resbudget.* (env SCOUT_RSS_MARGIN|SCOUT_CPU_MARGIN_PTS)",
+			ctx, a.Measured, a.Unit, a.Base, a.Unit, mode, limit, a.Unit))
 	}
 	if a.Cap > 0 && a.Measured >= a.Cap {
 		out = append(out, fmt.Sprintf(
-			"%s — CAP ABSOLUTO EXCEDIDO (red de seguridad, R9): %.2f %s >= %.2f %s. "+
-				"Política: config resbudget.* / env SCOUT_RSS_CAP_MB|SCOUT_CPU_REST_CAP|SCOUT_CPU_STORM_CAP",
+			"%s — ABSOLUTE CAP EXCEEDED (safety net, R9): %.2f %s >= %.2f %s. "+
+				"Policy: config resbudget.* / env SCOUT_RSS_CAP_MB|SCOUT_CPU_REST_CAP|SCOUT_CPU_STORM_CAP",
 			ctx, a.Measured, a.Unit, a.Cap, a.Unit))
 	}
 	if len(out) == 0 && a.Base > 0 {
@@ -411,16 +416,16 @@ func (a Assertion) Violations() []string {
 	return out
 }
 
-// Violated informa si alguna aserción está rota.
+// Violated reports whether any assertion is broken.
 func (a Assertion) Violated() bool {
-	if excedido, _ := a.relativeExceeded(); excedido {
+	if exceeded, _ := a.relativeExceeded(); exceeded {
 		return true
 	}
 	return a.Cap > 0 && a.Measured >= a.Cap
 }
 
-// RSSTrend resume una secuencia de lecturas de RSS (corrida larga, §9.4:
-// sin fuga — tendencia no creciente): primera, última y delta última-primera.
+// RSSTrend summarizes a sequence of RSS readings (long run, §9.4: no leak — a
+// non-increasing trend): first, last and last-minus-first delta.
 func RSSTrend(samples []float64) (first, last, deltaMB float64) {
 	if len(samples) == 0 {
 		return 0, 0, 0
@@ -429,7 +434,7 @@ func RSSTrend(samples []float64) (first, last, deltaMB float64) {
 	return first, last, last - first
 }
 
-// PlatformString identifica el runner en el log de CI (R9: comparabilidad).
+// PlatformString identifies the runner in the CI log (R9: comparability).
 func PlatformString() string {
 	return runtime.GOOS + "/" + runtime.GOARCH
 }

@@ -14,8 +14,8 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-// mkTree crea root/<slug>/<uuid>.jsonl (layout claude-code, D9: el watcher
-// vigila root y dirs de slug, nunca archivos individuales).
+// mkTree creates root/<slug>/<uuid>.jsonl (claude-code layout, D9: the watcher
+// watches root and slug dirs, never individual files).
 func mkTree(t *testing.T, root, slug, uuid string) string {
 	t.Helper()
 	dir := filepath.Join(root, slug)
@@ -37,7 +37,7 @@ func sqliteRoot(dir string) []Root {
 	return []Root{{Dir: dir, Harness: "opencode", Strategy: "sqlite_table_scan"}}
 }
 
-// waitForEvent consume Events() hasta encontrar uno que matchee (o timeout).
+// waitForEvent consumes Events() until it finds a matching event (or times out).
 func waitForEvent(t *testing.T, w *Watcher, match func(Event) bool) Event {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
@@ -45,20 +45,20 @@ func waitForEvent(t *testing.T, w *Watcher, match func(Event) bool) Event {
 		select {
 		case ev, ok := <-w.Events():
 			if !ok {
-				t.Fatal("canal de eventos cerrado inesperadamente")
+				t.Fatal("event channel closed unexpectedly")
 			}
 			if match(ev) {
 				return ev
 			}
 		case <-deadline:
-			t.Fatal("timeout esperando evento (detección por eventos del FS falló)")
+			t.Fatal("timeout waiting for event (FS event detection failed)")
 		}
 	}
 }
 
-// TestDeteccionPorEventos: creación y crecimiento detectados por eventos del
-// FS del OS (RDCW Windows — recursivo nativo; inotify/kqueue tras la
-// promoción del dir de slug al hot set). Corre en las 3 plataformas (§9.3).
+// TestDeteccionPorEventos: creation and growth detected through OS FS events
+// (RDCW Windows — natively recursive; inotify/kqueue after the slug dir is
+// promoted to the hot set). Runs on all 3 platforms (§9.3).
 func TestDeteccionPorEventos(t *testing.T) {
 	root := t.TempDir()
 	slug := mkTree(t, root, "-Users-dev-CLIENTES", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
@@ -72,15 +72,15 @@ func TestDeteccionPorEventos(t *testing.T) {
 	defer cancel()
 	w.Start(ctx)
 
-	// La reconciliación promueve el dir de slug existente al hot set (en
-	// Windows el root RDCW ya es recursivo; en POSIX el dir de slug debe
-	// estar vigilado para ver crecer el transcript).
+	// Reconciliation promotes the existing slug dir to the hot set (on
+	// Windows the RDCW root is already recursive; on POSIX the slug dir
+	// must be watched to see the transcript grow).
 	w.Reconcile(time.Now())
 	if got := w.HotSet(); len(got) != 1 {
-		t.Fatalf("hot set = %v, want el dir de slug promovido", got)
+		t.Fatalf("hot set = %v, want the promoted slug dir", got)
 	}
 
-	// Crecimiento del transcript (append) → evento por eventos del FS.
+	// Transcript growth (append) → event from FS events.
 	f := filepath.Join(slug, "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl")
 	fh, err := os.OpenFile(f, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -93,20 +93,20 @@ func TestDeteccionPorEventos(t *testing.T) {
 	fh.Close()
 	ev := waitForEvent(t, w, func(e Event) bool { return e.Kind == OpWrite || e.Kind == OpCreate })
 	if ev.Root != root {
-		t.Errorf("evento root = %q, want %q", ev.Root, root)
+		t.Errorf("event root = %q, want %q", ev.Root, root)
 	}
 	if !strings.Contains(ev.Rel, "a1b2c3d4") && ev.Rel != "" {
-		// D9: el watcher reporta el objetivo (dir de slug), nunca el archivo
-		// individual; en el root recursivo de Windows el objetivo es el slug.
-		t.Logf("evento rel = %q (el objetivo puede ser el dir de slug o el root)", ev.Rel)
+		// D9: the watcher reports the target (slug dir), never the individual
+		// file; in the recursive Windows root, the target is the slug.
+		t.Logf("event rel = %q (the target may be the slug dir or the root)", ev.Rel)
 	}
 
-	// Fuente nueva (dir de slug nuevo bajo el root) → OpCreate con promoción
-	// inmediata del hot set (R11).
+	// New source (new slug dir under the root) → OpCreate with immediate
+	// promotion to the hot set (R11).
 	mkTree(t, root, "-Users-dev-CLIENTES-2", "b2c3d4e5-f6a7-4b2c-9d3e-4f5a6b7c8d9e")
 	waitForEvent(t, w, func(e Event) bool { return e.Kind == OpCreate && strings.Contains(e.Rel, "CLIENTES-2") })
 	if got := w.HotSet(); len(got) != 2 {
-		t.Fatalf("hot set tras fuente nueva = %v, want 2 (promoción inmediata, R11)", got)
+		t.Fatalf("hot set after new source = %v, want 2 (immediate promotion, R11)", got)
 	}
 }
 
@@ -175,13 +175,13 @@ func TestEventoInformaElArchivoAfectado(t *testing.T) {
 	}
 }
 
-// TestEventoDirAnidadoReduceAlTarget (regresión R1): un dir ANIDADO bajo un
-// root de jsonl (p. ej. <uuid>/subagents de claude-code, con el transcript del
-// subagente YA dentro) se emite con el rel del dir de PRIMER nivel (targetOf),
-// jamás el rel completo. Si se emitiera "<uuid>/subagents", el daemon lo
-// escanearía como dir de slug y crearía la fuente fantasma
-// hash("subagents")/… (doble conteo de subagentes). El dir anidado SÍ queda
-// vigilado en el hot set (cierra el hueco POSIX de dirs anidados, R11/D2).
+// TestEventoDirAnidadoReduceAlTarget (R1 regression): a NESTED dir under a
+// jsonl root (e.g. claude-code's <uuid>/subagents, with the subagent
+// transcript ALREADY inside) is emitted with the FIRST-level dir's rel
+// (targetOf), never the full rel. If "<uuid>/subagents" were emitted, the
+// daemon would scan it as a slug dir and create the phantom source
+// hash("subagents")/… (double-counting subagents). The nested dir IS
+// watched in the hot set (closes the POSIX nested-dir gap, R11/D2).
 func TestEventoDirAnidadoReduceAlTarget(t *testing.T) {
 	root := t.TempDir()
 	slug := mkTree(t, root, "proyecto", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
@@ -190,8 +190,8 @@ func TestEventoDirAnidadoReduceAlTarget(t *testing.T) {
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// El subagente YA existe dentro del dir anidado (escenario real: los
-	// subagentes aparecen a mitad de sesión).
+	// The subagent ALREADY exists inside the nested dir (real scenario:
+	// subagents appear halfway through a session).
 	if err := os.WriteFile(filepath.Join(nested, "agent-2c8e4d55.jsonl"), []byte("{\"type\":\"assistant\"}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -205,22 +205,22 @@ func TestEventoDirAnidadoReduceAlTarget(t *testing.T) {
 	defer cancel()
 	w.Start(ctx)
 
-	// Evento del FS cuyo path es el DIR anidado (create/attrib sobre
-	// <uuid>/subagents): exactamente la señal del bug.
+	// FS event whose path is the NESTED dir (create/attrib on
+	// <uuid>/subagents): exactly the bug's signal.
 	w.onFSEvent(fsnotify.Event{Name: nested, Op: fsnotify.Create})
 	ev := waitForEvent(t, w, func(e Event) bool { return e.Kind == OpCreate })
 	if ev.Root != root {
-		t.Errorf("evento root = %q, want %q", ev.Root, root)
+		t.Errorf("event root = %q, want %q", ev.Root, root)
 	}
 	if ev.Rel != "proyecto" {
-		t.Fatalf("evento rel = %q, want el dir de PRIMER nivel %q (sin fantasma hash(\"subagents\"))", ev.Rel, "proyecto")
+		t.Fatalf("event rel = %q, want the FIRST-level dir %q (no hash(\"subagents\") ghost)", ev.Rel, "proyecto")
 	}
-	// El dir anidado quedó vigilado (hueco POSIX cubierto, R11/D2).
+	// The nested dir remained watched (POSIX gap covered, R11/D2).
 	if hot := w.HotSet(); !slices.Contains(hot, nested) {
-		t.Fatalf("hot set = %v, want %q vigilado", hot, nested)
+		t.Fatalf("hot set = %v, want %q watched", hot, nested)
 	}
 
-	// Un dir de PRIMER nivel nuevo (slug real) sigue emitiéndose como target.
+	// A new FIRST-level dir (a real slug) is still emitted as the target.
 	otro := filepath.Join(root, "proyecto-2")
 	if err := os.MkdirAll(otro, 0o755); err != nil {
 		t.Fatal(err)
@@ -228,12 +228,12 @@ func TestEventoDirAnidadoReduceAlTarget(t *testing.T) {
 	w.onFSEvent(fsnotify.Event{Name: otro, Op: fsnotify.Create})
 	ev = waitForEvent(t, w, func(e Event) bool { return e.Kind == OpCreate && e.Rel == "proyecto-2" })
 	if ev.Root != root {
-		t.Errorf("evento root = %q, want %q", ev.Root, root)
+		t.Errorf("event root = %q, want %q", ev.Root, root)
 	}
 }
 
-// TestReconciliacionDetectaActividadYPromueve: la reconciliación lenta cubre
-// los dirs fríos (R11: detección diferida) y promueve al hot set.
+// TestReconciliacionDetectaActividadYPromueve: slow reconciliation covers
+// cold dirs (R11: delayed detection) and promotes them to the hot set.
 func TestReconciliacionDetectaActividadYPromueve(t *testing.T) {
 	root := t.TempDir()
 	mkTree(t, root, "slug-a", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
@@ -244,30 +244,30 @@ func TestReconciliacionDetectaActividadYPromueve(t *testing.T) {
 	}
 	defer w.Close()
 
-	// Dir frío (sin vigilancia aún): la reconciliación lo descubre y promueve.
+	// Cold dir (not yet watched): reconciliation discovers and promotes it.
 	evs := w.Reconcile(time.Now())
 	if len(evs) != 1 || evs[0].Kind != OpReconcile {
-		t.Fatalf("eventos de reconciliación = %+v, want 1 OpReconcile", evs)
+		t.Fatalf("reconciliation events = %+v, want 1 OpReconcile", evs)
 	}
 	if len(w.HotSet()) != 1 {
 		t.Fatalf("hot set = %v, want 1", w.HotSet())
 	}
-	// Segunda pasada sin actividad nueva: cero eventos nuevos (barato).
+	// Second pass without new activity: zero new events (cheap).
 	if evs := w.Reconcile(time.Now()); len(evs) != 0 {
-		t.Fatalf("reconciliación sin cambios produjo %+v, want 0", evs)
+		t.Fatalf("reconciliation without changes produced %+v, want 0", evs)
 	}
-	// Actividad nueva → evento (y promoción ya activa).
+	// New activity → event (and promotion is already active).
 	f := filepath.Join(root, "slug-a", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl")
 	if err := os.WriteFile(f, []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if evs := w.Reconcile(time.Now()); len(evs) != 1 {
-		t.Fatalf("reconciliación con actividad nueva = %+v, want 1", evs)
+		t.Fatalf("reconciliation with new activity = %+v, want 1", evs)
 	}
 }
 
-// TestDemocionDelHotSet: un objetivo frío (> hot_window sin actividad) sale
-// del hot set; el root JAMÁS se demueve (descubre fuentes nuevas, D9).
+// TestDemocionDelHotSet: a cold target (> hot_window without activity) leaves
+// the hot set; the root is NEVER demoted (it discovers new sources, D9).
 func TestDemocionDelHotSet(t *testing.T) {
 	root := t.TempDir()
 	mkTree(t, root, "slug-a", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
@@ -282,24 +282,24 @@ func TestDemocionDelHotSet(t *testing.T) {
 	if len(w.HotSet()) != 1 {
 		t.Fatalf("hot set = %v, want 1", w.HotSet())
 	}
-	time.Sleep(250 * time.Millisecond) // > hot_window: el objetivo está frío
+	time.Sleep(250 * time.Millisecond) // > hot_window: the target is cold
 	w.Reconcile(time.Now())
 	if got := w.HotSet(); len(got) != 0 {
-		t.Fatalf("hot set tras democión = %v, want vacío (R11)", got)
+		t.Fatalf("hot set after demotion = %v, want empty (R11)", got)
 	}
-	// La actividad vuelve → re-promoción.
+	// Activity returns → re-promotion.
 	f := filepath.Join(root, "slug-a", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl")
 	if err := os.WriteFile(f, []byte("y\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	w.Reconcile(time.Now())
 	if len(w.HotSet()) != 1 {
-		t.Fatalf("hot set tras re-promoción = %v, want 1", w.HotSet())
+		t.Fatalf("hot set after re-promotion = %v, want 1", w.HotSet())
 	}
 }
 
-// TestTargetsPorEstrategia: jsonl → subdirs (dirs de slug); sqlite → el root
-// mismo (contiene el .db).
+// TestTargetsPorEstrategia: jsonl → subdirs (slug dirs); sqlite → the root
+// itself (it contains the .db).
 func TestTargetsPorEstrategia(t *testing.T) {
 	root := t.TempDir()
 	mkTree(t, root, "slug-a", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d")
@@ -314,8 +314,8 @@ func TestTargetsPorEstrategia(t *testing.T) {
 	}
 }
 
-// TestSqliteSidecarsComoLatido: el mtime del -wal cuenta como actividad
-// (O7: el WAL es el mejor latido; datos recientes pueden vivir SOLO en él).
+// TestSqliteSidecarsComoLatido: the -wal mtime counts as activity
+// (O7: the WAL is the best heartbeat; recent data may live ONLY in it).
 func TestSqliteSidecarsComoLatido(t *testing.T) {
 	root := t.TempDir()
 	w, err := New(Config{HotWindow: time.Minute, ReconcileEnabled: false}, sqliteRoot(root), nil)
@@ -333,14 +333,15 @@ func TestSqliteSidecarsComoLatido(t *testing.T) {
 	}
 	evs := w.Reconcile(time.Now())
 	if len(evs) != 1 {
-		t.Fatalf("reconciliación con .db/-wal = %+v, want 1", evs)
+		t.Fatalf("reconciliation with .db/-wal = %+v, want 1", evs)
 	}
-	// Sin sidecars no habría error: la actividad es del root mismo (st mtime).
+	// Without sidecars there would be no error: the activity comes from the
+	// root itself (st mtime).
 }
 
-// TestNOFILEPorPlataforma: POSIX reporta soft/hard y sube soft→hard (R3);
-// Windows reporta N/A. La verificación obligatoria del runner macOS (§9.3,
-// fixture de 1000 sesiones) queda marcada como pendiente de CI mac.
+// TestNOFILEPorPlataforma: POSIX reports soft/hard and raises soft→hard (R3);
+// Windows reports N/A. The mandatory macOS runner verification (§9.3,
+// 1000-session fixture) remains pending mac CI.
 func TestNOFILEPorPlataforma(t *testing.T) {
 	root := t.TempDir()
 	w, err := New(Config{HotWindow: time.Minute, ReconcileEnabled: false}, jsonlRoot(root), nil)
@@ -352,46 +353,46 @@ func TestNOFILEPorPlataforma(t *testing.T) {
 	switch runtime.GOOS {
 	case "windows":
 		if !st.N_A {
-			t.Fatalf("Windows debe reportar N/A (RDCW no abre descriptor por archivo): %+v", st)
+			t.Fatalf("Windows must report N/A (RDCW does not open one descriptor per file): %+v", st)
 		}
 	default:
 		if st.Hard == 0 {
-			t.Fatalf("POSIX debe reportar el hard limit (§2.5): %+v", st)
+			t.Fatalf("POSIX must report the hard limit (§2.5): %+v", st)
 		}
 		if st.Err != nil {
-			t.Logf("RLIMIT_NOFILE no se pudo subir en este runner (R3 degradación explícita): %v", st.Err)
+			t.Logf("RLIMIT_NOFILE could not be raised on this runner (R3 explicit degradation): %v", st.Err)
 		}
 	}
 }
 
-// TestProberNoFalla: el muestreo de procesos devuelve corroboración por
-// harness (nivel GARANTIZADO, A2) sin error, aunque no haya procesos vivos.
+// TestProberNoFalla: process sampling returns per-harness corroboration
+// (GUARANTEED level, A2) without error, even if no processes are alive.
 func TestProberNoFalla(t *testing.T) {
 	res, err := ProbeProcesses(context.Background(), []string{"claude-code", "opencode", "hermes"})
 	if err != nil {
-		t.Fatalf("muestreo de procesos: %v", err)
+		t.Fatalf("process sampling: %v", err)
 	}
 	for _, h := range []string{"claude-code", "opencode", "hermes"} {
 		hp, ok := res[h]
 		if !ok {
-			t.Fatalf("harness %s ausente del muestreo", h)
+			t.Fatalf("harness %s missing from the sampling", h)
 		}
 		if hp.Harness != h {
 			t.Errorf("harness = %q, want %q", hp.Harness, h)
 		}
 		if hp.Procs < 0 || hp.WithCWD < 0 || hp.WithCWD > hp.Procs {
-			t.Errorf("muestreo incoherente: %+v", hp)
+			t.Errorf("incoherent sampling: %+v", hp)
 		}
 		if hp.Procs > 0 && hp.WithCWD == 0 {
-			// A2/R12: sin cwd legible la asociación por sesión no está
-			// disponible — la corroboración por harness sigue garantizada.
-			t.Logf("harness %s con %d procesos y cwd no disponible (A2: best-effort, doctor lo reporta)", h, hp.Procs)
+			// A2/R12: without a readable cwd the per-session association is
+			// unavailable — per-harness corroboration is still guaranteed.
+			t.Logf("harness %s with %d processes and cwd unavailable (A2: best-effort, doctor reports it)", h, hp.Procs)
 		}
 	}
 }
 
-// tocarArbol actualiza los mtimes de todos los .jsonl del árbol (actividad
-// "ahora" para las aserciones de hot set, §2.5).
+// tocarArbol updates the mtimes of all .jsonl files in the tree ("now"
+// activity for the hot-set assertions, §2.5).
 func tocarArbol(t *testing.T, root string) {
 	t.Helper()
 	now := time.Now()
@@ -409,22 +410,22 @@ func tocarArbol(t *testing.T, root string) {
 	}
 }
 
-// TestWatcher1000SesionesRlimitHotSet (§9.3, C3/R3/§2.5, paso 6): fixture de
-// 1000 sesiones (50 slugs × 20 sesiones) contra el límite de descriptores.
-// Aserciones del diseño (§9.3):
+// TestWatcher1000SesionesRlimitHotSet (§9.3, C3/R3/§2.5, step 6): 1000-session
+// fixture (50 slugs × 20 sessions) against the descriptor limit.
+// Design assertions (§9.3):
 //
-//	(a) el arranque sube RLIMIT_NOFILE soft→hard (POSIX) O degrada
-//	    explícitamente al hot set con warning — registrado, jamás silencio;
-//	(b) CERO fallos EMFILE silenciosos: TODOS los objetivos quedan vigilados
-//	    (un fsw.Add fallido saca al objetivo del hot set → el conteo lo
-//	    detecta);
-//	(c) el hot set promueve/demueve según actividad (reconciliación).
+//	(a) startup raises RLIMIT_NOFILE soft→hard (POSIX) OR explicitly degrades
+//	    to the hot set with a warning — recorded, NEVER silent;
+//	(b) ZERO silent EMFILE failures: ALL targets are watched
+//	    (a failed fsw.Add leaves the target out of the hot set → the count
+//	    detects it);
+//	(c) the hot set promotes/demotes according to activity (reconciliation).
 //
-// Verificación OBLIGATORIA en el runner de macOS (kqueue abre descriptor por
-// archivo; soft default 256): corre SIEMPRE en las 3 plataformas de CI.
+// Mandatory verification on the macOS runner (kqueue opens one descriptor per
+// file; default soft limit 256): ALWAYS runs on all 3 CI platforms.
 func TestWatcher1000SesionesRlimitHotSet(t *testing.T) {
 	if testing.Short() {
-		t.Skip("fixture de 1000 sesiones omitido en -short")
+		t.Skip("1000-session fixture skipped in -short")
 	}
 	const slugs, sesiones = 50, 20
 	root := t.TempDir()
@@ -442,11 +443,11 @@ func TestWatcher1000SesionesRlimitHotSet(t *testing.T) {
 		}
 	}
 
-	// (a) RLIMIT al arrancar: el watcher lo sube soft→hard o degrada con
-	// warning REGISTRADO (el caller ve el estado exacto; doctor lo reporta).
+	// (a) RLIMIT at startup: the watcher raises it soft→hard or degrades with
+	// a RECORDED warning (the caller sees the exact state; doctor reports it).
 	w, err := New(Config{HotWindow: time.Minute, ReconcileEnabled: false}, jsonlRoot(root), nil)
 	if err != nil {
-		t.Fatalf("watcher con 1000 sesiones: %v (R3: %s)", err, runtime.GOOS)
+		t.Fatalf("watcher with 1000 sessions: %v (R3: %s)", err, runtime.GOOS)
 	}
 	defer w.Close()
 	st := w.NOFILE()
@@ -454,38 +455,38 @@ func TestWatcher1000SesionesRlimitHotSet(t *testing.T) {
 	switch runtime.GOOS {
 	case "windows":
 		if !st.N_A {
-			t.Fatalf("Windows debe reportar N/A (RDCW no abre descriptor por archivo): %+v", st)
+			t.Fatalf("Windows must report N/A (RDCW does not open one descriptor per file): %+v", st)
 		}
 	default:
 		if st.Hard == 0 {
-			t.Fatalf("RLIMIT_NOFILE sin hard limit registrado (§2.5): %+v", st)
+			t.Fatalf("RLIMIT_NOFILE without a recorded hard limit (§2.5): %+v", st)
 		}
 		if st.Hard < 1000 && st.Err == nil {
-			// Hard < fuentes del fixture y SIN degradación explícita = el caso
-			// que el diseño prohíbe (EMFILE silencioso esperable, R3).
-			t.Fatalf("hard limit %d < 1000 fuentes sin degradación explícita al hot set (R3): %+v", st.Hard, st)
+			// Hard < fixture sources and WITHOUT explicit degradation = the
+			// case the design forbids (an expected silent EMFILE, R3).
+			t.Fatalf("hard limit %d < 1000 sources without explicit degradation to the hot set (R3): %+v", st.Hard, st)
 		}
 	}
 
-	// (b) reconciliación inicial: los 50 dirs de slug entran al hot set. Un
-	// EMFILE silencioso (fsw.Add fallido en promote) dejaría objetivos fuera.
+	// (b) initial reconciliation: the 50 slug dirs enter the hot set. A
+	// silent EMFILE (failed fsw.Add in promote) would leave targets outside.
 	evs := w.Reconcile(time.Now())
 	if len(evs) != slugs {
-		t.Fatalf("reconciliación = %d eventos, want %d (un por dir de slug)", len(evs), slugs)
+		t.Fatalf("reconciliation = %d events, want %d (one per slug dir)", len(evs), slugs)
 	}
 	hot := w.HotSet()
 	if len(hot) != slugs {
-		// R3: fallo silencioso de descriptores — el test FALLA con el dato.
-		t.Fatalf("hot set = %d/%d dirs (falta %d): EMFILE silencioso o fallo de fsw.Add no reportado (R3/§2.5) — NO puede darse por verde", len(hot), slugs, slugs-len(hot))
+		// R3: silent descriptor failure — the test FAILS with the data.
+		t.Fatalf("hot set = %d/%d dirs (%d missing): silent EMFILE or unreported fsw.Add failure (R3/§2.5) — this CANNOT pass as green", len(hot), slugs, slugs-len(hot))
 	}
 
-	// Eventos del FS sobre el árbol grande: append a una fuente → OpWrite.
+	// FS events over the large tree: append to a source → OpWrite.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w.Start(ctx)
 	f := filepath.Join(hot[0], fmt.Sprintf("%08x-0000-4000-8000-%012x.jsonl", 1, 1))
 	if st, err := os.Stat(f); err != nil || st.IsDir() {
-		t.Fatalf("fuente de prueba ausente: %s (%v)", f, err)
+		t.Fatalf("test source missing: %s (%v)", f, err)
 	}
 	fh, err := os.OpenFile(f, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -500,12 +501,12 @@ func TestWatcher1000SesionesRlimitHotSet(t *testing.T) {
 		return (e.Kind == OpWrite || e.Kind == OpCreate) && strings.Contains(e.Rel, "-Users-dev-proyecto-00")
 	})
 
-	// (c) promoción/democión del hot set: ventana corta → la reconciliación
-	// demueve los fríos; la actividad re-promueve (R11). El promote registra
-	// el mtime de ACTIVIDAD: con ventana corta, tocar TODO el árbol primero
-	// (si no, la misma pasada demueve lo de actividad vieja — comportamiento
-	// correcto del diseño, §2.5). La ventana (1 s) debe cubrir la duración
-	// del walk de Chtimes sobre 1000 archivos (~200 ms).
+	// (c) hot-set promotion/demotion: short window → reconciliation demotes
+	// cold targets; activity re-promotes them (R11). promote records the
+	// ACTIVITY mtime: with a short window, touch the WHOLE tree first
+	// (otherwise, the same pass demotes items with old activity — the design's
+	// correct behavior, §2.5). The window (1 s) must cover the duration
+	// of the Chtimes walk over 1000 files (~200 ms).
 	w2, err := New(Config{HotWindow: time.Second, ReconcileEnabled: false}, jsonlRoot(root), nil)
 	if err != nil {
 		t.Fatalf("watcher 2: %v", err)
@@ -514,20 +515,20 @@ func TestWatcher1000SesionesRlimitHotSet(t *testing.T) {
 	tocarArbol(t, root)
 	w2.Reconcile(time.Now())
 	if got := len(w2.HotSet()); got != slugs {
-		t.Fatalf("hot set inicial = %d, want %d", got, slugs)
+		t.Fatalf("initial hot set = %d, want %d", got, slugs)
 	}
-	time.Sleep(1500 * time.Millisecond) // > hot_window: fríos
+	time.Sleep(1500 * time.Millisecond) // > hot_window: cold
 	w2.Reconcile(time.Now())
 	if got := len(w2.HotSet()); got != 0 {
-		t.Fatalf("hot set tras democión = %d, want 0 (§2.5 c)", got)
+		t.Fatalf("hot set after demotion = %d, want 0 (§2.5 c)", got)
 	}
 	if err := os.Chtimes(f, time.Now(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if evs := w2.Reconcile(time.Now()); len(evs) == 0 {
-		t.Fatal("reconciliación sin evento tras actividad nueva (promoción rota, R11)")
+		t.Fatal("no event after new activity (broken promotion, R11)")
 	}
 	if got := len(w2.HotSet()); got != 1 {
-		t.Fatalf("hot set tras re-promoción = %d, want 1 (§2.5 c)", got)
+		t.Fatalf("hot set after re-promotion = %d, want 1 (§2.5 c)", got)
 	}
 }

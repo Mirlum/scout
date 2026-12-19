@@ -1,30 +1,30 @@
 package cli
 
-// liveScreen: la mecánica de refresco del `--live` (v1.6, punto 4, req 3).
+// liveScreen: the refresh mechanism of `--live` (v1.6, point 4, req 3).
 //
-// ELECCIÓN DOCUMENTADA — pantalla alterna (alternate screen buffer), con
-// refresco por ciclo cursor-home + clear-below DENTRO de ella:
+// DOCUMENTED CHOICE — alternate screen, with a per-cycle cursor-home +
+// clear-below refresh INSIDE it:
 //
-//   - El contenido del usuario (shell, scrollback del buffer primario) queda
-//     intacto durante la sesión y al salir se devuelve TAL CUAL: la
-//     restauración (\x1b[?25h + \x1b[?1049l + modo de consola en Windows)
-//     corre SIEMPRE, incluida la salida por Ctrl+C/SIGTERM.
-//   - Por ciclo NUNCA se limpia la pantalla entera (prohibido): solo
-//     \x1b[H (cursor al inicio) +, DESPUÉS de cada línea del frame,
-//     \x1b[K (borrar hasta el fin de la línea — Encargo 8, req 1) + al
-//     terminar el frame \x1b[0J (borrar DESDE el cursor hacia abajo, los
-//     restos del frame anterior). El frame JAMÁS excede la altura de la
-//     terminal (renderFrame lo presupuesta contra el viewport medido:
-//     un frame más alto haría SCROLL y el residuo saldría del alcance del
-//     clear-below — diagnóstico del Encargo 7/8).
-//   - En Windows el soporte VT lo activa el MISMO mecanismo del punto 2
-//     (enableWindowsVT, color_windows.go — SetConsoleMode/VT sobre stdout);
-//     el modo de consola observado al ENTRAR se guarda y se RESTAURA al
-//     salir (live_screen_windows.go) — en las 3 plataformas.
+//   - The user's content (shell, primary buffer scrollback) stays intact
+//     during the session and is handed back AS-IS on exit: the restore
+//     (\x1b[?25h + \x1b[?1049l + Windows console mode) ALWAYS runs,
+//     including exit via Ctrl+C/SIGTERM.
+//   - A cycle NEVER clears the whole screen (forbidden): only
+//     \x1b[H (cursor home) +, AFTER each frame line,
+//     \x1b[K (erase to end of line — Assignment 8, req 1) + at the
+//     end of the frame \x1b[0J (erase FROM the cursor down, the
+//     leftovers of the previous frame). The frame NEVER exceeds the
+//     terminal height (renderFrame budgets it against the measured
+//     viewport: a taller frame would SCROLL and the residue would fall
+//     outside clear-below — Assignment 7/8 diagnosis).
+//   - On Windows the VT support is enabled by the SAME mechanism of
+//     point 2 (enableWindowsVT, color_windows.go — SetConsoleMode/VT on
+//     stdout); the console mode observed on ENTER is saved and RESTORED
+//     on exit (live_screen_windows.go) — on all 3 platforms.
 //
-// Degradación honesta: sin terminal (pipe) o consola legacy de Windows sin
-// VT → nuevaLiveScreen devuelve nil y el --live corre en modo delta (una
-// línea por cambio, req 4).
+// Honest degradation: no terminal (pipe) or legacy Windows console without
+// VT → newLiveScreen returns nil and --live runs in delta mode (one
+// line per change, req 4).
 
 import (
 	"fmt"
@@ -32,52 +32,53 @@ import (
 	"os"
 )
 
-// Secuencias del refresco (el resto de ANSI vive en render.go).
+// Refresh sequences (the rest of the ANSI lives in render.go).
 const (
-	seqAltEnter   = "\x1b[?1049h" // ENTRAR a la pantalla alterna
-	seqAltExit    = "\x1b[?1049l" // volver al buffer primario (restauración)
-	seqCursorHide = "\x1b[?25l"   // ocultar cursor (sin parpadeo por refresco)
-	seqCursorShow = "\x1b[?25h"   // cursor visible de nuevo (restauración)
-	seqCursorHome = "\x1b[H"      // cursor al inicio (refresco por ciclo)
-	seqClearBelow = "\x1b[0J"     // borrar DESDE el cursor (jamás \x1b[2J)
-	// seqClearLine (Encargo 8, req 1): \x1b[K — borrar HASTA EL FIN DE LA
-	// LÍNEA tras escribir cada línea del frame. Sin ella, una línea nueva
-	// más corta que la que tenía esa posición en el frame anterior deja la
-	// cola de la vieja en pantalla (los "restos de texto entre frames" que
-	// diagnosticó el Encargo 7 — p. ej. 'hace 19.8h· Ctrl+C para salir)').
+	seqAltEnter   = "\x1b[?1049h" // ENTER the alternate screen
+	seqAltExit    = "\x1b[?1049l" // back to the primary buffer (restore)
+	seqCursorHide = "\x1b[?25l"   // hide cursor (no per-refresh blink)
+	seqCursorShow = "\x1b[?25h"   // cursor visible again (restore)
+	seqCursorHome = "\x1b[H"      // cursor home (per-cycle refresh)
+	seqClearBelow = "\x1b[0J"     // erase FROM the cursor (never \x1b[2J)
+	// seqClearLine (Assignment 8, req 1): \x1b[K — erase TO THE END OF THE
+	// LINE after writing each frame line. Without it, a new line shorter
+	// than the one that occupied that position in the previous frame leaves
+	// the old one's tail on screen (the "text leftovers between frames"
+	// diagnosed by Assignment 7 — e.g. '19.8h ago· Ctrl+C to exit)').
 	seqClearLine = "\x1b[K"
 )
 
-// frameNL es el fin de línea del frame (Encargo 8, req 1): CRLF EXPLÍCITO.
-// Un \n suelto NO garantiza volver a la columna 0 — xterm/Windows Terminal/
-// iTerm2 lo interpretan como LF puro (columna preservada) cuando la app
-// pinta con secuencias VT, y el frame saldría en diagonal (el "pie pegado a
-// otras líneas"). El CRLF explícito es correcto en AMBAS familias de
-// terminal; con la disciplina ONLCR de conhost/termios el \n extra es no-op.
+// frameNL is the frame's line terminator (Assignment 8, req 1): EXPLICIT CRLF.
+// A bare \n does NOT guarantee returning to column 0 — xterm/Windows Terminal/
+// iTerm2 interpret it as pure LF (column preserved) when the app paints with
+// VT sequences, and the frame would come out diagonal (the "footer glued to
+// other lines"). The explicit CRLF is correct in BOTH terminal families;
+// with the ONLCR discipline of conhost/termios the extra \n is a no-op.
 const frameNL = "\r\n"
 
-// liveScreen es el estado de la terminal durante el --live.
+// liveScreen is the terminal state during --live.
 type liveScreen struct {
-	out       io.Writer // destino del frame (stdout en producción)
-	file      *os.File  // handle para el modo de consola de Windows
-	tty       bool      // terminal con soporte VT (pipe/legacy → nil screen)
-	modo      uint32    // modo de consola guardado al entrar (Windows)
-	tieneModo bool      // false = nada que restaurar por API (POSIX/pipe)
+	out     io.Writer // frame destination (stdout in production)
+	file    *os.File  // handle for the Windows console mode
+	tty     bool      // terminal with VT support (pipe/legacy → nil screen)
+	mode    uint32    // console mode saved on enter (Windows)
+	hasMode bool      // false = nothing to restore via API (POSIX/pipe)
 }
 
-// nuevaLiveScreen decide el modo de salida. Devuelve nil cuando NO hay
-// pantalla alterna posible: stdout no es terminal (pipe) o —en Windows— la
-// consola no acepta VT (legacy); el caller cae al modo delta con aviso.
-func nuevaLiveScreen(out *os.File) *liveScreen {
+// newLiveScreen decides the output mode. Returns nil when NO alternate
+// screen is possible: stdout is not a terminal (pipe) or —on Windows— the
+// console does not accept VT (legacy); the caller falls back to delta mode
+// with a warning.
+func newLiveScreen(out *os.File) *liveScreen {
 	if !isTTY(out) || !enableWindowsVT(out) {
 		return nil
 	}
 	s := &liveScreen{out: out, file: out, tty: true}
-	s.modo, s.tieneModo = saveConsoleMode(out)
+	s.mode, s.hasMode = saveConsoleMode(out)
 	return s
 }
 
-// enter entra a la pantalla alterna y oculta el cursor.
+// enter switches to the alternate screen and hides the cursor.
 func (s *liveScreen) enter() {
 	if s == nil || !s.tty {
 		return
@@ -85,8 +86,8 @@ func (s *liveScreen) enter() {
 	fmt.Fprint(s.out, seqAltEnter+seqCursorHide)
 }
 
-// home posiciona el cursor al inicio para el refresco del ciclo (el frame
-// añade \x1b[0J al final: borrar solo desde el cursor — JAMÁS \x1b[2J).
+// home positions the cursor at the start for the cycle's refresh (the frame
+// appends \x1b[0J at the end: erase only from the cursor — NEVER \x1b[2J).
 func (s *liveScreen) home() {
 	if s == nil || !s.tty {
 		return
@@ -94,25 +95,25 @@ func (s *liveScreen) home() {
 	fmt.Fprint(s.out, seqCursorHome)
 }
 
-// escribir vuelca UN frame completo (un solo Write, sin parpadeos).
-func (s *liveScreen) escribir(frame string) {
+// escribir dumps ONE full frame (a single Write, no flicker).
+func (s *liveScreen) write(frame string) {
 	if s == nil || !s.tty {
 		return
 	}
 	fmt.Fprint(s.out, frame)
 }
 
-// restore devuelve la terminal EXACTAMENTE como estaba (req 3): cursor
-// visible, buffer primario y —en Windows— el modo de consola guardado en
-// enter(). Idempotente y segura sobre *liveScreen nil (modo delta).
+// restore returns the terminal EXACTLY as it was (req 3): visible cursor,
+// primary buffer and —on Windows— the console mode saved in enter().
+// Idempotent and safe on a nil *liveScreen (delta mode).
 func (s *liveScreen) restore() {
 	if s == nil || !s.tty {
 		return
 	}
-	// Primero las secuencias (salir de la alterna exige VT aún activo en
-	// Windows), luego el modo de consola como estaba.
+	// Sequences first (leaving the alternate screen requires VT still active
+	// on Windows), then the console mode as it was.
 	fmt.Fprint(s.out, seqCursorShow+seqAltExit)
-	if s.tieneModo {
-		restoreConsoleMode(s.file, s.modo)
+	if s.hasMode {
+		restoreConsoleMode(s.file, s.mode)
 	}
 }

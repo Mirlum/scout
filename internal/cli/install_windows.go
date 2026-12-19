@@ -1,17 +1,17 @@
 //go:build windows
 
-// Instalación por USUARIO en Windows (§1.4: NUNCA un servicio del sistema que
-// pida elevación):
+// Per-USER install on Windows (§1.4: NEVER a system service that
+// requests elevation):
 //
-//   - PATH del usuario: valor `Path` de HKCU\Environment vía
-//     golang.org/x/sys/windows/registry (puro-Go, sin elevación, sin
-//     [Environment]::SetEnvironmentVariable). Se preserva el TIPO del valor
-//     (REG_SZ / REG_EXPAND_SZ) y no se toca NINGÚN otro entry.
-//   - Tarea programada del USUARIO: `schtasks` como subprocess con
-//     argv-lista (jamás interpolación de shell, §2.1.2) — /SC ONLOGON
-//     /RL LIMITED, sin /RU SYSTEM.
-//   - Stop del daemon: taskkill con validación previa del poseedor del lock
-//     (hecha en stopDaemonStep); elegante primero, fuerza después.
+//   - the USER's PATH: the `Path` value of HKCU\Environment via
+//     golang.org/x/sys/windows/registry (pure Go, no elevation, no
+//     [Environment]::SetEnvironmentVariable). The value's TYPE is
+//     preserved (REG_SZ / REG_EXPAND_SZ) and NO other entry is touched.
+//   - the USER's scheduled task: `schtasks` as a subprocess with an
+//     argv-list (never shell interpolation, §2.1.2) — /SC ONLOGON
+//     /RL LIMITED, no /RU SYSTEM.
+//   - daemon stop: taskkill with prior validation of the lock holder
+//     (done in stopDaemonStep); graceful first, force afterwards.
 package cli
 
 import (
@@ -31,16 +31,16 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// Hooks inyectables (los tests usan un almacén en memoria: NUNCA el PATH REAL
-// del host, ni en lectura-escritura de test).
+// Injectable hooks (the tests use an in-memory store: NEVER the host's REAL
+// PATH, not even in read-write of a test).
 var (
 	userPathGet = func() (raw string, expand bool, err error) {
 		k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE)
 		if err != nil {
 			if errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) {
-				return "", false, nil // sin valor Path: PATH vacío (se crea como REG_SZ)
+				return "", false, nil // no Path value: empty PATH (created as REG_SZ)
 			}
-			return "", false, fmt.Errorf("registry: abriendo HKCU\\Environment: %w", err)
+			return "", false, fmt.Errorf("registry: opening HKCU\\Environment: %w", err)
 		}
 		defer k.Close()
 		v, t, err := k.GetStringValue("Path")
@@ -48,14 +48,14 @@ var (
 			if errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) {
 				return "", false, nil
 			}
-			return "", false, fmt.Errorf("registry: leyendo Path de HKCU\\Environment: %w", err)
+			return "", false, fmt.Errorf("registry: reading Path from HKCU\\Environment: %w", err)
 		}
 		return v, t == registry.EXPAND_SZ, nil
 	}
 	userPathSet = func(raw string, expand bool) error {
 		k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.SET_VALUE)
 		if err != nil {
-			return fmt.Errorf("registry: abriendo HKCU\\Environment para escribir: %w", err)
+			return fmt.Errorf("registry: opening HKCU\\Environment to write: %w", err)
 		}
 		defer k.Close()
 		if expand {
@@ -65,18 +65,18 @@ var (
 	}
 )
 
-// userPathInstall añade la carpeta del binario al PATH del USUARIO (no
-// duplica; preserva el tipo del valor del registro).
+// userPathInstall adds the binary's folder to the USER's PATH (does not
+// duplicate; preserves the registry value's type).
 func userPathInstall(dir string) (changed bool, detail string, err error) {
 	raw, expand, err := userPathGet()
 	if err != nil {
 		return false, "", err
 	}
 	if userPathHasEntry(raw, dir) {
-		return false, fmt.Sprintf("%s ya está en el PATH de usuario (HKCU\\Environment): sin cambios", dir), nil
+		return false, fmt.Sprintf("%s already in the user PATH (HKCU\\Environment): no changes", dir), nil
 	}
-	// Si el valor es REG_EXPAND_SZ se anota con %VAR% (portable); si es
-	// REG_SZ, literal (un %VAR% ahí quedaría sin expandir).
+	// If the value is REG_EXPAND_SZ it is written with %VAR% (portable); if it is
+	// REG_SZ, literal (a %VAR% there would stay unexpanded).
 	entry := dir
 	if expand {
 		entry = `%LOCALAPPDATA%\scout-bin`
@@ -84,10 +84,10 @@ func userPathInstall(dir string) (changed bool, detail string, err error) {
 	if err := userPathSet(userPathAppendEntry(raw, entry), expand); err != nil {
 		return false, "", err
 	}
-	return true, fmt.Sprintf("añadida al PATH de USUARIO (HKCU\\Environment): %s — sin elevación; el PATH nuevo vale al reabrir el terminal", dir), nil
+	return true, fmt.Sprintf("added to the USER PATH (HKCU\\Environment): %s — no elevation; the new PATH takes effect when the terminal is reopened", dir), nil
 }
 
-// userPathHas: ¿la carpeta está en el PATH del usuario?
+// userPathHas: is the folder in the user's PATH?
 func userPathHas(dir string) bool {
 	raw, _, err := userPathGet()
 	if err != nil {
@@ -96,8 +96,8 @@ func userPathHas(dir string) bool {
 	return userPathHasEntry(raw, dir)
 }
 
-// userPathRemove quita del PATH del USUARIO SOLO el entry de la carpeta del
-// binario (jamás limpiar el PATH entero). No-op idempotente si no está.
+// userPathRemove removes from the USER's PATH ONLY the binary's folder
+// entry (never cleans the whole PATH). Idempotent no-op if it is not there.
 func userPathRemove(dir string) (removed bool, detail string, err error) {
 	raw, expand, err := userPathGet()
 	if err != nil {
@@ -105,53 +105,53 @@ func userPathRemove(dir string) (removed bool, detail string, err error) {
 	}
 	newRaw, removed := userPathWithoutEntry(raw, dir)
 	if !removed {
-		return false, fmt.Sprintf("%s no estaba en el PATH de usuario: sin cambios (idempotente)", dir), nil
+		return false, fmt.Sprintf("%s was not in the user PATH: no changes (idempotent)", dir), nil
 	}
 	if err := userPathSet(newRaw, expand); err != nil {
 		return false, "", err
 	}
-	return true, fmt.Sprintf("quitado del PATH de usuario SOLO el entry %s (el resto del PATH intacto)", dir), nil
+	return true, fmt.Sprintf("removed from the user PATH only the entry %s (the rest of the PATH untouched)", dir), nil
 }
 
-// ---------------------------------------------------------------- tarea programada
+// ---------------------------------------------------------------- scheduled task
 
-// Constantes de SUPERVISIÓN (Encargo 6, req 4): la tarea de install lleva
-// reinicio automático — si el daemon muere de forma abrupta (crash, pánico,
-// kill -9), el Programador lo relanza. DOS piezas, con hallazgo empírico del
-// host (medido antes de implementar):
+// SUPERVISION constants (Task 6, req 4): the install task carries
+// automatic restart — if the daemon dies abruptly (crash, panic,
+// kill -9), the Scheduler relaunches it. TWO pieces, with the host's
+// empirical finding (measured before implementing):
 //
-//   - RestartOnFailure (Count/Interval): solo cubre fallos de ARRANQUE de la
-//     tarea — VERIFICADO en el host que un exit code ≠ 0 del programa NO lo
-//     dispara (Last Result 1 y el Programa NO relanza: es el comportamiento
-//     documentado del Programador, no un bug local).
-//   - Repetición del trigger (cada supervisionRepetitionMin, indefinida) +
-//     MultipleInstances IgnoreNew: la pieza que SÍ relanza — con el daemon
-//     vivo cada repaso no hace nada (instancia en ejecución); con el daemon
-//     muerto el próximo repaso lo arranca. VERIFICADO en el host: proceso
-//     asesinado con taskkill /F → nuevo PID del mismo exe a los ~40 s.
+//   - RestartOnFailure (Count/Interval): only covers task STARTUP
+//     failures — VERIFIED on the host that a program exit code ≠ 0 does NOT
+//     trigger it (Last Result 1 and the Scheduler does NOT relaunch: it is the
+//     Scheduler's documented behavior, not a local bug).
+//   - The trigger's Repetition (every supervisionRepetitionMin, indefinite) +
+//     MultipleInstances IgnoreNew: the piece that DOES relaunch — with the
+//     daemon alive each pass does nothing (instance running); with the daemon
+//     dead the next pass starts it. VERIFIED on the host: process
+//     killed with taskkill /F → new PID of the same exe in ~40 s.
 const (
 	supervisionRestartCount       = 3
 	supervisionRestartIntervalMin = 1
 	supervisionRepetitionMin      = 1
 )
 
-// psRestartSettingsScript devuelve el New-ScheduledTaskSettingsSet con la
-// supervisión básica (cadena PURA, testeable; vía fallback cuando el
-// re-registro por XML no está disponible): RestartCount/RestartInterval +
-// ExecutionTimeLimit PT0S (SIN tope de 72h — un daemon que corre indefinido
-// no debe que lo mate el Programador: eso era morir en silencio).
+// psRestartSettingsScript returns the New-ScheduledTaskSettingsSet with the
+// basic supervision (PURE string, testable; via fallback when
+// XML re-registration is not available): RestartCount/RestartInterval +
+// ExecutionTimeLimit PT0S (NO 72h cap — a daemon that runs indefinitely
+// must not be killed by the Scheduler: that was dying silently).
 func psRestartSettingsScript() string {
 	return fmt.Sprintf(
 		"New-ScheduledTaskSettingsSet -RestartCount %d -RestartInterval (New-TimeSpan -Minutes %d) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries",
 		supervisionRestartCount, supervisionRestartIntervalMin)
 }
 
-// applyRestartSettings aplica la supervisión básica a la tarea ya creada
-// (Set-ScheduledTask; argv puro vía -EncodedCommand — jamás cmd.exe, §2.1.2).
-// Ruta de FALLBACK: cubre RestartOnFailure (fallos de arranque) pero NO el
-// repaso por repetición (el cmdlet no acepta una RepetitionDuration
-// indefinida — medido: "value which is incorrectly formatted or out of
-// range" con TimeSpan.MaxValue).
+// applyRestartSettings applies the basic supervision to the already-created
+// task (Set-ScheduledTask; pure argv via -EncodedCommand — never cmd.exe,
+// §2.1.2). FALLBACK path: covers RestartOnFailure (startup failures) but NOT
+// the repetition pass (the cmdlet does not accept an indefinite
+// RepetitionDuration — measured: "value which is incorrectly formatted or out
+// of range" with TimeSpan.MaxValue).
 func applyRestartSettings(taskName string) error {
 	script := "$s = " + psRestartSettingsScript() + "; Set-ScheduledTask -TaskName '" + psQuote(taskName) + "' -Settings $s | Out-Null"
 	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", psEncoded(script)).CombinedOutput()
@@ -161,11 +161,11 @@ func applyRestartSettings(taskName string) error {
 	return nil
 }
 
-// applySupervisionXML es la vía PRINCIPAL de la supervisión (Encargo 6,
-// req 4): lee la definición XML de la tarea (schtasks /Query /XML), la
-// PARCHEA con patchSupervisionXML (puro, golden-testeado) y la re-registra
-// con schtasks /Create /XML (argv-lista, §2.1.2). Idempotente: si la tarea
-// ya lleva la supervisión, no cambia nada.
+// applySupervisionXML is the MAIN path of supervision (Task 6,
+// req 4): reads the task's XML definition (schtasks /Query /XML), PATCHES
+// it with patchSupervisionXML (pure, golden-tested) and re-registers it
+// with schtasks /Create /XML (argv-list, §2.1.2). Idempotent: if the task
+// already carries supervision, nothing changes.
 func applySupervisionXML(taskName string) error {
 	xml, err := taskDefinitionXML(taskName)
 	if err != nil {
@@ -173,7 +173,7 @@ func applySupervisionXML(taskName string) error {
 	}
 	patched := patchSupervisionXML(xml)
 	if patched == xml {
-		return nil // ya supervisada (reinstalación idempotente)
+		return nil // already supervised (idempotent reinstall)
 	}
 	tmp, err := os.CreateTemp("", "scout-task-*.xml")
 	if err != nil {
@@ -195,11 +195,11 @@ func applySupervisionXML(taskName string) error {
 	return nil
 }
 
-// writeUTF16LEBOM escribe s como UTF-16LE con BOM (el formato que schtasks
-// exige en /XML, igual que su propia salida /Query /XML).
+// writeUTF16LEBOM writes s as UTF-16LE with BOM (the format schtasks
+// requires in /XML, same as its own /Query /XML output).
 func writeUTF16LEBOM(f *os.File, s string) error {
 	buf := make([]byte, 0, 2*len(s)+2)
-	buf = append(buf, 0xFF, 0xFE) // BOM UTF-16LE
+	buf = append(buf, 0xFF, 0xFE) // UTF-16LE BOM
 	for _, r := range utf16.Encode([]rune(s)) {
 		buf = binary.LittleEndian.AppendUint16(buf, r)
 	}
@@ -207,8 +207,8 @@ func writeUTF16LEBOM(f *os.File, s string) error {
 	return err
 }
 
-// decodeTaskXML decodifica la salida de schtasks /Query /XML (UTF-16LE con
-// BOM; fallback UTF-8/ASCII si no trae BOM).
+// decodeTaskXML decodes schtasks /Query /XML output (UTF-16LE with
+// BOM; UTF-8/ASCII fallback if it has no BOM).
 func decodeTaskXML(b []byte) string {
 	if len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE {
 		raw := make([]uint16, 0, (len(b)-2)/2)
@@ -220,28 +220,28 @@ func decodeTaskXML(b []byte) string {
 	return strings.TrimSpace(string(b))
 }
 
-// patchSupervisionXML (Encargo 6, req 4 — FUNCIÓN PURA, golden-testeada):
-// sobre la definición XML que exporta el Programador aplica:
+// patchSupervisionXML (Task 6, req 4 — PURE FUNCTION, golden-tested):
+// applies to the XML definition the Scheduler exports:
 //
-//   - <ExecutionTimeLimit>PT0S</ExecutionTimeLimit> — sin tope de 72 h que
-//     mataría al daemon en ejecución (morir en silencio por el Programador).
-//   - <MultipleInstancesPolicy>IgnoreNew — el doble arranque queda en el
-//     lock (C2) y el repaso no crea segundas instancias. FORZADO (revisión
-//     del Encargo 6): un XML preexistente con la política OPUESTA
-//     (Parallel) se reemplaza, par del reemplazo de ExecutionTimeLimit —
-//     el parche deja de ser frágil ante un XML que ya la traía.
+//   - <ExecutionTimeLimit>PT0S</ExecutionTimeLimit> — no 72 h cap that
+//     would kill the daemon while running (dying silently by the Scheduler).
+//   - <MultipleInstancesPolicy>IgnoreNew — double starts stay in the
+//     lock (C2) and the pass does not create second instances. FORCED
+//     (Task 6 revision): a pre-existing XML with the OPPOSITE policy
+//     (Parallel) is replaced, pair to the ExecutionTimeLimit replacement —
+//     the patch stops being fragile against an XML that already carried it.
 //   - <DisallowStartIfOnBatteries>false + <StopIfGoingOnBatteries>false —
-//     una laptop con batería no deja al daemon sin arrancar.
-//   - <StartWhenAvailable>true — un repaso perdido se ejecuta en cuanto
-//     pueda (la sesión se reconecta).
-//   - <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count> — fallos
-//     de ARRANQUE de la tarea (el exit code del programa NO lo dispara:
-//     medido; ver constantes).
-//   - <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false en el
-//     PRIMER trigger — el repaso que relanza al daemon muerto (la pieza
-//     verificada; el logon trigger repite cada minuto INDEFINIDO).
+//     a laptop on battery does not leave the daemon unstarted.
+//   - <StartWhenAvailable>true — a missed pass runs as soon as it
+//     can (the session reconnects).
+//   - <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count> — task
+//     STARTUP failures (the program's exit code does NOT trigger it:
+//     measured; see constants).
+//   - <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false in the
+//     FIRST trigger — the pass that relaunches the dead daemon (the
+//     verified piece; the logon trigger repeats every minute INDEFINITELY).
 //
-// Idempotente: sobre un XML ya parcheado NO cambia nada (devuelve igual).
+// Idempotent: over an already-patched XML nothing changes (returns equal).
 func patchSupervisionXML(xml string) string {
 	patched := reExecutionTimeLimit.ReplaceAllString(xml,
 		`<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>`)
@@ -249,10 +249,10 @@ func patchSupervisionXML(xml string) string {
 		`<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>`)
 	patched = reStopBatteries.ReplaceAllString(patched,
 		`<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>`)
-	// Revisión del Encargo 6: reemplazo INCONDICIONAL (par del
-	// ExecutionTimeLimit) — un XML preexistente con Parallel (la política
-	// opuesta: segundas instancias, rompe C2) se fuerza a IgnoreNew. Sobre
-	// un IgnoreNew ya aplicado el reemplazo es idempotente.
+	// Task 6 revision: UNCONDITIONAL replacement (pair of the
+	// ExecutionTimeLimit) — a pre-existing XML with Parallel (the opposite
+	// policy: second instances, breaks C2) is forced to IgnoreNew. Over an
+	// already-applied IgnoreNew the replacement is idempotent.
 	patched = reMultipleInstances.ReplaceAllString(patched,
 		`<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>`)
 	if !strings.Contains(patched, "<StartWhenAvailable>") {
@@ -271,7 +271,7 @@ func patchSupervisionXML(xml string) string {
 			fmt.Sprintf(`<RestartOnFailure><Interval>PT%dM</Interval><Count>%d</Count></RestartOnFailure></Settings>`,
 				supervisionRestartIntervalMin, supervisionRestartCount), 1)
 	}
-	// El repaso (repetición) va en el PRIMER trigger del XML.
+	// The pass (repetition) goes into the XML's FIRST trigger.
 	if !strings.Contains(patched, "<Repetition>") {
 		for _, tag := range []string{"<LogonTrigger>", "<TimeTrigger>", "<CalendarTrigger>", "<BootTrigger>"} {
 			if strings.Contains(patched, tag) {
@@ -284,19 +284,19 @@ func patchSupervisionXML(xml string) string {
 	return patched
 }
 
-// Regexes del parche (los elementos tienen forma fija en el XML exportado).
+// Patch regexes (the elements have a fixed shape in the exported XML).
 var (
 	reExecutionTimeLimit = regexp.MustCompile(`<ExecutionTimeLimit>[^<]*</ExecutionTimeLimit>`)
 	reDisallowBatteries  = regexp.MustCompile(`<DisallowStartIfOnBatteries>[^<]*</DisallowStartIfOnBatteries>`)
 	reStopBatteries      = regexp.MustCompile(`<StopIfGoingOnBatteries>[^<]*</StopIfGoingOnBatteries>`)
 	reStartWhenAvailable = regexp.MustCompile(`<StartWhenAvailable>[^<]*</StartWhenAvailable>`)
-	// Revisión del Encargo 6: Parallel → IgnoreNew (la política previa se
-	// reemplaza, no se respeta: Parallel rompe C2).
+	// Task 6 revision: Parallel → IgnoreNew (the previous policy is
+	// replaced, not respected: Parallel breaks C2).
 	reMultipleInstances = regexp.MustCompile(`<MultipleInstancesPolicy>[^<]*</MultipleInstancesPolicy>`)
 )
 
-// parseRepetitionIntervalXML extrae el Interval de la Repetición del trigger
-// ("" si no hay repaso). Los <RestartOnIdle> de IdleSettings son otra etiqueta.
+// parseRepetitionIntervalXML extracts the trigger Repetition's Interval
+// ("" if there is no pass). IdleSettings' <RestartOnIdle> is another tag.
 func parseRepetitionIntervalXML(xml string) string {
 	i := strings.Index(xml, "<Repetition>")
 	if i < 0 {
@@ -309,81 +309,81 @@ func parseRepetitionIntervalXML(xml string) string {
 	return xmlFirstValue(block, "<Interval>")
 }
 
-// autostartInstall crea (o recrea, idempotente) la tarea programada DEL
-// USUARIO: schtasks como subprocess argv-lista (§2.1.2: jamás shell string),
-// ONLOGON + RL LIMITED, sin /RU SYSTEM — jamás elevación (§1.4). Encargo 6
-// (req 4): tras crearla se aplica el REINICIO AUTOMÁTICO al fallar
-// (applyRestartSettings): si el daemon muere, la tarea lo relanza al minuto
-// (hasta supervisionRestartCount intentos por arranque fallido).
+// autostartInstall creates (or recreates, idempotent) the USER's
+// scheduled task: schtasks as an argv-list subprocess (§2.1.2: never a shell
+// string), ONLOGON + RL LIMITED, no /RU SYSTEM — never elevation (§1.4).
+// Task 6 (req 4): after creating it, RESTART-ON-FAILURE is applied
+// (applyRestartSettings): if the daemon dies, the task relaunches it in a
+// minute (up to supervisionRestartCount attempts per failed start).
 //
-// Fallback honesto: `schtasks /SC ONLOGON` exige elevación en hosts donde el
-// trigger de logon de un usuario estándar se deniega (medido: "Access is
-// denied" para usuario limitado). El fallback NO eleva y NO cambia de
-// mecanismo: Register-ScheduledTask con trigger AtLogOn del PROPIO usuario
-// (misma tarea programada de usuario, principal limitado por defecto) y la
-// MISMA configuración de supervisión (RestartCount/RestartInterval). Si
-// también falla → FAIL con la alternativa manual.
+// Honest fallback: `schtasks /SC ONLOGON` requires elevation on hosts where a
+// standard user's logon trigger is denied (measured: "Access is denied"
+// for a limited user). The fallback does NOT elevate and does NOT change
+// mechanism: Register-ScheduledTask with an AtLogOn trigger of the user
+// THEMSELVES (same user scheduled task, limited principal by default) and the
+// SAME supervision configuration (RestartCount/RestartInterval). If that
+// also fails → FAIL with the manual alternative.
 func autostartInstall(b *checkBuilder, exe, taskName string) {
 	existed := taskExists(taskName)
 	args := schtasksCreateArgs(taskName, exe)
 	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
 	if err == nil {
-		// Encargo 6 (req 4): supervisión sobre la tarea recién creada — la
-		// vía XML (repetición + RestartOnFailure + PT0S). Un fallo aquí NO
-		// tira la instalación: la tarea existe; el peor caso es WARN
-		// honesto (sin una pieza), jamás FAIL silencioso.
+		// Task 6 (req 4): supervision over the just-created task — the
+		// XML path (repetition + RestartOnFailure + PT0S). A failure here does
+		// NOT sink the installation: the task exists; the worst case is an
+		// honest WARN (missing a piece), never a silent FAIL.
 		state, detail := supervisionApplied(taskName)
-		b.add("install", "supervisión (reinicio)", state, detail)
+		b.add("install", "supervision (restart)", state, detail)
 		if existed {
-			b.add("install", "tarea programada", CheckWARN, fmt.Sprintf("la tarea %q ya existía: recreada/actualizada con /F (idempotente) — ONLOGON, RL LIMITED, SIN /RU SYSTEM (§1.4: sin elevación)", taskName))
+			b.add("install", "scheduled task", CheckWARN, fmt.Sprintf("task %q already existed: recreated/updated with /F (idempotent) — ONLOGON, RL LIMITED, NO /RU SYSTEM (§1.4: no elevation)", taskName))
 			return
 		}
-		b.add("install", "tarea programada", CheckOK, fmt.Sprintf("tarea %q del USUARIO creada vía schtasks: ONLOGON, RL LIMITED, sin /RU SYSTEM (§1.4)", taskName))
+		b.add("install", "scheduled task", CheckOK, fmt.Sprintf("USER task %q created via schtasks: ONLOGON, RL LIMITED, no /RU SYSTEM (§1.4)", taskName))
 		return
 	}
-	// Fallback sin elevación (mismo mecanismo, trigger de logon del propio
-	// usuario). El script va por -EncodedCommand (sin cmd.exe ni quoting).
+	// No-elevation fallback (same mechanism, logon trigger of the user
+	// themselves). The script goes via -EncodedCommand (no cmd.exe nor quoting).
 	script := "$a = New-ScheduledTaskAction -Execute '" + psQuote(exe) + "' -Argument 'watch'; " +
 		"$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; " +
 		"$s = " + psRestartSettingsScript() + "; " +
 		"Register-ScheduledTask -TaskName '" + psQuote(taskName) + "' -Action $a -Trigger $t -Settings $s -Force | Out-Null"
 	out2, err2 := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", psEncoded(script)).CombinedOutput()
 	if err2 != nil {
-		b.add("install", "tarea programada", CheckFAIL, fmt.Sprintf(
-			"schtasks /Create: %v: %s; fallback Register-ScheduledTask: %v: %s — crea la tarea a mano (GUI: \"solo cuando TU usuario esté conectado\", acción \"%s\" watch; o Register-ScheduledTask con trigger -AtLogOn -User $env:USERNAME); §1.4: NUNCA /RU SYSTEM ni elevación",
+		b.add("install", "scheduled task", CheckFAIL, fmt.Sprintf(
+			"schtasks /Create: %v: %s; fallback Register-ScheduledTask: %v: %s — create the task by hand (GUI: \"only when YOUR user is logged on\", action \"%s\" watch; or Register-ScheduledTask with trigger -AtLogOn -User $env:USERNAME); §1.4: NEVER /RU SYSTEM nor elevation",
 			err, truncate(strings.TrimSpace(string(out)), 160), err2, truncate(strings.TrimSpace(string(out2)), 160), exe))
 		return
 	}
-	// Encargo 6 (req 4): la misma supervisión sobre la tarea del fallback.
+	// Task 6 (req 4): the same supervision over the fallback's task.
 	state, detail := supervisionApplied(taskName)
-	b.add("install", "supervisión (reinicio)", state, detail)
+	b.add("install", "supervision (restart)", state, detail)
 	if existed {
-		b.add("install", "tarea programada", CheckWARN, fmt.Sprintf("la tarea %q ya existía: recreada/actualizada (idempotente) vía Register-ScheduledTask (schtasks /SC ONLOGON fue denegado sin elevación) — trigger AtLogOn de TU usuario, principal limitado, sin /RU SYSTEM (§1.4)", taskName))
+		b.add("install", "scheduled task", CheckWARN, fmt.Sprintf("task %q already existed: recreated/updated (idempotent) via Register-ScheduledTask (schtasks /SC ONLOGON was denied without elevation) — AtLogOn trigger of YOUR user, limited principal, no /RU SYSTEM (§1.4)", taskName))
 		return
 	}
-	b.add("install", "tarea programada", CheckOK, fmt.Sprintf("tarea %q del USUARIO creada vía Register-ScheduledTask (schtasks /SC ONLOGON fue denegado sin elevación en este host): trigger AtLogOn de TU usuario, principal limitado, sin /RU SYSTEM (§1.4)", taskName))
+	b.add("install", "scheduled task", CheckOK, fmt.Sprintf("USER task %q created via Register-ScheduledTask (schtasks /SC ONLOGON was denied without elevation on this host): AtLogOn trigger of YOUR user, limited principal, no /RU SYSTEM (§1.4)", taskName))
 }
 
-// supervisionApplied aplica la supervisión (vía XML principal; si no está
-// disponible, Set-ScheduledTask de fallback) y devuelve el estado HONESTO
-// para el paso de install — la tarea queda creada SIEMPRE: el peor caso es
-// WARN (sin una pieza), jamás FAIL silencioso.
+// supervisionApplied applies supervision (main XML path; if it is not
+// available, the Set-ScheduledTask fallback) and returns the HONEST state
+// for install's step — the task is ALWAYS created: the worst case is
+// WARN (missing a piece), never a silent FAIL.
 func supervisionApplied(taskName string) (CheckState, string) {
 	if err := applySupervisionXML(taskName); err == nil {
-		return CheckOK, fmt.Sprintf("reinicio automático aplicado vía XML: si el daemon muere, la tarea lo relanza (repaso cada %d min + RestartOnFailure %d×%d min al fallo de arranque; sin tope de 72 h)",
+		return CheckOK, fmt.Sprintf("automatic restart applied via XML: if the daemon dies, the task relaunches it (pass every %d min + RestartOnFailure %d×%d min on startup failure; no 72 h cap)",
 			supervisionRepetitionMin, supervisionRestartCount, supervisionRestartIntervalMin)
 	}
 	if err := applyRestartSettings(taskName); err == nil {
-		return CheckWARN, fmt.Sprintf("reinicio automático aplicado vía Set-ScheduledTask (RestartOnFailure %d×%d min + sin tope de 72 h) — SIN el repaso por repetición (el re-registro XML no estuvo disponible): si el daemon muere de forma abrupta, reinstala para aplicarlo completo", supervisionRestartCount, supervisionRestartIntervalMin)
+		return CheckWARN, fmt.Sprintf("automatic restart applied via Set-ScheduledTask (RestartOnFailure %d×%d min + no 72 h cap) — WITHOUT the repetition pass (XML re-registration was not available): if the daemon dies abruptly, reinstall to apply it fully", supervisionRestartCount, supervisionRestartIntervalMin)
 	}
-	return CheckWARN, "la tarea quedó creada pero SIN reinicio automático (ni vía XML ni vía Set-ScheduledTask): reinstala para aplicarlo — hasta entonces, si el daemon muere NO se relanza solo"
+	return CheckWARN, "the task was created but WITHOUT automatic restart (neither via XML nor via Set-ScheduledTask): reinstall to apply it — until then, if the daemon dies it does NOT relaunch itself"
 }
 
-// psQuote escapa para un literal single-quoted de PowerShell (' → ”).
+// psQuote escapes for a PowerShell single-quoted literal (' → ”).
 func psQuote(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
-// psEncoded codifica un script como -EncodedCommand (UTF-16LE base64):
-// argv-lista, sin cmd.exe y sin problemas de quoting.
+// psEncoded encodes a script as -EncodedCommand (base64 UTF-16LE):
+// argv-list, no cmd.exe and no quoting problems.
 func psEncoded(script string) string {
 	return base64.StdEncoding.EncodeToString(utf16LE(script))
 }
@@ -408,23 +408,23 @@ func autostartPresent(taskName string) bool {
 
 func autostartRemove(b *checkBuilder, taskName string) {
 	if !taskExists(taskName) {
-		b.add("uninstall", "tarea programada", CheckINFO, fmt.Sprintf("sin tarea %q (idempotente)", taskName))
+		b.add("uninstall", "scheduled task", CheckINFO, fmt.Sprintf("no task %q (idempotent)", taskName))
 		return
 	}
 	args := schtasksDeleteArgs(taskName)
 	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
 	if err != nil {
-		b.add("uninstall", "tarea programada", CheckFAIL, fmt.Sprintf("schtasks /Delete: %v: %s", err, truncate(strings.TrimSpace(string(out)), 240)))
+		b.add("uninstall", "scheduled task", CheckFAIL, fmt.Sprintf("schtasks /Delete: %v: %s", err, truncate(strings.TrimSpace(string(out)), 240)))
 		return
 	}
-	b.add("uninstall", "tarea programada", CheckOK, fmt.Sprintf("tarea %q eliminada (schtasks /Delete /F)", taskName))
+	b.add("uninstall", "scheduled task", CheckOK, fmt.Sprintf("task %q deleted (schtasks /Delete /F)", taskName))
 }
 
-// ---------------------------------------------------------------- stop del daemon
+// ---------------------------------------------------------------- daemon stop
 
-// stopDaemonPID: intento ELEGANTE (taskkill sin /F envía WM_CLOSE; un proceso
-// de consola desatachado puede ignorarlo — el caller verifica el lock y solo
-// entonces fuerza).
+// stopDaemonPID: ELEGANT attempt (taskkill without /F sends WM_CLOSE; a
+// detached console process may ignore it — the caller checks the lock and
+// only then forces).
 func stopDaemonPID(pid int) error {
 	out, err := exec.Command("taskkill", "/PID", strconv.Itoa(pid)).CombinedOutput()
 	if err != nil {
@@ -443,8 +443,8 @@ func forceKillDaemonPID(pid int) error {
 
 // ---------------------------------------------------------------- run-now
 
-// startWatchDetached lanza `<exe> watch` desatachado (sin consola nueva ni
-// grupo del instalador) y no espera: el daemon queda en background.
+// startWatchDetached launches `<exe> watch` detached (no new console nor
+// installer group) and does not wait: the daemon stays in the background.
 func startWatchDetached(exe string) error {
 	cmd := exec.Command(exe, "watch")
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -457,7 +457,7 @@ func startWatchDetached(exe string) error {
 	return nil
 }
 
-// ---------------------------------------------------------------- elevación (§1.4)
+// ---------------------------------------------------------------- elevation (§1.4)
 
 func processIsElevated() (bool, error) {
 	t, err := windows.OpenCurrentProcessToken()

@@ -1,8 +1,8 @@
-// Encargo 7, I5 — test del rekey de cursors heredados: si la normalización
-// (winpath) cambia la clave de una fuente conocida, la fila con la clave
-// HEREDADA se elimina y el primer ciclo escribe la fila NUEVA con el cursor
-// correcto re-derivado (sin pérdida de datos); si el input no cambió, la
-// fila sigue viva (misma clave).
+// Task 7, I5 — test of the rekey of the inherited cursors: if the
+// normalization (winpath) changes the key of a known source, the row with
+// the INHERITED key is deleted and the first cycle writes the NEW row with
+// the correctly re-derived cursor (without data loss); if the input did not
+// change, the row stays alive (the same key).
 package daemon
 
 import (
@@ -18,7 +18,7 @@ import (
 	"github.com/mirlum/scout/internal/winpath"
 )
 
-func TestEncargo7CursorsHeredadosRekey(t *testing.T) {
+func TestTask7LegacyCursorsRekey(t *testing.T) {
 	home := t.TempDir()
 	installFixtureOpenCode(t, home)
 	if runtime.GOOS == "windows" {
@@ -27,9 +27,9 @@ func TestEncargo7CursorsHeredadosRekey(t *testing.T) {
 	t.Setenv("HOME", home)
 	ps := tmpPathSet(t)
 
-	// Clave heredada: la fórmula ANTERIOR (input sin normalizar — exactamente
-	// como la componía el daemon pre-I5 sobre ESTE root) pre-sembrada en el
-	// buffer, como quedaría tras actualizar el binario.
+	// The inherited key: the PREVIOUS formula (the input without normalization
+	// — exactly as the pre-I5 daemon composed it over THIS root) pre-seeded in
+	// the buffer, as it would be after updating the binary.
 	root := filepath.Join(home, ".local", "share", "opencode")
 	key, err := redact.LoadOrCreate(ps.HashKey)
 	if err != nil {
@@ -39,8 +39,8 @@ func TestEncargo7CursorsHeredadosRekey(t *testing.T) {
 	nueva := key.HMACProject(winpath.Normalize("root:" + root))
 	cambio := heredada != nueva
 
-	// Pre-sembrar la fila heredada (buffer 1.3 con cursor viejo; la fuente
-	// sqlite completa es <hash-root>/<db-file>).
+	// Pre-seed the inherited row (buffer 1.3 with the old cursor; the complete
+	// sqlite source is <hash-root>/<db-file>).
 	cfg := config.Defaults()
 	st, err := store.Open(ps.Buffer, store.ModeWriter)
 	if err != nil {
@@ -52,7 +52,7 @@ func TestEncargo7CursorsHeredadosRekey(t *testing.T) {
 	st.Close()
 
 	if err := daemonRunOnce(t, ps, &cfg); err != nil {
-		t.Fatalf("primer ciclo tras actualizar: %v", err)
+		t.Fatalf("first cycle after the update: %v", err)
 	}
 
 	st, err = store.Open(ps.Buffer, store.ModeReadOnly)
@@ -62,18 +62,18 @@ func TestEncargo7CursorsHeredadosRekey(t *testing.T) {
 	defer st.Close()
 
 	if cambio {
-		// El input cambió con la normalización: la fila heredada NO queda
-		// huérfana (se elimina) y la NUEVA clave tiene el cursor correcto.
+		// The input changed with the normalization: the inherited row does NOT
+		// stay orphaned (it is deleted) and the NEW key has the correct cursor.
 		var n int
 		if err := st.DB().QueryRow(`SELECT count(*) FROM cursors WHERE fuente = ?`, heredada).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		if n != 0 {
-			t.Fatalf("cursor heredado %v sobrevivió (huérfano que infla doctor)", heredada)
+			t.Fatalf("the inherited cursor %v survived (an orphan that inflates doctor)", heredada)
 		}
 	}
-	// La clave vigente existe y trae rowids re-derivados (sin pérdida de datos):
-	// la fuente sqlite completa es <hash-root>/<db-file>.
+	// The current key exists and brings the re-derived rowids (without data
+	// loss): the complete sqlite source is <hash-root>/<db-file>.
 	var cursor sql.NullString
 	var found int
 	if err := st.DB().QueryRow(`SELECT count(*), (SELECT cursor FROM cursors WHERE fuente LIKE ? LIMIT 1) FROM cursors WHERE fuente LIKE ?`, nueva+`/%`, nueva+`/%`).Scan(&found, &cursor); err != nil {
@@ -89,6 +89,6 @@ func TestEncargo7CursorsHeredadosRekey(t *testing.T) {
 			}
 			rows.Close()
 		}
-		t.Fatalf("cursor vigente tras el ciclo: found=%d cursor=%q (want 1 fila con rowids re-derivados) heredada=%v nueva=%v", found, cursor.String, heredada, nueva)
+		t.Fatalf("current cursor after the cycle: found=%d cursor=%q (want 1 row with the re-derived rowids) inherited=%v new=%v", found, cursor.String, heredada, nueva)
 	}
 }

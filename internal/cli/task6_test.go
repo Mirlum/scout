@@ -20,15 +20,15 @@ import (
 // TestRedactStackPolitica62: el stack reducido cumple la política §6.2 —
 // home → ~, SIN valores de argumentos (se descartan), file:line conservado,
 // tope de tramas.
-func TestRedactStackPolitica62(t *testing.T) {
+func TestRedactStackPolicy62(t *testing.T) {
 	home, _ := os.UserHomeDir() // el home REAL: paniclog.Stack redacts os.UserHomeDir()
-	sintetico := []byte("goroutine 1 [running]:\n" +
+	synthetic := []byte("goroutine 1 [running]:\n" +
 		"main.boom(0xc000123456)\n" +
 		"\t" + home + "/secreto/main.go:9 +0x1e5\n" +
 		"main.main()\n" +
 		"\t" + home + "/secreto/main.go:15 +0x32\n" +
 		"muchas tramas más que NO deben entrar completas…\n")
-	got := paniclog.Stack(sintetico)
+	got := paniclog.Stack(synthetic)
 	if strings.Contains(got, home) && home != "" {
 		// El home del stack sintético debe salir como ~ (o ya redactado).
 		if !strings.Contains(got, "~/") {
@@ -48,8 +48,8 @@ func TestRedactStackPolitica62(t *testing.T) {
 
 // TestRedactStackHomeRealRedactado: el home REAL del usuario (donde vive el
 // datadir) NO sale en claro.
-func TestRedactStackHomeRealRedactado(t *testing.T) {
-	stack := debugStackCon(t, "github.com/mirlum/scout/internal/daemon/lock.go:99")
+func TestRedactStackRealHomeRedacted(t *testing.T) {
+	stack := debugStackContaining(t, "github.com/mirlum/scout/internal/daemon/lock.go:99")
 	got := paniclog.Stack(stack)
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.Contains(got, home) {
 		t.Fatalf("política §6.2: el home real del usuario quedó en claro:\n%s", got)
@@ -58,7 +58,7 @@ func TestRedactStackHomeRealRedactado(t *testing.T) {
 
 // TestRedactStackElipsisUnaVez (revisión del Encargo 6): el tope de 12
 // tramas añade la elipsis '…' UNA sola vez (antes: una por trama restante).
-func TestRedactStackElipsisUnaVez(t *testing.T) {
+func TestRedactStackEllipsisOnce(t *testing.T) {
 	var bld strings.Builder
 	bld.WriteString("goroutine 1 [running]:\n")
 	for i := 0; i < 20; i++ {
@@ -80,35 +80,35 @@ func TestRedactStackElipsisUnaVez(t *testing.T) {
 // TestRedactMessagePolitica62 (revisión del Encargo 6): el MENSAJE del
 // pánico pasa por el redactado — home → ~ y PatternRedact (rutas con usuario
 // doméstico y credenciales; un panic value arbitrario ya no va en claro).
-func TestRedactMessagePolitica62(t *testing.T) {
+func TestRedactMessagePolicy62(t *testing.T) {
 	homeReal, _ := os.UserHomeDir()
-	casos := []struct {
-		nombre string
+	cases := []struct {
+		name   string
 		in     string
 		want   string
 		noWant string
 	}{
 		{
-			nombre: "clave API",
+			name:   "clave API",
 			in:     "boom con sk-abcdefgh123456",
 			want:   "[redacted]",
 			noWant: "sk-abcdefgh123456",
 		},
 		{
-			nombre: "ruta con usuario doméstico",
+			name:   "ruta con usuario doméstico",
 			in:     `boom en C:\Users\otrouser\proyecto\sec.md`,
 			want:   `C:\Users\[redacted-user]\proyecto\sec.md`,
 			noWant: `otrouser`,
 		},
 		{
-			nombre: "home del usuario → ~",
+			name:   "home del usuario → ~",
 			in:     "boom con la ruta del home " + homeReal,
 			want:   "~",
 			noWant: homeReal,
 		},
 	}
-	for _, c := range casos {
-		t.Run(c.nombre, func(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
 			got := paniclog.Message(c.in)
 			if !strings.Contains(got, c.want) {
 				t.Fatalf("mensaje redactado sin %q:\n%s", c.want, got)
@@ -123,7 +123,7 @@ func TestRedactMessagePolitica62(t *testing.T) {
 // TestReportPanicMensajeRedactadoEnLog (revisión del Encargo 6): un panic
 // value con rutas y credenciales sale REDACTADO tanto a stderr como al log
 // del sink (antes solo el stack iba redactado).
-func TestReportPanicMensajeRedactadoEnLog(t *testing.T) {
+func TestReportPanicMessageRedactedInLog(t *testing.T) {
 	tmp := isolateInstallEnv(t)
 	code := ReportPanic(
 		"boom de test con sk-abcdefgh123456 y C:\\Users\\otrouser\\proyecto\\sec.md",
@@ -139,18 +139,18 @@ func TestReportPanicMensajeRedactadoEnLog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("el pánico NO quedó en el log del sink: %v", err)
 	}
-	linea := string(b)
+	line := string(b)
 	for _, want := range []string{
 		"[redacted]",                   // la clave API
 		`C:\\Users\\[redacted-user]\\`, // la ruta (JSON-escapada en el log)
 	} {
-		if !strings.Contains(linea, want) {
-			t.Fatalf("log del pánico sin el mensaje redactado %q:\n%s", want, linea)
+		if !strings.Contains(line, want) {
+			t.Fatalf("log del pánico sin el mensaje redactado %q:\n%s", want, line)
 		}
 	}
 	for _, no := range []string{"sk-abcdefgh123456", "otrouser"} {
-		if strings.Contains(linea, no) {
-			t.Fatalf("política §6.2: %q en claro en el log del pánico:\n%s", no, linea)
+		if strings.Contains(line, no) {
+			t.Fatalf("política §6.2: %q en claro en el log del pánico:\n%s", no, line)
 		}
 	}
 }
@@ -160,7 +160,7 @@ func TestReportPanicMensajeRedactadoEnLog(t *testing.T) {
 // stderr — mejor esfuerzo, jamás silencio total (§6.2); no hay log del sink
 // porque no hay datadir donde escribirlo (paths.Default falla por
 // construcción, paths.go).
-func TestReportPanicDatadirIrresoluble(t *testing.T) {
+func TestReportPanicUnresolvableDatadir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Setenv("LOCALAPPDATA", "")
 	} else {
@@ -193,20 +193,20 @@ func TestReportPanicDatadirIrresoluble(t *testing.T) {
 
 // debugStackCon genera un stack REAL del proceso de test (las rutas del
 // runtime de Go del runner, con home posiblemente incluido).
-func debugStackCon(t *testing.T, contiene string) []byte {
+func debugStackContaining(t *testing.T, contains string) []byte {
 	t.Helper()
 	buf := make([]byte, 64*1024)
 	n := runtime.Stack(buf, false)
 	b := buf[:n]
-	if !strings.Contains(string(b), contiene) {
-		t.Skipf("stack sin %q (runner): %s", contiene, b)
+	if !strings.Contains(string(b), contains) {
+		t.Skipf("stack sin %q (runner): %s", contains, b)
 	}
 	return b
 }
 
 // TestReportPanicLogYExit70 (req 3): el pánico forzado se escribe AL LOG del
 // sink y devuelve el exit code 70 (≠ 0/1/2/3 semánticos).
-func TestReportPanicLogYExit70(t *testing.T) {
+func TestReportPanicLogAndExit70(t *testing.T) {
 	// Datadir sintético (paths responde al env; jamás el host real).
 	tmp := isolateInstallEnv(t)
 	code := ReportPanic("boom de test: assignment to entry in nil map", []byte(
@@ -222,18 +222,18 @@ func TestReportPanicLogYExit70(t *testing.T) {
 	if err != nil {
 		t.Fatalf("el pánico NO quedó en el log del sink: %v", err)
 	}
-	linea := string(b)
+	line := string(b)
 	for _, want := range []string{
 		`"level":"ERROR"`,
 		"panic",
 		"boom de test",
 	} {
-		if !strings.Contains(linea, want) {
-			t.Fatalf("log del pánico sin %q:\n%s", want, linea)
+		if !strings.Contains(line, want) {
+			t.Fatalf("log del pánico sin %q:\n%s", want, line)
 		}
 	}
 	// Política §6.2 en el log: el stack va redactado (file:line, sin valores).
-	if strings.Contains(linea, "0xc000") {
-		t.Fatalf("log del pánico con valores hex del stack:\n%s", linea)
+	if strings.Contains(line, "0xc000") {
+		t.Fatalf("log del pánico con valores hex del stack:\n%s", line)
 	}
 }

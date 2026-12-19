@@ -1,8 +1,8 @@
 //go:build windows
 
-// Protección de hash.key en Windows (§6.2): ACL restrictiva — DACL protegida
-// que solo concede acceso al usuario actual y a SYSTEM. Los permisos por
-// chmod no son efectivos en Windows NTFS.
+// Protection of hash.key on Windows (§6.2): restrictive ACL — a protected
+// DACL that grants access only to the current user and SYSTEM. chmod
+// permissions are not effective on Windows NTFS.
 package redact
 
 import (
@@ -15,25 +15,25 @@ import (
 func protectKeyFile(path string) error {
 	sid, err := currentUserSID()
 	if err != nil {
-		return fmt.Errorf("obteniendo SID del usuario actual: %w", err)
+		return fmt.Errorf("getting the current user's SID: %w", err)
 	}
-	// DACL protegida (P): sin herencia ni ACEs heredables;
-	// A;;FA = acceso total solo a SYSTEM y al usuario dueño.
+	// Protected DACL (P): no inheritance or inheritable ACEs;
+	// A;;FA = full access only to SYSTEM and the owning user.
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)(A;;FA;;;" + sid + ")")
 	if err != nil {
-		return fmt.Errorf("construyendo DACL solo-usuario: %w", err)
+		return fmt.Errorf("building the user-only DACL: %w", err)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return fmt.Errorf("extrayendo DACL: %w", err)
+		return fmt.Errorf("extracting the DACL: %w", err)
 	}
 	if dacl == nil {
-		return errors.New("redact: SDDL sin DACL")
+		return errors.New("redact: SDDL without a DACL")
 	}
 	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		nil, nil, dacl, nil); err != nil {
-		return fmt.Errorf("aplicando DACL a %s: %w", path, err)
+		return fmt.Errorf("applying the DACL to %s: %w", path, err)
 	}
 	return nil
 }

@@ -188,13 +188,13 @@ func (s *screenBuf) text() string {
 }
 
 // modosDeTerminal: las dos familias de comportamiento de \n que existen.
-func modosDeTerminal() []struct {
-	nombre string
-	onlcr  bool
+func terminalModes() []struct {
+	name  string
+	onlcr bool
 } {
 	return []struct {
-		nombre string
-		onlcr  bool
+		name  string
+		onlcr bool
 	}{
 		{"terminal estricta (LF conserva columna)", false},
 		{"terminal con ONLCR (\\n=CRLF)", true},
@@ -203,7 +203,7 @@ func modosDeTerminal() []struct {
 
 // repintado es el oráculo: pinta los frames EN ORDEN en la misma pantalla y
 // devuelve lo que quedó (con la geometría dada).
-func repintado(w, h int, onlcr bool, frames ...string) (texto string, scrolls int) {
+func repaint(w, h int, onlcr bool, frames ...string) (text string, scrolls int) {
 	s := newScreenBuf(w, h, onlcr)
 	for _, f := range frames {
 		s.feed(f)
@@ -212,26 +212,26 @@ func repintado(w, h int, onlcr bool, frames ...string) (texto string, scrolls in
 }
 
 // pantallaDe pinta UN frame solo (lo que la terminal mostraría sin previo).
-func pantallaDe(w, h int, onlcr bool, solo string) string {
+func screenFrom(w, h int, onlcr bool, only string) string {
 	s := newScreenBuf(w, h, onlcr)
-	s.feed(solo)
+	s.feed(only)
 	return s.text()
 }
 
-// lvEnPantalla arma una liveVista con pantalla alterna sobre buf, reloj
+// lvEnPantalla arma una liveView con pantalla alterna sobre buf, reloj
 // fijo y tamaño de terminal INYECTADO (los ciclos del test clonan y cambian
 // el buffer de salida).
-func lvEnPantalla(ps paths.PathSet, buf *bytes.Buffer, ck *relojFalso) *liveVista {
-	return lvTam(ps, buf, ck, 120, 30)
+func liveOnScreen(ps paths.PathSet, buf *bytes.Buffer, ck *fakeClock) *liveView {
+	return liveSize(ps, buf, ck, 120, 30)
 }
 
-func lvTam(ps paths.PathSet, buf *bytes.Buffer, ck *relojFalso, ancho, alto int) *liveVista {
-	return &liveVista{
+func liveSize(ps paths.PathSet, buf *bytes.Buffer, ck *fakeClock, width, height int) *liveView {
+	return &liveView{
 		ps: ps, cfg: defaultCfg(), opts: StatusOptions{Clock: ck},
 		window: 24 * time.Hour, interval: 2 * time.Second,
 		out: io.Discard, errw: io.Discard, now: ck.Now,
 		screen: &liveScreen{out: buf, tty: true},
-		tam:    func() (int, int) { return ancho, alto },
+		size:   func() (int, int) { return width, height },
 	}
 }
 
@@ -243,29 +243,29 @@ func lvTam(ps paths.PathSet, buf *bytes.Buffer, ck *relojFalso, ancho, alto int)
 // línea, la cola del frame anterior queda en pantalla — el "resto de texto
 // entre frames" y el "pie pegado a otras líneas" del propietario (p. ej.
 // 'hace 19.8h· Ctrl+C para salir)').
-func TestDiagnosticoResiduoFilasMasCortas(t *testing.T) {
-	for _, modo := range modosDeTerminal() {
-		t.Run(modo.nombre, func(t *testing.T) {
+func TestResidueDiagnosticShorterRows(t *testing.T) {
+	for _, mode := range terminalModes() {
+		t.Run(mode.name, func(t *testing.T) {
 			ctx := context.Background()
 			ps := tmpPathSet(t)
 			release := holdLockFile(t, ps.DaemonLock)
 			defer release()
 			base := time.Now().Add(-time.Hour).Truncate(time.Second)
-			ck := &relojFalso{t: base}
+			ck := &fakeClock{t: base}
 			agentID := "opencode:opencode.db:ses_dbfe63755ffeLbQHtfB3f5F"
-			ahora := base.UnixMilli()
-			wr := writeBuffer(t, ps, []store.AgentRow{agentRow(agentID, "opencode", "", ahora)},
+			now := base.UnixMilli()
+			wr := writeBuffer(t, ps, []store.AgentRow{agentRow(agentID, "opencode", "", now)},
 				[]model.Sample{sampleOf(agentID, base.Add(-40*time.Second).UnixMilli(), model.EstadoOK, "actividad_reciente", 100, nil)})
-			dirLargo := "C:/Users/Casa/proyectos/proyecto-con-nombre-muy-largo-de-mas"
+			longDir := "C:/Users/Casa/proyectos/proyecto-con-nombre-muy-largo-de-mas"
 			if err := wr.PersistCycle(ctx, nil, nil, nil, nil, nil, nil, store.AgentLocationRow{
-				AgentID: agentID, WorkingDirectory: dirLargo, Host: "h",
-				DisplayName: "proyecto-con-nombre-muy-largo " + agentloc.ShortSessionID(agentID), UpdatedAt: ahora,
+				AgentID: agentID, WorkingDirectory: longDir, Host: "h",
+				DisplayName: "proyecto-con-nombre-muy-largo " + agentloc.ShortSessionID(agentID), UpdatedAt: now,
 			}); err != nil {
 				t.Fatal(err)
 			}
 
-			var frame1, frame2, frameAviso, frame4 bytes.Buffer
-			if err := lvEnPantalla(ps, &frame1, ck).ciclo(ctx); err != nil {
+			var frame1, frame2, warningFrame, frame4 bytes.Buffer
+			if err := liveOnScreen(ps, &frame1, ck).cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(frame1.String(), "proyecto-con-nombre-muy") {
@@ -279,12 +279,12 @@ func TestDiagnosticoResiduoFilasMasCortas(t *testing.T) {
 			// MÁS CORTA (misma posición, menos caracteres).
 			if err := wr.PersistCycle(ctx, nil, nil, nil, nil, nil, nil, store.AgentLocationRow{
 				AgentID: agentID, WorkingDirectory: "C:/Users/Casa/proyectos/corto", Host: "h",
-				DisplayName: "corto " + agentloc.ShortSessionID(agentID), UpdatedAt: ahora,
+				DisplayName: "corto " + agentloc.ShortSessionID(agentID), UpdatedAt: now,
 			}); err != nil {
 				t.Fatal(err)
 			}
 			ck.t = ck.t.Add(2 * time.Second)
-			if err := lvEnPantalla(ps, &frame2, ck).ciclo(ctx); err != nil {
+			if err := liveOnScreen(ps, &frame2, ck).cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
 
@@ -295,35 +295,35 @@ func TestDiagnosticoResiduoFilasMasCortas(t *testing.T) {
 				t.Fatal(err)
 			}
 			ck.t = ck.t.Add(2 * time.Second)
-			if err := lvEnPantalla(ps, &frameAviso, ck).ciclo(ctx); err != nil {
+			if err := liveOnScreen(ps, &warningFrame, ck).cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(frameAviso.String(), "aviso: lectura del buffer falló") {
-				t.Fatalf("el ciclo fallido no mostró el aviso:\n%s", frameAviso.String())
+			if !strings.Contains(warningFrame.String(), "warning: buffer read failed") {
+				t.Fatalf("el ciclo fallido no mostró el warning:\n%s", warningFrame.String())
 			}
-			writeBuffer(t, ps, []store.AgentRow{agentRow(agentID, "opencode", "", ahora)},
+			writeBuffer(t, ps, []store.AgentRow{agentRow(agentID, "opencode", "", now)},
 				[]model.Sample{sampleOf(agentID, base.Add(-40*time.Second).UnixMilli(), model.EstadoOK, "actividad_reciente", 100, nil)})
 			ck.t = ck.t.Add(2 * time.Second)
-			if err := lvEnPantalla(ps, &frame4, ck).ciclo(ctx); err != nil {
+			if err := liveOnScreen(ps, &frame4, ck).cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(frame4.String(), "aviso:") {
-				t.Fatalf("el ciclo limpio arrastró el aviso:\n%s", frame4.String())
+			if strings.Contains(frame4.String(), "warning:") {
+				t.Fatalf("el ciclo limpio arrastró el warning:\n%s", frame4.String())
 			}
 
 			// ORÁCULO sobre los dos encogimientos: repintar sobre el frame
 			// previo deja EXACTAMENTE lo que deja el frame nuevo solo.
 			for _, c := range []struct {
-				nombre      string
-				prev, nuevo string
+				name      string
+				prev, new string
 			}{
 				{"fila más corta (nombre acortado)", frame1.String(), frame2.String()},
-				{"aviso retirado (frame se acorta)", frameAviso.String(), frame4.String()},
+				{"aviso retirado (frame se acorta)", warningFrame.String(), frame4.String()},
 			} {
-				got, _ := repintado(120, 30, modo.onlcr, c.prev, c.nuevo)
-				esperado := pantallaDe(120, 30, modo.onlcr, c.nuevo)
-				if got != esperado {
-					t.Errorf("RESIDUO CONFIRMADO (%s / %s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO (frame nuevo solo) ---\n%s", modo.nombre, c.nombre, got, esperado)
+				got, _ := repaint(120, 30, mode.onlcr, c.prev, c.new)
+				expected := screenFrom(120, 30, mode.onlcr, c.new)
+				if got != expected {
+					t.Errorf("RESIDUO CONFIRMADO (%s / %s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO (frame nuevo solo) ---\n%s", mode.name, c.name, got, expected)
 				}
 			}
 		})
@@ -336,18 +336,18 @@ func TestDiagnosticoResiduoFilasMasCortas(t *testing.T) {
 // desplazado dejando residuo del anterior. Es el caso real del host ("12
 // raíces en cabecera vs 13 en tabla", "Terapp 15gxl ×2", filas "hace 3m"
 // entre restos): las filas del frame 1 llevaban la MISMA sesión con edad más
-// vieja ("hace 40s") que el frame 2 ("hace 42s") — no son otra fuente de
+// vieja ("40s ago") que el frame 2 ("42s ago") — no son otra fuente de
 // datos: son residuo del frame anterior, tal como desmiente comparar contra
 // UNA ejecución de `status --json` (edades frescas, una fila por sesión).
-func TestDiagnosticoResiduoFrameExcedeViewport(t *testing.T) {
-	for _, modo := range modosDeTerminal() {
-		t.Run(modo.nombre, func(t *testing.T) {
+func TestResidueDiagnosticFrameExceedsViewport(t *testing.T) {
+	for _, mode := range terminalModes() {
+		t.Run(mode.name, func(t *testing.T) {
 			ctx := context.Background()
 			ps := tmpPathSet(t)
 			release := holdLockFile(t, ps.DaemonLock)
 			defer release()
 			base := time.Now().Add(-time.Hour).Truncate(time.Second)
-			ck := &relojFalso{t: base}
+			ck := &fakeClock{t: base}
 
 			// 12 raíces × 3 hijas = 48 filas de tabla: con cabecera, resumen
 			// y pie el frame ronda las 56 líneas — más alto que CUALQUIER
@@ -368,43 +368,43 @@ func TestDiagnosticoResiduoFrameExcedeViewport(t *testing.T) {
 			writeBuffer(t, ps, agents, samples)
 
 			var frame1, frame2 bytes.Buffer
-			if err := lvTam(ps, &frame1, ck, 120, 30).ciclo(ctx); err != nil {
+			if err := liveSize(ps, &frame1, ck, 120, 30).cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(frame1.String(), "hace 40s") {
-				t.Fatalf("frame 1 sin el marcador 'hace 40s' (cabecera y filas):\n%s", frame1.String())
+			if !strings.Contains(frame1.String(), "40s ago") {
+				t.Fatalf("frame 1 sin el marcador '40s ago' (cabecera y filas):\n%s", frame1.String())
 			}
 			ck.t = ck.t.Add(2 * time.Second)
-			// Frame 2: la MISMA sesión con edad fresca "hace 42s".
-			if err := lvTam(ps, &frame2, ck, 120, 30).ciclo(ctx); err != nil {
+			// Frame 2: la MISMA sesión con edad fresca "42s ago".
+			if err := liveSize(ps, &frame2, ck, 120, 30).cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(frame2.String(), "hace 42s") {
-				t.Fatalf("frame 2 sin el marcador 'hace 42s':\n%s", frame2.String())
+			if !strings.Contains(frame2.String(), "42s ago") {
+				t.Fatalf("frame 2 sin el marcador '42s ago':\n%s", frame2.String())
 			}
 
-			txt, scrolls := repintado(120, 30, modo.onlcr, frame1.String(), frame2.String())
+			txt, scrolls := repaint(120, 30, mode.onlcr, frame1.String(), frame2.String())
 			if scrolls > 0 {
 				t.Errorf("el frame hizo scroll %d fila(s) — un frame NUNCA debe exceder la altura de la terminal", scrolls)
 			}
 			// El marcador de cada frame sobrevive íntegro en la CABECERA (no
 			// en las celdas, que el recorte por ancho acorta — req 2): la
-			// edad del frame 1 ("hace 40s") NO puede quedar en pantalla tras
-			// repintar el frame 2 ("hace 42s").
-			if strings.Contains(txt, "hace 40s") {
-				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla conserva la cabecera del FRAME ANTERIOR ('hace 40s') junto a la fresca:\n%s", modo.nombre, txt)
+			// edad del frame 1 ("40s ago") NO puede quedar en pantalla tras
+			// repintar el frame 2 ("42s ago").
+			if strings.Contains(txt, "40s ago") {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla conserva la cabecera del FRAME ANTERIOR ('40s ago') junto a la fresca:\n%s", mode.name, txt)
 			}
-			if !strings.Contains(txt, "hace 42s") {
+			if !strings.Contains(txt, "42s ago") {
 				t.Errorf("el frame 2 no se pintó completo:\n%s", txt)
 			}
 			if n := strings.Count(txt, "raiz00"); n > 1 {
-				t.Errorf("RESIDUO CONFIRMADO (%s): la misma fila aparece %d veces (caso 'Terapp 15gxl' ×2):\n%s", modo.nombre, n, txt)
+				t.Errorf("RESIDUO CONFIRMADO (%s): la misma fila aparece %d veces (caso 'Terapp 15gxl' ×2):\n%s", mode.name, n, txt)
 			}
 			// ORÁCULO: repintar sobre el frame anterior debe dejar EXACTAMENTE
 			// lo que deja el frame nuevo solo.
-			esperado := pantallaDe(120, 30, modo.onlcr, frame2.String())
-			if txt != esperado {
-				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO ---\n%s", modo.nombre, txt, esperado)
+			expected := screenFrom(120, 30, mode.onlcr, frame2.String())
+			if txt != expected {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO ---\n%s", mode.name, txt, expected)
 			}
 		})
 	}
@@ -416,18 +416,18 @@ func TestDiagnosticoResiduoFrameExcedeViewport(t *testing.T) {
 // cesión (eventos, resumen) y `filasDisp` no la contaban → el frame
 // desbordaba `usable` en EXACTAMENTE 1 línea y la guardia final
 // (`lineas[:usable]`) recortaba el PIE — la edad de los datos
-// ("datos de hace 2s · Ctrl+C para salir") desaparecía justo en el ciclo de
+// ("data from 2s · Ctrl+C para salir") desaparecía justo en el ciclo de
 // fallo, cuando más importa. Con la tabla LLENA (el contador "… +N filas
 // más" en pantalla) el desborde ocurre siempre.
-func TestDiagnosticoResiduoAvisoEntraEnPresupuesto(t *testing.T) {
-	for _, modo := range modosDeTerminal() {
-		t.Run(modo.nombre, func(t *testing.T) {
+func TestResidueDiagnosticWarningCountsInBudget(t *testing.T) {
+	for _, mode := range terminalModes() {
+		t.Run(mode.name, func(t *testing.T) {
 			ctx := context.Background()
 			ps := tmpPathSet(t)
 			release := holdLockFile(t, ps.DaemonLock)
 			defer release()
 			base := time.Now().Add(-time.Hour).Truncate(time.Second)
-			ck := &relojFalso{t: base}
+			ck := &fakeClock{t: base}
 
 			// 24 raíces: la tabla llena el presupuesto a 120×30 (contador
 			// en pantalla) — la condición bajo la cual el aviso no contado
@@ -441,11 +441,11 @@ func TestDiagnosticoResiduoAvisoEntraEnPresupuesto(t *testing.T) {
 			}
 			wr := writeBuffer(t, ps, agents, samples)
 
-			// UNA liveVista viva a través de los ciclos (el redibujo con
+			// UNA liveView viva a través de los ciclos (el redibujo con
 			// aviso necesita lv.prev poblado: los datos del ciclo 1).
-			var frame1, frameAviso, frame3 bytes.Buffer
-			lv := lvEnPantalla(ps, &frame1, ck)
-			if err := lv.ciclo(ctx); err != nil {
+			var frame1, warningFrame, frame3 bytes.Buffer
+			lv := liveOnScreen(ps, &frame1, ck)
+			if err := lv.cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(frame1.String(), "… +") {
@@ -458,28 +458,28 @@ func TestDiagnosticoResiduoAvisoEntraEnPresupuesto(t *testing.T) {
 			if err := os.Remove(ps.Buffer); err != nil {
 				t.Fatal(err)
 			}
-			lv.screen.out = &frameAviso
+			lv.screen.out = &warningFrame
 			ck.t = ck.t.Add(2 * time.Second)
-			if err := lv.ciclo(ctx); err != nil {
+			if err := lv.cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			avisoFrame := frameAviso.String()
-			if !strings.Contains(avisoFrame, "aviso: lectura del buffer falló") {
-				t.Fatalf("el ciclo fallido no mostró el aviso:\n%s", avisoFrame)
+			warningText := warningFrame.String()
+			if !strings.Contains(warningText, "warning: buffer read failed") {
+				t.Fatalf("el ciclo fallido no mostró el warning:\n%s", warningText)
 			}
-			if !strings.Contains(avisoFrame, "… +") {
-				t.Fatalf("precondición: el frame con aviso no lleva la tabla llena:\n%s", avisoFrame)
+			if !strings.Contains(warningText, "… +") {
+				t.Fatalf("precondición: el frame con aviso no lleva la tabla llena:\n%s", warningText)
 			}
 			// EL REPRO: sin el fix, el aviso no contado desborda `usable`
 			// en 1 y la guardia recorta el pie (la edad de los datos).
-			if !strings.Contains(avisoFrame, "Ctrl+C para salir") {
-				t.Fatalf("el pie fue recortado por la guardia en el ciclo de fallo — la edad de los datos desapareció (aviso fuera del presupuesto):\n%s", avisoFrame)
+			if !strings.Contains(warningText, "Ctrl+C to exit") {
+				t.Fatalf("el pie fue recortado por la guardia en el ciclo de fallo — la edad de los datos desapareció (aviso fuera del presupuesto):\n%s", warningText)
 			}
 			// Contador honesto a 120 columnas SIN palabra cortada (revisión:
 			// el texto acortado cabe completo — el golden de 120 no muestra
 			// el contador porque su tabla no llena el presupuesto).
-			if !strings.Contains(avisoFrame, "— agranda la terminal o filtra con --harness/--estado/--agent") {
-				t.Fatalf("el contador a 120 columnas quedó cortado a mitad de palabra:\n%s", avisoFrame)
+			if !strings.Contains(warningText, "— widen the terminal or filter with --harness/--estado/--agent") {
+				t.Fatalf("el contador a 120 columnas quedó cortado a mitad de palabra:\n%s", warningText)
 			}
 
 			// Lectura restablecida: ciclo limpio y oráculo de no-residuo
@@ -487,13 +487,13 @@ func TestDiagnosticoResiduoAvisoEntraEnPresupuesto(t *testing.T) {
 			writeBuffer(t, ps, agents, samples)
 			lv.screen.out = &frame3
 			ck.t = ck.t.Add(2 * time.Second)
-			if err := lv.ciclo(ctx); err != nil {
+			if err := lv.cycle(ctx); err != nil {
 				t.Fatal(err)
 			}
-			got, _ := repintado(120, 30, modo.onlcr, avisoFrame, frame3.String())
-			esperado := pantallaDe(120, 30, modo.onlcr, frame3.String())
-			if got != esperado {
-				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO (frame nuevo solo) ---\n%s", modo.nombre, got, esperado)
+			got, _ := repaint(120, 30, mode.onlcr, warningText, frame3.String())
+			expected := screenFrom(120, 30, mode.onlcr, frame3.String())
+			if got != expected {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO (frame nuevo solo) ---\n%s", mode.name, got, expected)
 			}
 		})
 	}
@@ -501,15 +501,15 @@ func TestDiagnosticoResiduoAvisoEntraEnPresupuesto(t *testing.T) {
 
 // ---------------------------------------------------------------- caso 4
 // REVISIÓN del Encargo 8, fix 2 — el pie pasa por el recorte: era la única
-// línea del frame sin `línea(s, ancho)`. Con la tabla llena y un pie más
-// ancho que la terminal (a 36 columnas, "(datos de hace 20.0h · Ctrl+C para
+// línea del frame sin `line(s, ancho)`. Con la tabla llena y un pie más
+// ancho que la terminal (a 36 columnas, "(data from 20.0h · Ctrl+C para
 // salir)" mide 41) el wrap añadía una fila física y el \r\n final empujaba
 // un SCROLL — residuo fuera del alcance del clear-below del ciclo
 // siguiente (el defecto que la mecánica del Encargo 8 elimina, persistente
 // por esta vía).
-func TestDiagnosticoResiduoPieMasAnchoQueTerminal(t *testing.T) {
-	for _, modo := range modosDeTerminal() {
-		t.Run(modo.nombre, func(t *testing.T) {
+func TestResidueDiagnosticFooterWiderThanTerminal(t *testing.T) {
+	for _, mode := range terminalModes() {
+		t.Run(mode.name, func(t *testing.T) {
 			base := time.Unix(1_765_000_000, 0).UTC()
 			// 26 raíces: la tabla llena el presupuesto a 36×24 (filasDisp
 			// 15 → el contador entra y el frame ocupa las 23 filas útiles).
@@ -519,14 +519,14 @@ func TestDiagnosticoResiduoPieMasAnchoQueTerminal(t *testing.T) {
 				LastSampleMS:    base.UnixMilli() - 40_000,
 				ContractVersion: ContractVersion,
 			}
-			view.Summary.ByEstado = map[string]int{"OK": 26}
+			view.Summary.ByState = map[string]int{"OK": 26}
 			view.Summary.Agents = 26
 			view.Summary.Tokens = 2_600
 			for i := 0; i < 26; i++ {
 				view.Agents = append(view.Agents, &AgentStatus{
 					AgentID:      fmt.Sprintf("opencode:opencode.db:ses_pie%02d0000zzzzz", i),
 					Harness:      "opencode",
-					Estado:       "OK",
+					State:        "OK",
 					Reason:       "actividad_reciente",
 					Confidence:   "measured",
 					DisplayName:  fmt.Sprintf("sesion-pie-%02d zzzzz", i),
@@ -534,7 +534,7 @@ func TestDiagnosticoResiduoPieMasAnchoQueTerminal(t *testing.T) {
 					LastSeenMS:   base.UnixMilli() - 40_000,
 				})
 			}
-			sal := SaludDaemon{
+			health := DaemonHealth{
 				Probe:        daemon.LockProbe{Exists: true, HolderPID: 999999, PIDAlive: true},
 				Running:      true,
 				LastSampleMS: view.LastSampleMS,
@@ -543,47 +543,47 @@ func TestDiagnosticoResiduoPieMasAnchoQueTerminal(t *testing.T) {
 
 			// Precondición del repro: pie LARGO (edad de 20 h) más ancho
 			// que la terminal de 36 columnas.
-			pie := "(datos de " + humanAgo(base.Add(-20*time.Hour).UnixMilli(), base.UnixMilli()) + " · Ctrl+C para salir)"
-			if n := visibleLen(pie); n <= 36 {
-				t.Fatalf("precondición: el pie mide %d columnas, no supera las 36 de la terminal: %q", n, pie)
+			footer := "(datos de " + humanAgo(base.Add(-20*time.Hour).UnixMilli(), base.UnixMilli()) + " · Ctrl+C para salir)"
+			if n := visibleLen(footer); n <= 36 {
+				t.Fatalf("precondición: el pie mide %d columnas, no supera las 36 de la terminal: %q", n, footer)
 			}
 
-			lv := &liveVista{
-				opts:     StatusOptions{Clock: relojDe(base)},
-				window:   24 * time.Hour,
-				interval: 2 * time.Second,
-				out:      io.Discard,
-				errw:     io.Discard,
-				screen:   &liveScreen{out: &bytes.Buffer{}, tty: true},
-				tam:      func() (int, int) { return 36, 24 },
-				prev:     view,
-				ultSal:   sal,
-				ultimos:  base.Add(-20 * time.Hour), // pie largo: "datos de hace 20.0h"
+			lv := &liveView{
+				opts:       StatusOptions{Clock: fixedClock(base)},
+				window:     24 * time.Hour,
+				interval:   2 * time.Second,
+				out:        io.Discard,
+				errw:       io.Discard,
+				screen:     &liveScreen{out: &bytes.Buffer{}, tty: true},
+				size:       func() (int, int) { return 36, 24 },
+				prev:       view,
+				lastHealth: health,
+				latest:     base.Add(-20 * time.Hour), // pie largo: "data from 20.0h"
 			}
 			var frame1, frame2 bytes.Buffer
 			lv.screen.out = &frame1
 			lv.renderFrame(base, view, nil)
 			lv.screen.out = &frame2
-			lv.renderFrame(base.Add(2*time.Hour), view, nil) // el pie cambia: "hace 22.0h"
+			lv.renderFrame(base.Add(2*time.Hour), view, nil) // el pie cambia: "22.0h ago"
 
-			txt, scrolls := repintado(36, 24, modo.onlcr, frame1.String(), frame2.String())
+			txt, scrolls := repaint(36, 24, mode.onlcr, frame1.String(), frame2.String())
 			if scrolls > 0 {
 				t.Errorf("el frame hizo scroll %d fila(s) — el pie sin recortar hizo wrap y el \\r\\n final empujó la pantalla", scrolls)
 			}
 			// El pie del frame nuevo llegó a pantalla (a 36 columnas la
 			// cola se recorta: lo esencial — la edad — queda) y NO queda el
 			// del anterior (marcador de residuo).
-			if !strings.Contains(txt, "hace 22.0h") || !strings.Contains(txt, "Ctrl+C") {
+			if !strings.Contains(txt, "22.0h ago") || !strings.Contains(txt, "Ctrl+C") {
 				t.Errorf("el pie del frame nuevo no quedó en pantalla:\n%s", txt)
 			}
-			if strings.Contains(txt, "hace 20.0h") {
-				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla conserva la edad del FRAME ANTERIOR ('hace 20.0h'):\n%s", modo.nombre, txt)
+			if strings.Contains(txt, "20.0h ago") {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla conserva la edad del FRAME ANTERIOR ('20.0h ago'):\n%s", mode.name, txt)
 			}
 			// ORÁCULO: repintar sobre el frame anterior debe dejar
 			// EXACTAMENTE lo que deja el frame nuevo solo.
-			esperado := pantallaDe(36, 24, modo.onlcr, frame2.String())
-			if txt != esperado {
-				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO ---\n%s", modo.nombre, txt, esperado)
+			expected := screenFrom(36, 24, mode.onlcr, frame2.String())
+			if txt != expected {
+				t.Errorf("RESIDUO CONFIRMADO (%s): la pantalla tras repintar difiere del frame nuevo solo:\n--- EN PANTALLA ---\n%s\n--- ESPERADO ---\n%s", mode.name, txt, expected)
 			}
 		})
 	}

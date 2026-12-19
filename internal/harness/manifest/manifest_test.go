@@ -8,15 +8,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TestEmbeddedOpenCodeManifest verifica que el manifiesto opencode embebido es
-// el REAL del diseño v1.5 (§3.3): installed_check primary/secondary (D3),
-// estrategia sqlite_table_scan (D2), introspección/columnas-candidatas/
-// json_extract+fallback (D7/C1/C2), tokens_source (R14), deny dura con las
-// tablas congeladas (C3/C4), states E1, cost_source y confidence (D4).
+// TestEmbeddedOpenCodeManifest verifies that the embedded opencode manifest is
+// the REAL design v1.5 manifest (§3.3): installed_check primary/secondary
+// (D3), sqlite_table_scan strategy (D2), introspection/candidate columns/
+// json_extract+fallback (D7/C1/C2), tokens_source (R14), hard deny with the
+// frozen tables (C3/C4), E1 states, cost_source and confidence (D4).
 func TestEmbeddedOpenCodeManifest(t *testing.T) {
 	data, err := fs.ReadFile(Embedded(), "manifests/opencode.yaml")
 	if err != nil {
-		t.Fatalf("leer manifiesto embebido: %v", err)
+		t.Fatalf("read embedded manifest: %v", err)
 	}
 	var got map[string]any
 	if err := yaml.Unmarshal(data, &got); err != nil {
@@ -31,19 +31,20 @@ func TestEmbeddedOpenCodeManifest(t *testing.T) {
 	}
 	for k, v := range want {
 		if got[k] != v {
-			t.Errorf("opencode.yaml %s = %v, quiero %v", k, got[k], v)
+			t.Errorf("opencode.yaml %s = %v, want %v", k, got[k], v)
 		}
 	}
 	if _, has := got["versions"]; has {
-		t.Error("opencode.yaml: `versions` debe AUSENTAR (v1.5, C1: el criterio es el hash del schema, no la versión)")
+		t.Error("opencode.yaml: `versions` must be ABSENT (v1.5, C1: the criterion is the schema hash, not the version)")
 	}
 	if got["exec"] != nil {
-		t.Errorf("opencode.yaml exec = %v, quiero null", got["exec"])
+		t.Errorf("opencode.yaml exec = %v, want null", got["exec"])
 	}
-	// installed_check (D3): primary = datos en las 3 OS; secondary = solo "instalado sin datos".
+	// installed_check (D3): primary = data on the 3 OSes; secondary = only
+	// "installed without data".
 	ic, ok := got["installed_check"].(map[string]any)
 	if !ok {
-		t.Fatal("opencode.yaml: falta installed_check (D3)")
+		t.Fatal("opencode.yaml: installed_check missing (D3)")
 	}
 	wantIC := map[string]any{
 		"primary":   []any{"~/.local/share/opencode"},
@@ -51,24 +52,24 @@ func TestEmbeddedOpenCodeManifest(t *testing.T) {
 	}
 	for k, w := range wantIC {
 		if v, ok := ic[k]; !ok || !equalAnySlice(v, w) {
-			t.Errorf("opencode.yaml installed_check.%s = %v, quiero %v", k, ic[k], w)
+			t.Errorf("opencode.yaml installed_check.%s = %v, want %v", k, ic[k], w)
 		}
 	}
-	// paths: XDG sobre USERPROFILE incluso en Windows (O1 VERIFICADO, D1).
+	// paths: XDG over USERPROFILE even on Windows (O1 VERIFIED, D1).
 	paths, ok := got["paths"].(map[string]any)
 	if !ok {
-		t.Fatal("opencode.yaml: falta paths por OS")
+		t.Fatal("opencode.yaml: per-OS paths missing")
 	}
 	for os := range wantPaths3() {
 		w := []any{"~/.local/share/opencode"}
 		if v, ok := paths[os]; !ok || !equalAnySlice(v, w) {
-			t.Errorf("opencode.yaml paths[%s] = %v, quiero %v (D1/O1)", os, paths[os], w)
+			t.Errorf("opencode.yaml paths[%s] = %v, want %v (D1/O1)", os, paths[os], w)
 		}
 	}
-	// params clave de la estrategia (§3.1 v1.5).
+	// Key strategy parameters (§3.1 v1.5).
 	params, ok := got["params"].(map[string]any)
 	if !ok {
-		t.Fatal("opencode.yaml: falta params")
+		t.Fatal("opencode.yaml: params missing")
 	}
 	wantParams := map[string]any{
 		"db": "opencode.db", "introspect": true, "columns_as_candidates": true,
@@ -77,26 +78,26 @@ func TestEmbeddedOpenCodeManifest(t *testing.T) {
 	}
 	for k, w := range wantParams {
 		if params[k] != w {
-			t.Errorf("opencode.yaml params.%s = %v, quiero %v", k, params[k], w)
+			t.Errorf("opencode.yaml params.%s = %v, want %v", k, params[k], w)
 		}
 	}
 	uri, _ := params["read_only_uri"].(string)
 	if !strings.Contains(uri, "mode=ro") || strings.Contains(uri, "immutable") {
-		t.Errorf("read_only_uri = %q: exige mode=ro y PROHIBE immutable (G1, §3.1)", uri)
+		t.Errorf("read_only_uri = %q: requires mode=ro and PROHIBITS immutable (G1, §3.1)", uri)
 	}
 	tables, ok := params["tables"].(map[string]any)
 	if !ok {
-		t.Fatal("opencode.yaml: falta params.tables")
+		t.Fatal("opencode.yaml: params.tables missing")
 	}
 	for _, tbl := range []string{"session_v2", "session_message", "session_part", "project"} {
 		if _, ok := tables[tbl]; !ok {
-			t.Errorf("opencode.yaml: falta tabla %q (O5)", tbl)
+			t.Errorf("opencode.yaml: table %q missing (O5)", tbl)
 		}
 	}
-	// Deny dura (C3): lista exacta + tablas congeladas (C4).
+	// Hard deny (C3): exact list + frozen tables (C4).
 	denyAny, ok := got["deny"].([]any)
 	if !ok {
-		t.Fatal("opencode.yaml: falta deny (C3)")
+		t.Fatal("opencode.yaml: deny missing (C3)")
 	}
 	var deny []string
 	for _, d := range denyAny {
@@ -104,7 +105,7 @@ func TestEmbeddedOpenCodeManifest(t *testing.T) {
 	}
 	for _, want := range append(DenyNames(), FrozenTables()...) {
 		if !contains(deny, want) {
-			t.Errorf("opencode.yaml deny sin %q (C3/C4)", want)
+			t.Errorf("opencode.yaml deny missing %q (C3/C4)", want)
 		}
 	}
 }
@@ -122,19 +123,19 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// TestEmbeddedClaudeCodeManifest verifica que el manifiesto claude-code
-// embebido es el DOCUMENTAL del diseño v1.5 (§3.3; H1–H6): estrategia
-// jsonl_line_schema, sin `versions` (C1: criterio por hash del schema),
-// params con dedup_key (H1), usage_at + candidatos (H3/C1), entries
-// (assistant/user doble-semántica H5, known_discarded bookkeeping),
-// extra_paths subagents/ (H2), allow candidata completa, hash [cwd] (H4) y
-// cost_source none (H3: cost/duration NO existen en el transcript). El host
-// NO tiene claude-code (ORD v1.3) → fixtures schema_unverified hasta captura
-// real.
+// TestEmbeddedClaudeCodeManifest verifies that the embedded claude-code
+// manifest is the DOCUMENTARY design v1.5 manifest (§3.3; H1–H6):
+// jsonl_line_schema strategy, no `versions` (C1: criterion by schema hash),
+// params with dedup_key (H1), usage_at + candidates (H3/C1), entries
+// (assistant/user dual semantics H5, known_discarded bookkeeping),
+// extra_paths subagents/ (H2), complete candidate allow list, hash [cwd] (H4)
+// and cost_source none (H3: cost/duration do NOT exist in the transcript). The
+// host does NOT have claude-code (ORD v1.3) → schema_unverified fixtures
+// until a real capture.
 func TestEmbeddedClaudeCodeManifest(t *testing.T) {
 	data, err := fs.ReadFile(Embedded(), "manifests/claude-code.yaml")
 	if err != nil {
-		t.Fatalf("leer manifiesto embebido: %v", err)
+		t.Fatalf("read embedded manifest: %v", err)
 	}
 	var got map[string]any
 	if err := yaml.Unmarshal(data, &got); err != nil {
@@ -143,23 +144,23 @@ func TestEmbeddedClaudeCodeManifest(t *testing.T) {
 	want := map[string]any{
 		"harness":     "claude-code",
 		"strategy":    "jsonl_line_schema",
-		"cost_source": "none", // H3: cost/duration NO existen en el transcript
+		"cost_source": "none", // H3: cost/duration do NOT exist in the transcript
 	}
 	for k, v := range want {
 		if got[k] != v {
-			t.Errorf("claude-code.yaml %s = %v, quiero %v", k, got[k], v)
+			t.Errorf("claude-code.yaml %s = %v, want %v", k, got[k], v)
 		}
 	}
 	if _, has := got["versions"]; has {
-		t.Error("claude-code.yaml: `versions` debe AUSENTAR (v1.5, C1: el criterio es el hash del schema, no la versión)")
+		t.Error("claude-code.yaml: `versions` must be ABSENT (v1.5, C1: the criterion is the schema hash, not the version)")
 	}
 	if got["exec"] != nil {
-		t.Errorf("claude-code.yaml exec = %v, quiero null", got["exec"])
+		t.Errorf("claude-code.yaml exec = %v, want null", got["exec"])
 	}
-	// paths por OS (§2.1).
+	// paths per OS (§2.1).
 	paths, ok := got["paths"].(map[string]any)
 	if !ok {
-		t.Fatal("claude-code.yaml: falta paths por OS")
+		t.Fatal("claude-code.yaml: per-OS paths missing")
 	}
 	wantPaths := map[string]any{
 		"linux":   []any{"~/.claude/projects"},
@@ -168,49 +169,49 @@ func TestEmbeddedClaudeCodeManifest(t *testing.T) {
 	}
 	for os, w := range wantPaths {
 		if gotPaths, ok := paths[os]; !ok || !equalAnySlice(gotPaths, w) {
-			t.Errorf("claude-code.yaml paths[%s] = %v, quiero %v", os, paths[os], w)
+			t.Errorf("claude-code.yaml paths[%s] = %v, want %v", os, paths[os], w)
 		}
 	}
-	// params clave de jsonl_line_schema (§3.3: H1/H3/H5/H6d).
+	// Key jsonl_line_schema parameters (§3.3: H1/H3/H5/H6d).
 	params, ok := got["params"].(map[string]any)
 	if !ok {
-		t.Fatal("claude-code.yaml: falta params")
+		t.Fatal("claude-code.yaml: params missing")
 	}
 	wantParams := map[string]any{
-		"glob":      "*.jsonl",       // H6d: nombre-uuid; non-transcripts tolerados
-		"dedup_key": "message.id",    // H1: último valor gana
-		"usage_at":  "message.usage", // H3: usage NO es top-level
+		"glob":      "*.jsonl",       // H6d: name-uuid; non-transcripts tolerated
+		"dedup_key": "message.id",    // H1: last value wins
+		"usage_at":  "message.usage", // H3: usage is NOT top-level
 	}
 	for k, w := range wantParams {
 		if params[k] != w {
-			t.Errorf("claude-code.yaml params.%s = %v, quiero %v", k, params[k], w)
+			t.Errorf("claude-code.yaml params.%s = %v, want %v", k, params[k], w)
 		}
 	}
 	entries, ok := params["entries"].(map[string]any)
 	if !ok {
-		t.Fatal("claude-code.yaml: falta params.entries")
+		t.Fatal("claude-code.yaml: params.entries missing")
 	}
 	assistant, ok := entries["assistant"].(map[string]any)
 	if !ok {
-		t.Fatal("claude-code.yaml: falta entries.assistant")
+		t.Fatal("claude-code.yaml: entries.assistant missing")
 	}
 	if !equalAnySlice(assistant["model"], []any{"message.model"}) {
-		t.Errorf("entries.assistant.model = %v, quiero [message.model] (H3: modelo NO top-level)", assistant["model"])
+		t.Errorf("entries.assistant.model = %v, want [message.model] (H3: model is NOT top-level)", assistant["model"])
 	}
-	// C1: candidatos ORDENADOS de usage (usage top-level en versiones viejas).
+	// C1: ORDERED usage candidates (usage top-level in older versions).
 	if !equalAnySlice(assistant["usage"], []any{"message.usage", "usage"}) {
-		t.Errorf("entries.assistant.usage = %v, quiero [message.usage, usage] (C1)", assistant["usage"])
+		t.Errorf("entries.assistant.usage = %v, want [message.usage, usage] (C1)", assistant["usage"])
 	}
 	user, ok := entries["user"].(map[string]any)
 	if !ok {
-		t.Fatal("claude-code.yaml: falta entries.user")
+		t.Fatal("claude-code.yaml: entries.user missing")
 	}
 	if user["kind"] != "doble-semantica" {
-		t.Errorf("entries.user.kind = %v, quiero doble-semantica (H5: prompt vs tool_result)", user["kind"])
+		t.Errorf("entries.user.kind = %v, want doble-semantica (H5: prompt vs tool_result)", user["kind"])
 	}
 	kdAny, ok := entries["known_discarded"].([]any)
 	if !ok {
-		t.Fatal("claude-code.yaml: falta entries.known_discarded (H5: bookkeeping no infla unknown_lines)")
+		t.Fatal("claude-code.yaml: entries.known_discarded missing (H5: bookkeeping does not inflate unknown_lines)")
 	}
 	var knownDiscarded []string
 	for _, d := range kdAny {
@@ -219,21 +220,22 @@ func TestEmbeddedClaudeCodeManifest(t *testing.T) {
 	for _, want := range []string{"summary", "attachment", "ai-title", "custom-title",
 		"agent-name", "permission-mode", "file-history-snapshot"} {
 		if !contains(knownDiscarded, want) {
-			t.Errorf("claude-code.yaml known_discarded sin %q (H5)", want)
+			t.Errorf("claude-code.yaml known_discarded missing %q (H5)", want)
 		}
 	}
-	// H2: subagentes del mismo harness como fuente adicional.
+	// H2: subagents from the same harness as an additional source.
 	extraAny, ok := got["extra_paths"].([]any)
 	if !ok || len(extraAny) != 1 {
-		t.Fatalf("claude-code.yaml extra_paths = %v, quiero el patrón subagents/ (H2)", got["extra_paths"])
+		t.Fatalf("claude-code.yaml extra_paths = %v, want the subagents/ pattern (H2)", got["extra_paths"])
 	}
 	if extra, _ := extraAny[0].(string); extra != "<session-uuid>/subagents/agent-<agentId>.jsonl" {
-		t.Errorf("extra_paths[0] = %q, quiero el patrón subagents/ (H2)", extra)
+		t.Errorf("extra_paths[0] = %q, want the subagents/ pattern (H2)", extra)
 	}
-	// allow candidata exacta (§3.3: H3/H1 — message.usage.* y toolUseResult.agentId).
+	// Exact candidate allow list (§3.3: H3/H1 — message.usage.* and
+	// toolUseResult.agentId).
 	allowAny, ok := got["allow"].([]any)
 	if !ok {
-		t.Fatal("claude-code.yaml: falta allow")
+		t.Fatal("claude-code.yaml: allow missing")
 	}
 	var allow []string
 	for _, a := range allowAny {
@@ -245,40 +247,40 @@ func TestEmbeddedClaudeCodeManifest(t *testing.T) {
 		"message.usage.cache_read_input_tokens", "message.usage.cache_creation_input_tokens",
 		"toolUseResult.agentId"} {
 		if !contains(allow, want) {
-			t.Errorf("claude-code.yaml allow sin %q (§3.3 H3/H1)", want)
+			t.Errorf("claude-code.yaml allow missing %q (§3.3 H3/H1)", want)
 		}
 	}
-	// H4: hash por cwd (NUNCA por slug).
+	// H4: hash by cwd (NEVER by slug).
 	hashAny, ok := got["hash"].([]any)
 	if !ok || len(hashAny) != 1 || hashAny[0] != "cwd" {
-		t.Errorf("claude-code.yaml hash = %v, quiero [cwd] (H4: project_hash desde el CWD, jamás desde el slug)", got["hash"])
+		t.Errorf("claude-code.yaml hash = %v, want [cwd] (H4: project_hash from the CWD, NEVER from the slug)", got["hash"])
 	}
 	if got["capabilities"] == nil {
-		t.Error("claude-code.yaml: faltan capabilities")
+		t.Error("claude-code.yaml: capabilities missing")
 	}
 }
 
-// TestLoadAllEmbedded es el guard del scaffold: los tres manifiestos embebidos
-// cargan y validan con las reglas estrictas de §3.1 (incl. la regla de carga
-// deny dura C3 y C4).
+// TestLoadAllEmbedded is the scaffold guard: the three embedded manifests load
+// and validate under the strict rules of §3.1 (including the C3 hard deny load
+// rule and C4).
 func TestLoadAllEmbedded(t *testing.T) {
 	ms, errs, err := LoadEmbedded()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(errs) != 0 {
-		t.Fatalf("manifiestos embebidos con errores de validación: %v", errs)
+		t.Fatalf("embedded manifests have validation errors: %v", errs)
 	}
 	for _, name := range []string{"claude-code", "opencode", "hermes"} {
 		m, ok := ms[name]
 		if !ok {
-			t.Fatalf("manifiesto %s ausente en LoadAll", name)
+			t.Fatalf("manifest %s missing from LoadAll", name)
 		}
 		if m.Harness != name {
 			t.Errorf("%s.yaml: harness = %q", name, m.Harness)
 		}
 		if m.Exec != nil {
-			t.Errorf("%s.yaml: exec debe ser null en hito 1 (§3.2)", name)
+			t.Errorf("%s.yaml: exec must be null in milestone 1 (§3.2)", name)
 		}
 	}
 	oc := ms["opencode"]
@@ -288,18 +290,17 @@ func TestLoadAllEmbedded(t *testing.T) {
 	}
 	cc := ms["claude-code"]
 	if cc.CostSource != CostSourceNone {
-		t.Errorf("claude-code: cost_source = %q, want none (H3: cost/duration NO existen en el transcript)", cc.CostSource)
+		t.Errorf("claude-code: cost_source = %q, want none (H3: cost/duration do NOT exist in the transcript)", cc.CostSource)
 	}
 	if len(cc.ExtraPaths) != 1 || !strings.Contains(cc.ExtraPaths[0], "subagents") {
-		t.Errorf("claude-code: extra_paths = %v, want el patrón subagents/ (H2)", cc.ExtraPaths)
+		t.Errorf("claude-code: extra_paths = %v, want the subagents/ pattern (H2)", cc.ExtraPaths)
 	}
 }
 
-// TestReglaDeCargaDenyDura (v1.5, C3/m): un manifiesto que referencie
-// credential/account/session_share/kv/auth.json/service.json en allow, hash,
-// tables o json_keys se RECHAZA AL CARGAR (error de arranque), en cualquier
-// variante.
-func TestReglaDeCargaDenyDura(t *testing.T) {
+// TestHardDenyLoadRule (v1.5, C3/m): a manifest that references
+// credential/account/session_share/kv/auth.json/service.json in allow, hash,
+// tables or json_keys is REJECTED ON LOAD (startup error), in any variant.
+func TestHardDenyLoadRule(t *testing.T) {
 	cases := map[string]string{
 		"allow": `
 harness: opencode
@@ -340,7 +341,7 @@ params:
 allow: [id]
 hash: []
 `,
-		"tabla-congelada-v1": `
+		"frozen-table-v1": `
 harness: opencode
 paths: {linux: ["~/.local/share/opencode"]}
 strategy: sqlite_table_scan
@@ -361,15 +362,15 @@ hash: []
 	}
 	for name, yml := range cases {
 		if _, err := Parse([]byte(yml)); err == nil {
-			t.Errorf("caso %s: la regla de carga ACEPTÓ un manifiesto prohibido (C3/m / C4)", name)
-		} else if !strings.Contains(err.Error(), "REGLA DE CARGA") && !strings.Contains(err.Error(), "C4") {
-			t.Errorf("caso %s: error sin marca de regla de carga: %v", name, err)
+			t.Errorf("case %s: the load rule ACCEPTED a forbidden manifest (C3/m / C4)", name)
+		} else if !strings.Contains(err.Error(), "HARD deny LOAD RULE") && !strings.Contains(err.Error(), "C4") {
+			t.Errorf("case %s: error lacks the load-rule marker: %v", name, err)
 		}
 	}
 }
 
-// TestValidacionEstricta rechaza shapes fuera del vocabulario (§3.1).
-func TestValidacionEstricta(t *testing.T) {
+// TestStrictValidation rejects shapes outside the vocabulary (§3.1).
+func TestStrictValidation(t *testing.T) {
 	base := `
 harness: opencode
 paths: {linux: ["~/.local/share/opencode"]}
@@ -379,28 +380,28 @@ allow: [id]
 hash: []
 `
 	if _, err := Parse([]byte(base + "exec: wasm\n")); err == nil {
-		t.Error("exec != null aceptado (§3.2: rechazado en hito 1)")
+		t.Error("exec != null accepted (§3.2: rejected in milestone 1)")
 	}
-	if _, err := Parse([]byte(strings.Replace(base, "strategy: sqlite_table_scan", "strategy: la_vieja", 1))); err == nil {
-		t.Error("strategy desconocida aceptada")
+	if _, err := Parse([]byte(strings.Replace(base, "strategy: sqlite_table_scan", "strategy: the_old", 1))); err == nil {
+		t.Error("unknown strategy accepted")
 	}
-	if _, err := Parse([]byte(base + "states: mi_estado\n")); err == nil {
-		t.Error("states desconocido aceptado (v1.5 E1)")
+	if _, err := Parse([]byte(base + "states: my_state\n")); err == nil {
+		t.Error("unknown states accepted (v1.5 E1)")
 	}
-	if _, err := Parse([]byte(base + "confidence: adivinada\n")); err == nil {
-		t.Error("confidence desconocida aceptada (§1.5)")
+	if _, err := Parse([]byte(base + "confidence: guessed\n")); err == nil {
+		t.Error("unknown confidence accepted (§1.5)")
 	}
-	// Campo no declarado → error (KnownFields estricto).
-	if _, err := Parse([]byte(base + "campo_fantasma: 1\n")); err == nil {
-		t.Error("campo no declarado aceptado (validación estricta §3.1)")
+	// Undeclared field → error (strict KnownFields).
+	if _, err := Parse([]byte(base + "ghost_field: 1\n")); err == nil {
+		t.Error("undeclared field accepted (strict validation §3.1)")
 	}
-	// hermes: su tabla `session` nativa es VÁLIDA (C4 es de opencode; §2.3).
+	// hermes: its native `session` table is VALID (C4 is for opencode; §2.3).
 	hermesYML, err := fs.ReadFile(Embedded(), "manifests/hermes.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Parse(hermesYML); err != nil {
-		t.Errorf("hermes.yaml rechazado (C4 NO debe aplicar a hermes): %v", err)
+		t.Errorf("hermes.yaml rejected (C4 must NOT apply to hermes): %v", err)
 	}
 }
 

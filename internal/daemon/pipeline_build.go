@@ -1,8 +1,8 @@
-// Construcción del pipeline por harness (§3.1): manifiestos embebidos +
-// overrides en <configdir>/manifests.d (ADR-0007), resolución de rutas por
-// OS (§2.0), "instalado" = existencia de DATOS (D3), redactor por manifiesto
-// (§6.2), estrategia del parser (frontera del paso 3: se INSTANCIA, no se
-// toca).
+// The pipeline construction per harness (§3.1): embedded manifests +
+// overrides in <configdir>/manifests.d (ADR-0007), path resolution per OS
+// (§2.0), "installed" = the existence of DATA (D3), one redactor per manifest
+// (§6.2), the parser strategy (the step 3 boundary: it is INSTANTIATED, not
+// touched).
 package daemon
 
 import (
@@ -17,28 +17,28 @@ import (
 	"github.com/mirlum/scout/internal/redact"
 )
 
-// harnessPipeline es un harness listo para escanear: manifiesto + estrategia
-// + redactor. Un manifiesto inválido deshabilita SOLO ese harness (§3.1).
+// harnessPipeline is a harness ready to be scanned: manifest + strategy +
+// redactor. An invalid manifest disables ONLY that harness (§3.1).
 type harnessPipeline struct {
 	man       *manifest.Manifest
 	redactor  *redact.Redactor
 	jsonl     *parse.JSONLScan
 	sqlite    *parse.SQLiteScan
-	roots     []string // rutas resueltas y existentes para este OS (§2.0)
-	installed bool     // D3: instalado = existencia de DATOS
+	roots     []string // resolved paths that exist on this OS (§2.0)
+	installed bool     // D3: installed = the existence of DATA
 }
 
-// buildPipelines carga manifiestos, resuelve rutas y construye un pipeline
-// por harness con datos. Los errores de CARGA de un manifiesto van al mapa
-// (deshabilitan solo ese harness, §3.1); los errores de rutas no son error:
-// el harness queda not_installed (§2.0).
+// buildPipelines loads the manifests, resolves the paths and builds one
+// pipeline per harness with data. The LOAD errors of a manifest go to the map
+// (they disable only that harness, §3.1); the path errors are not an error:
+// the harness stays not_installed (§2.0).
 func buildPipelines(ps paths.PathSet, key *redact.Key, th parse.Thresholds) ([]*harnessPipeline, map[string]error, error) {
 	embedded, errs, err := manifest.LoadEmbedded()
 	if err != nil {
-		return nil, errs, fmt.Errorf("daemon: manifiestos embebidos: %w", err)
+		return nil, errs, fmt.Errorf("daemon: embedded manifests: %w", err)
 	}
-	// Overrides (ADR-0007): un manifiesto en manifests.d REEMPLAZA al
-	// embebido del mismo harness.
+	// Overrides (ADR-0007): a manifest in manifests.d REPLACES the embedded
+	// one of the same harness.
 	if ps.ManifestsD != "" {
 		if diskFS := os.DirFS(ps.ManifestsD); diskFS != nil {
 			if over, oerrs, oerr := manifest.LoadAll(diskFS, "."); oerr == nil {
@@ -68,17 +68,18 @@ func buildPipelines(ps paths.PathSet, key *redact.Key, th parse.Thresholds) ([]*
 	return out, errs, nil
 }
 
-// buildPipeline instancia la estrategia del manifiesto (§3.1). Devuelve nil
-// (sin error) si el harness no tiene datos en este OS (not_installed, §2.0).
+// buildPipeline instantiates the strategy of the manifest (§3.1). It returns
+// nil (without an error) if the harness has no data on this OS
+// (not_installed, §2.0).
 func buildPipeline(m *manifest.Manifest, key *redact.Key, th parse.Thresholds) (*harnessPipeline, error) {
-	// D3: "instalado" = existencia de DATOS. installed_check.primary del
-	// manifiesto (opencode) — o, sin installed_check, las propias paths.
+	// D3: "installed" = the existence of DATA. installed_check.primary of the
+	// manifest (opencode) — or, without installed_check, the paths themselves.
 	var dataDirs []string
 	if m.InstalledCheck != nil {
 		dataDirs = resolveAll(m.InstalledCheck.Primary)
 		if len(dataDirs) == 0 {
-			// secondary SOLO detecta "instalado sin datos" (D1): sin datos
-			// primarios el harness no está instalado para este OS.
+			// secondary ONLY detects "installed without data" (D1): without
+			// primary data the harness is not installed for this OS.
 			return nil, nil
 		}
 	} else {
@@ -87,7 +88,7 @@ func buildPipeline(m *manifest.Manifest, key *redact.Key, th parse.Thresholds) (
 			return nil, nil
 		}
 	}
-	// roots vigilables: solo los que EXISTEN como directorios (§2.0).
+	// The watchable roots: only the ones that EXIST as directories (§2.0).
 	var roots []string
 	for _, dir := range dataDirs {
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
@@ -98,34 +99,37 @@ func buildPipeline(m *manifest.Manifest, key *redact.Key, th parse.Thresholds) (
 		return nil, nil
 	}
 
-	// th: los umbrales llegan de config (§7), ya convertidos por el caller.
+	// th: the thresholds come from the config (§7), already converted by the
+	// caller.
 	redactor, err := redact.New(m.Allow, m.Hash, key)
 	if err != nil {
-		return nil, fmt.Errorf("daemon: redactor de %s: %w", m.Harness, err)
+		return nil, fmt.Errorf("daemon: redactor of %s: %w", m.Harness, err)
 	}
 	hp := &harnessPipeline{man: m, redactor: redactor, roots: roots, installed: true}
 	switch m.Strategy {
 	case parse.StrategyJSONLLineSchema:
 		scan, err := parse.NewJSONLScan(*m, th)
 		if err != nil {
-			return nil, fmt.Errorf("daemon: estrategia jsonl_line_schema de %s: %w", m.Harness, err)
+			return nil, fmt.Errorf("daemon: jsonl_line_schema strategy of %s: %w", m.Harness, err)
 		}
 		hp.jsonl = scan
 	case parse.StrategySQLiteTableScan:
 		scan, err := parse.NewSQLiteScan(*m, th)
 		if err != nil {
-			return nil, fmt.Errorf("daemon: estrategia sqlite_table_scan de %s: %w", m.Harness, err)
+			return nil, fmt.Errorf("daemon: sqlite_table_scan strategy of %s: %w", m.Harness, err)
 		}
 		hp.sqlite = scan
 	default:
-		// json_dir_scan: estrategia de COMPATIBILIDAD (D2, legacy pre-1.2 de
-		// opencode) — desactivada sin dirs JSON de sesiones; no se instancia.
+		// json_dir_scan: COMPATIBILITY strategy (D2, legacy pre-1.2 of
+		// opencode) — disabled without the session JSON dirs; it is not
+		// instantiated.
 		return nil, nil
 	}
 	return hp, nil
 }
 
-// resolveAll expande y filtra: las rutas no resolubles NO son error (§2.0).
+// resolveAll expands and filters: the paths that cannot be resolved are NOT
+// an error (§2.0).
 func resolveAll(list []string) []string {
 	var out []string
 	for _, p := range list {

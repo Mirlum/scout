@@ -1,6 +1,6 @@
-// Tests del almacén POR FILAS del estado de dedup (§5 v1.5 — Encargo
-// re-acotado 5): escritura por lote (dif), consolidación EN SQL de fuentes
-// dormidas (totales EXACTOS) y poda por retención.
+// Tests for the BY-ROW dedup-state store (§5 v1.5 — Task re-scoped 5):
+// batch writing (diff), SQL consolidation of dormant sources (EXACT totals),
+// and retention pruning.
 package store
 
 import (
@@ -10,33 +10,33 @@ import (
 	"testing"
 )
 
-func dedupLot(fuente string, ids map[string][2]int64, nextOrd int64) DedupLot {
+func dedupLot(source string, ids map[string][2]int64, nextOrd int64) DedupLot {
 	lot := DedupLot{Meta: DedupSourceRow{
-		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000,
+		Source: source, FirstSeenMS: 1000, LastSeenMS: 2000,
 		NextOrd: nextOrd, UpdatedAt: 3000,
 	}}
 	ord := int64(0)
-	// Ords sobre CLAVES ORDENADAS: asignar ord iterando el map hacía que el
-	// FIFO del lote dependiera del orden aleatorio de Go (test flaky ~13 %).
-	claves := make([]string, 0, len(ids))
+	// Ords over SORTED KEYS: assigning ord by iterating the map made the
+	// batch's FIFO depend on Go's random order (test flaky ~13%).
+	keys := make([]string, 0, len(ids))
 	for id := range ids {
-		claves = append(claves, id)
+		keys = append(keys, id)
 	}
-	sort.Strings(claves)
-	for _, id := range claves {
-		uv := ids[id]
+	sort.Strings(keys)
+	for _, id := range keys {
+		usage := ids[id]
 		lot.Upserts = append(lot.Upserts, DedupUsageRow{
-			Fuente: fuente, ID: id,
-			InputTokens: uv[0], OutputTokens: uv[1], Ord: ord,
+			Source: source, ID: id,
+			InputTokens: usage[0], OutputTokens: usage[1], Ord: ord,
 		})
 		ord++
 	}
 	return lot
 }
 
-// TestDedupRoundTripPorFilas: el lote (dif) persiste y la carga por fuente
-// reconstruye el estado (meta + filas ordenadas por ord = FIFO).
-func TestDedupRoundTripPorFilas(t *testing.T) {
+// TestDedupRoundTripByRows: the batch (diff) persists and the per-source
+// load reconstructs the state (meta + rows ordered by ord = FIFO).
+func TestDedupRoundTripByRows(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	if err := s.WriteDedupSources([]DedupLot{dedupLot("f1", map[string][2]int64{
@@ -52,11 +52,12 @@ func TestDedupRoundTripPorFilas(t *testing.T) {
 		t.Fatalf("meta = %+v", meta)
 	}
 	if len(rows) != 2 || rows[0].ID != "msg_1" || rows[1].ID != "msg_2" {
-		t.Fatalf("filas ordenadas por ord = %+v, want [msg_1 msg_2] (frente del FIFO)", rows)
+		t.Fatalf("rows ordered by ord = %+v, want [msg_1 msg_2] (FIFO front)", rows)
 	}
-	// Dif incremental: un id cambia (último valor gana) y otro se evicta.
+	// Incremental diff: one id changes (last value wins) and another is
+	// evicted.
 	lot := dedupLot("f1", map[string][2]int64{"msg_2": {70, 7}}, 3)
-	lot.Upserts[0].Ord = 2 // el tocado sale al final del FIFO
+	lot.Upserts[0].Ord = 2 // the touched id moves to the FIFO end
 	lot.Deletes = []string{"msg_1"}
 	if err := s.WriteDedupSources([]DedupLot{lot}); err != nil {
 		t.Fatal(err)
@@ -66,24 +67,24 @@ func TestDedupRoundTripPorFilas(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 || rows[0].ID != "msg_2" || rows[0].InputTokens != 70 || rows[0].Ord != 2 {
-		t.Fatalf("tras la dif = %+v, want [msg_2 70/7 ord=2]", rows)
+		t.Fatalf("after the diff = %+v, want [msg_2 70/7 ord=2]", rows)
 	}
 	if n, err := s.CountDedupRows(ctx); err != nil || n != 1 {
 		t.Fatalf("CountDedupRows = %d (err %v), want 1", n, err)
 	}
-	// Forget: la fuente COMPLETA desaparece (sin huérfanos).
+	// Forget: the COMPLETE source disappears (no orphans).
 	if err := s.DeleteDedupSource("f1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, ok, _ := s.LoadDedupSource("f1"); ok {
-		t.Fatal("la fuente sobrevivió al Forget (huérfanos en dedup_state)")
+		t.Fatal("source survived Forget (orphans in dedup_state)")
 	}
 }
 
-// TestDedupConsolidacionEnSQL: la consolidación EN SQL de una fuente
-// dormida suma el frente del FIFO en '__consolidated__' (totales EXACTOS,
-// asociativa) y lo re-coloca al final del FIFO (ord = next_ord).
-func TestDedupConsolidacionEnSQL(t *testing.T) {
+// TestDedupConsolidationInSQL: SQL consolidation of a dormant source sums
+// the FIFO front into '__consolidated__' (EXACT, associative totals) and
+// moves it to the FIFO end (ord = next_ord).
+func TestDedupConsolidationInSQL(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	ids := map[string][2]int64{}
@@ -93,211 +94,213 @@ func TestDedupConsolidacionEnSQL(t *testing.T) {
 	if err := s.WriteDedupSources([]DedupLot{dedupLot("f1", ids, 10)}); err != nil {
 		t.Fatal(err)
 	}
-	ev, err := s.ConsolidateDedupSource(ctx, "f1", 4)
+	evicted, err := s.ConsolidateDedupSource(ctx, "f1", 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev != 6 {
-		t.Fatalf("evictadas = %d, want 6 (10 → objetivo 4)", ev)
+	if evicted != 6 {
+		t.Fatalf("evicted = %d, want 6 (10 → target 4)", evicted)
 	}
 	_, rows, _, err := s.LoadDedupSource("f1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 5 {
-		t.Fatalf("filas tras consolidar = %d, want 5 (4 reales + el consolidado, igual que el camino en memoria)", len(rows))
+		t.Fatalf("rows after consolidation = %d, want 5 (4 real + consolidated, as in the in-memory path)", len(rows))
 	}
-	var acc DedupUsageRow
+	var total DedupUsageRow
 	for _, r := range rows {
-		acc.InputTokens += r.InputTokens
-		acc.OutputTokens += r.OutputTokens
+		total.InputTokens += r.InputTokens
+		total.OutputTokens += r.OutputTokens
 	}
-	if acc.InputTokens != 100 || acc.OutputTokens != 50 {
-		t.Fatalf("totales tras consolidación SQL = %d/%d, want 100/50 (NADA se pierde)", acc.InputTokens, acc.OutputTokens)
+	if total.InputTokens != 100 || total.OutputTokens != 50 {
+		t.Fatalf("totals after SQL consolidation = %d/%d, want 100/50 (NOTHING is lost)", total.InputTokens, total.OutputTokens)
 	}
-	// El consolidado es la ÚLTIMA fila (ord = next_ord 10; next_ord 11).
+	// The consolidated entry is the LAST row (ord = next_ord 10; next_ord 11).
 	if rows[len(rows)-1].ID != "__consolidated__" || rows[len(rows)-1].Ord != 10 {
-		t.Fatalf("el consolidado no salió al final del FIFO: %+v", rows[len(rows)-1])
+		t.Fatalf("the consolidated entry did not move to the FIFO end: %+v", rows[len(rows)-1])
 	}
 	meta, _, _, _ := s.LoadDedupSource("f1")
 	if meta.NextOrd != 11 {
-		t.Fatalf("next_ord = %d, want 11 (secuencia FIFO adelantada)", meta.NextOrd)
+		t.Fatalf("next_ord = %d, want 11 (FIFO sequence advanced)", meta.NextOrd)
 	}
-	// Consolidar de nuevo con el MISMO objetivo: evicta UNA más (5 filas >
-	// objetivo 4, igual que el camino en memoria) y los totales siguen
-	// exactos (idempotente en el total).
-	if ev, _ := s.ConsolidateDedupSource(ctx, "f1", 4); ev != 1 {
-		t.Fatalf("segunda consolidación evictó %d, want 1 (5 filas > objetivo 4)", ev)
+	// Consolidating again with the SAME target evicts ONE more (5 rows >
+	// target 4, as in the in-memory path), and the totals remain exact
+	// (idempotent in total).
+	if evicted, _ := s.ConsolidateDedupSource(ctx, "f1", 4); evicted != 1 {
+		t.Fatalf("second consolidation evicted %d, want 1 (5 rows > target 4)", evicted)
 	}
 	if _, rows, _, _ := s.LoadDedupSource("f1"); len(rows) != 4 {
-		t.Fatalf("filas tras la segunda consolidación = %d, want 4 (3 reales + consolidado)", len(rows))
+		t.Fatalf("rows after the second consolidation = %d, want 4 (3 real + consolidated)", len(rows))
 	}
 }
 
-// TestDedupConsolidacionConConsolidadoAlFrente cubre la regresión B3: el
-// consolidado puede quedar al FRENTE del FIFO (estado legado/dañado o, antes
-// del fix de cargar, con ord=0). El SELECT del frente debe EXCLUIRLO — si lo
-// selecciona, el DELETE posterior borra la fila que guarda los totales y la
-// fuente dormida pierde su acumulado. Tras consolidar: totales EXACTOS y
-// exactamente `objetivo` filas (el consolidado es UNA de ellas y sale al
-// final del FIFO).
-func TestDedupConsolidacionConConsolidadoAlFrente(t *testing.T) {
+// TestDedupConsolidationWithConsolidatedAtFront covers regression B3: the
+// consolidated entry may be at the FIFO FRONT (legacy/corrupt state or, before
+// the load fix, ord=0). The front SELECT must EXCLUDE it — if it selects it,
+// the later DELETE removes the row that holds the totals and the dormant
+// source loses its accumulated value. After consolidation: EXACT totals and
+// exactly `target` rows (the consolidated entry is ONE of them and moves to
+// the FIFO end).
+func TestDedupConsolidationWithConsolidatedAtFront(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
-	const fuente = "f1"
+	const source = "f1"
 	lot := DedupLot{Meta: DedupSourceRow{
-		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 7, UpdatedAt: 3000,
+		Source: source, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 7, UpdatedAt: 3000,
 	}}
-	// Consolidado al frente (ord 0) con el acumulado histórico de la fuente.
+	// Consolidated entry at the front (ord 0) with the source's historical
+	// accumulated value.
 	lot.Upserts = append(lot.Upserts, DedupUsageRow{
-		Fuente: fuente, ID: "__consolidated__",
+		Source: source, ID: "__consolidated__",
 		InputTokens: 50, OutputTokens: 25, Ord: 0,
 	})
 	for i := 0; i < 6; i++ {
 		lot.Upserts = append(lot.Upserts, DedupUsageRow{
-			Fuente: fuente, ID: fmt.Sprintf("msg_%d", i),
+			Source: source, ID: fmt.Sprintf("msg_%d", i),
 			InputTokens: 10, OutputTokens: 5, Ord: int64(i + 1),
 		})
 	}
 	if err := s.WriteDedupSources([]DedupLot{lot}); err != nil {
 		t.Fatal(err)
 	}
-	antes := sumaUsageEnSQL(t, s, fuente)
-	if antes != [2]int64{110, 55} {
-		t.Fatalf("totales ANTES = %v, want [110 55]", antes)
+	before := sumUsageInSQL(t, s, source)
+	if before != [2]int64{110, 55} {
+		t.Fatalf("totals BEFORE = %v, want [110 55]", before)
 	}
 
-	ev, err := s.ConsolidateDedupSource(ctx, fuente, 4)
+	evicted, err := s.ConsolidateDedupSource(ctx, source, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev != 3 {
-		t.Fatalf("evictadas = %d, want 3 (7 filas → objetivo 4, sin tocar el consolidado)", ev)
+	if evicted != 3 {
+		t.Fatalf("evicted = %d, want 3 (7 rows → target 4, without touching the consolidated entry)", evicted)
 	}
-	_, rows, _, err := s.LoadDedupSource(fuente)
+	_, rows, _, err := s.LoadDedupSource(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 4 {
-		t.Fatalf("filas tras consolidar = %d, want 4 (el consolidado es UNA fila del objetivo)", len(rows))
+		t.Fatalf("rows after consolidation = %d, want 4 (the consolidated entry is ONE target row)", len(rows))
 	}
-	if despues := sumaUsageEnSQL(t, s, fuente); despues != antes {
-		t.Fatalf("totales DESPUÉS = %v, want %v (el consolidado al frente NO se pierde)", despues, antes)
+	if after := sumUsageInSQL(t, s, source); after != before {
+		t.Fatalf("totals AFTER = %v, want %v (the front consolidated entry is NOT lost)", after, before)
 	}
 	if rows[len(rows)-1].ID != "__consolidated__" {
-		t.Fatalf("el consolidado no quedó al final del FIFO: %+v", rows)
+		t.Fatalf("the consolidated entry did not move to the FIFO end: %+v", rows)
 	}
 }
 
-// TestDedupConsolidacionObjetivoCeroSoloConsolidado cubre m6: con objetivo 0
-// y SOLO la fila consolidada no hay nada real que evictar. El retorno debe
-// reflejar lo borrado (0), no el déficit teórico total-objetivo (1): el cap
-// global usa el retorno para descontar filas liberadas.
-func TestDedupConsolidacionObjetivoCeroSoloConsolidado(t *testing.T) {
+// TestDedupConsolidationTargetZeroOnlyConsolidated covers m6: with target 0
+// and ONLY the consolidated row, there is no real entry to evict. The return
+// value must reflect what was deleted (0), not the theoretical total-target
+// deficit (1): the global cap uses the return value to subtract freed rows.
+func TestDedupConsolidationTargetZeroOnlyConsolidated(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
-	const fuente = "f1"
+	const source = "f1"
 	lot := DedupLot{Meta: DedupSourceRow{
-		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 5, UpdatedAt: 3000,
+		Source: source, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 5, UpdatedAt: 3000,
 	}}
 	lot.Upserts = append(lot.Upserts, DedupUsageRow{
-		Fuente: fuente, ID: "__consolidated__", InputTokens: 30, OutputTokens: 15, Ord: 0,
+		Source: source, ID: "__consolidated__", InputTokens: 30, OutputTokens: 15, Ord: 0,
 	})
 	if err := s.WriteDedupSources([]DedupLot{lot}); err != nil {
 		t.Fatal(err)
 	}
-	antes := sumaUsageEnSQL(t, s, fuente)
-	ev, err := s.ConsolidateDedupSource(ctx, fuente, 0)
+	before := sumUsageInSQL(t, s, source)
+	evicted, err := s.ConsolidateDedupSource(ctx, source, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev != 0 {
-		t.Fatalf("evictadas = %d, want 0 (solo el consolidado, nada borrado)", ev)
+	if evicted != 0 {
+		t.Fatalf("evicted = %d, want 0 (only the consolidated entry; nothing deleted)", evicted)
 	}
-	if despues := sumaUsageEnSQL(t, s, fuente); despues != antes {
-		t.Fatalf("totales = %v, want %v (el consolidado no se toca)", despues, antes)
+	if after := sumUsageInSQL(t, s, source); after != before {
+		t.Fatalf("totals = %v, want %v (the consolidated entry is untouched)", after, before)
 	}
-	meta, rows, _, err := s.LoadDedupSource(fuente)
+	meta, rows, _, err := s.LoadDedupSource(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 || rows[0].ID != "__consolidated__" {
-		t.Fatalf("filas = %+v, want solo el consolidado", rows)
+		t.Fatalf("rows = %+v, want only the consolidated entry", rows)
 	}
 	if meta.NextOrd != 5 {
-		t.Fatalf("next_ord = %d, want 5 (sin evicción no se adelanta)", meta.NextOrd)
+		t.Fatalf("next_ord = %d, want 5 (no eviction means no advance)", meta.NextOrd)
 	}
 }
 
-// TestDedupConsolidacionSaneaNextOrdDanado cubre m10: si next_ord viene
-// dañado (≤ ords vivos), el consolidado debe nacer en max(MAX(ord)+1,
-// next_ord) — no reutilizar un ord existente (duplicaría el FIFO).
-func TestDedupConsolidacionSaneaNextOrdDanado(t *testing.T) {
+// TestDedupConsolidationSanitizesCorruptNextOrd covers m10: if next_ord is
+// corrupt (≤ live ords), the consolidated entry must be born at
+// max(MAX(ord)+1, next_ord) — it must not reuse an existing ord (which would
+// duplicate the FIFO).
+func TestDedupConsolidationSanitizesCorruptNextOrd(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
-	const fuente = "f1"
+	const source = "f1"
 	lot := DedupLot{Meta: DedupSourceRow{
-		// Corrupto a propósito: los ords vivos llegan a 4.
-		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 2, UpdatedAt: 3000,
+		// Intentionally corrupt: the live ords reach 4.
+		Source: source, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 2, UpdatedAt: 3000,
 	}}
 	for i := 0; i < 5; i++ {
 		lot.Upserts = append(lot.Upserts, DedupUsageRow{
-			Fuente: fuente, ID: fmt.Sprintf("msg_%d", i),
+			Source: source, ID: fmt.Sprintf("msg_%d", i),
 			InputTokens: 10, OutputTokens: 5, Ord: int64(i),
 		})
 	}
 	if err := s.WriteDedupSources([]DedupLot{lot}); err != nil {
 		t.Fatal(err)
 	}
-	ev, err := s.ConsolidateDedupSource(ctx, fuente, 3)
+	evicted, err := s.ConsolidateDedupSource(ctx, source, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev != 2 {
-		t.Fatalf("evictadas = %d, want 2 (5 → objetivo 3)", ev)
+	if evicted != 2 {
+		t.Fatalf("evicted = %d, want 2 (5 → target 3)", evicted)
 	}
-	meta, rows, _, err := s.LoadDedupSource(fuente)
+	meta, rows, _, err := s.LoadDedupSource(source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ords := map[int64]bool{}
-	var ordConsolidado int64 = -1
+	var consolidatedOrd int64 = -1
 	for _, r := range rows {
 		if ords[r.Ord] {
-			t.Fatalf("ord duplicado %d tras consolidar (next_ord dañado): %+v", r.Ord, rows)
+			t.Fatalf("duplicate ord %d after consolidation (corrupt next_ord): %+v", r.Ord, rows)
 		}
 		ords[r.Ord] = true
 		if r.ID == "__consolidated__" {
-			ordConsolidado = r.Ord
+			consolidatedOrd = r.Ord
 		}
 	}
-	if ordConsolidado != 5 {
-		t.Fatalf("ord del consolidado = %d, want 5 (max(MAX(ord)+1, next_ord dañado))", ordConsolidado)
+	if consolidatedOrd != 5 {
+		t.Fatalf("consolidated ord = %d, want 5 (max(MAX(ord)+1, corrupt next_ord))", consolidatedOrd)
 	}
 	if meta.NextOrd != 6 {
 		t.Fatalf("next_ord = %d, want 6", meta.NextOrd)
 	}
 }
 
-// sumaUsageEnSQL suma los totales de una fuente EN EL ALMACÉN (la verdad que
-// vería el cap global sobre una fuente dormida).
-func sumaUsageEnSQL(t *testing.T, s *Store, fuente string) [2]int64 {
+// sumUsageInSQL sums a source's totals IN THE STORE (the truth that the
+// global cap sees for a dormant source).
+func sumUsageInSQL(t *testing.T, s *Store, source string) [2]int64 {
 	t.Helper()
 	var in, out int64
 	if err := s.DB().QueryRow(`SELECT COALESCE(sum(input_tokens),0), COALESCE(sum(output_tokens),0)
-		FROM dedup_state WHERE fuente = ?`, fuente).Scan(&in, &out); err != nil {
+		FROM dedup_state WHERE fuente = ?`, source).Scan(&in, &out); err != nil {
 		t.Fatal(err)
 	}
 	return [2]int64{in, out}
 }
 
-// TestDedupPodaPorRetencion: fuentes sin toque desde el cutoff se podan
-// (Compact §6.1): el acumulado ya vive en las samples.
-func TestDedupPodaPorRetencion(t *testing.T) {
+// TestDedupPrunedByRetention: sources without a touch since the cutoff are
+// pruned (Compact §6.1): the accumulated value already lives in the samples.
+func TestDedupPrunedByRetention(t *testing.T) {
 	s := openWriter(t)
 	lots := []DedupLot{
-		dedupLot("viva", map[string][2]int64{"m1": {1, 1}}, 1),   // updated_at 3000
-		dedupLot("muerta", map[string][2]int64{"m2": {2, 2}}, 1), // updated_at 3000
+		dedupLot("live", map[string][2]int64{"m1": {1, 1}}, 1), // updated_at 3000
+		dedupLot("dead", map[string][2]int64{"m2": {2, 2}}, 1), // updated_at 3000
 	}
 	lots[0].Meta.UpdatedAt = 9_000_000_000
 	lots[1].Meta.UpdatedAt = 1_000
@@ -316,15 +319,15 @@ func TestDedupPodaPorRetencion(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	// 1 fila de uso + 1 fila-meta de la muerta.
+	// 1 usage row + 1 metadata row for the dead source.
 	if n != 2 {
-		t.Fatalf("podadas = %d filas, want 2 (uso + meta de la fuente muerta)", n)
+		t.Fatalf("pruned = %d rows, want 2 (usage + metadata for the dead source)", n)
 	}
-	if _, _, ok, _ := s.LoadDedupSource("viva"); !ok {
-		t.Fatal("la fuente VIVA fue podada (updated_at fresco)")
+	if _, _, ok, _ := s.LoadDedupSource("live"); !ok {
+		t.Fatal("the LIVE source was pruned (fresh updated_at)")
 	}
-	if _, _, ok, _ := s.LoadDedupSource("muerta"); ok {
-		t.Fatal("la fuente muerta sobrevivió a la poda (huérfanos por retención)")
+	if _, _, ok, _ := s.LoadDedupSource("dead"); ok {
+		t.Fatal("the dead source survived pruning (retention orphans)")
 	}
 }
 

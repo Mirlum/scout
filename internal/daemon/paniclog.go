@@ -1,17 +1,18 @@
-// Recover del pánico en los GOROUTINES del daemon (Encargo 6, revisión de la
-// revisión req 3): consumeEvents y los tickers corren en su PROPIA pila — el
-// `defer recover` de main (cmd/scout) NO se ejecuta para ellos (un
-// panic en goroutine B no invoca los deferred de main) → el proceso moría
-// con exit 2 stderr-only y el requisito "el daemon no muere en silencio"
-// quedaba parcial justo en el goroutine donde ocurren los panics históricos
-// (la regresión del ticker que motivó el stopMu de conStop).
+// Recover of a panic in the daemon GOROUTINES (Task 6, revision of revision
+// requirement 3): the watcher event handler and the tickers run in their OWN
+// stack — the `defer recover` of main (cmd/scout) does NOT run for them (a
+// panic in goroutine B does not run the deferred calls of main) → the
+// process used to die with exit 2 stderr-only and the requirement "the
+// daemon does not die silently" was only half met, exactly in the goroutine
+// where the historical panics happen (the ticker regression that motivated
+// the stopMu of conStop).
 //
-// La política es LA MISMA de §6.2 (internal/paniclog, compartida con
-// ReportPanic de main): mensaje + stack redactados al log del sink y a
-// stderr, y el proceso termina con exit 70. El recover no puede reanudar el
-// goroutine: el reporte va AL SINK YA ABIERTO del daemon (el de
-// <datadir>/scout.log — d.log, también en tests con datadir inyectado;
-// el reporte de main abre el suyo, pero aquí el sink correcto ya existe).
+// The policy is THE SAME as §6.2 (internal/paniclog, shared with the
+// ReportPanic of main): redacted message + stack to the sink log and to
+// stderr, and the process ends with exit 70. The recover cannot resume the
+// goroutine: the report goes to the ALREADY OPEN sink of the daemon (the one
+// of <datadir>/scout.log — d.log, also in tests with an injected datadir;
+// the report of main opens its own, but here the right sink already exists).
 package daemon
 
 import (
@@ -22,36 +23,36 @@ import (
 	"github.com/mirlum/scout/internal/paniclog"
 )
 
-// conRecover corre fn en el goroutine ACTUAL con recover del pánico: el
-// caller lo lanza con `go d.conRecover(nombre, fn)`. Un pánico en fn se
-// reporta con la política §6.2 (panicDeGoroutine) y el proceso termina con
-// exit 70 — el goroutine NO se reanuda (no hay forma segura: el pánico deja
-// el estado del daemon indeterminado; "no muere en silencio" significa
-// muerte DOCUMENTADA, no zombi).
+// conRecover runs fn in the CURRENT goroutine with a panic recover: the
+// caller launches it with `go d.conRecover(name, fn)`. A panic in fn is
+// reported with the §6.2 policy (panicDeGoroutine) and the process ends with
+// exit 70 — the goroutine is NOT resumed (there is no safe way: the panic
+// leaves the state of the daemon indeterminate; "it does not die silently"
+// means a DOCUMENTED death, not a zombie).
 //
-// nombre es el del componente (consumeEvents, ticker de reconciliación, …)
-// para que el log diga DÓNDE murió.
-func (d *Daemon) conRecover(nombre string, fn func()) {
+// name is the name of the component (the watcher event handler, the
+// reconciliation ticker, …) so the log says WHERE it died.
+func (d *Daemon) conRecover(name string, fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			d.panicDeGoroutine(nombre, r, debug.Stack())
+			d.panicDeGoroutine(name, r, debug.Stack())
 		}
 	}()
 	fn()
 }
 
-// panicDeGoroutine reporta el pánico y TERMINA el proceso con exit 70
-// (paniclog.ExitCode; como ReportPanic no sale sola, aquí sí os.Exit — el
-// recover no puede devolver el control). El log al sink del daemon es mejor
-// esfuerzo (un sink ya cerrado por cleanup no bloquea la salida: stderr y
-// exit 70 salen igualmente — nunca silencio total, §6.2).
-func (d *Daemon) panicDeGoroutine(nombre string, r any, stk []byte) {
+// panicDeGoroutine reports the panic and ENDS the process with exit 70
+// (paniclog.ExitCode; as ReportPanic does not exit by itself, here it does
+// os.Exit — the recover cannot return the control). The log to the daemon
+// sink is best effort (a sink already closed by the cleanup does not block
+// the exit: stderr and exit 70 go out anyway — never total silence, §6.2).
+func (d *Daemon) panicDeGoroutine(name string, r any, stk []byte) {
 	msg := paniclog.Message(fmt.Sprintf("%v", r))
 	st := paniclog.Stack(stk)
 	paniclog.Write(os.Stderr, msg, st)
 	if d.log != nil {
 		d.log.Logger().Error(
-			"panic: pánico no recuperado en el goroutine "+nombre+" — el daemon murió de forma abrupta (Encargo 6: no en silencio)",
+			"panic: unrecovered panic in goroutine "+name+" — the daemon died abruptly (policy §6.2: not silently)",
 			"panic", msg, "stack", st, "pid", os.Getpid())
 	}
 	os.Exit(paniclog.ExitCode)

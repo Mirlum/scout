@@ -1,37 +1,39 @@
-// `scout status` (§7, A3/A4/C1, X2, paso 5 §12): resumen del host.
+// `scout status` (§7, A3/A4/C1, X2, step 5 §12): host summary.
 //
-//   - Lee el buffer en ModeReadOnly (D5: la BD es la interfaz — NUNCA toca al
-//     daemon, ni loopback); la historia en samples NO se reescribe (C1).
-//   - Evaluación EN LECTURA (C1): sobre cada agente activo re-evalúa el
-//     estado: última muestra más vieja que stale_after → UNKNOWN `stale`;
-//     daemon no vivo (lock huérfano/PID muerto) → UNKNOWN
-//     `daemon_not_running`. Lock vivo pero muestra vieja = stale; PID muerto
-//     o lock huérfano = daemon_not_running. El resultado sale como
-//     model.EstadoConMotivo: un estado no-OK sin motivo es imposible
-//     (req 1 del hito).
-//   - Presentación (req 2): el motivo y la confianza van JUNTOS al estado —
-//     en tabla (columnas compactas MOTIVO/CONF, truncadas; el valor completo
-//     está en --json con reason/confidence) y en --json.
-//   - Cabecera (req 3): salud del daemon (SaludDaemon, salud.go — la MISMA
-//     lógica que doctor consume, req 4) + la hora de la última muestra;
-//     daemon muerto → "daemon: no corriendo (PID X muerto / lock huérfano)".
-//     Reloj inyectable (StatusOptions.Clock) para testear umbrales sin dormir.
-//   - Ubicación y nombre legible (v1.6, punto 3): AGENTE muestra el nombre
-//     legible (carpeta del proyecto + id corto de sesión, de agent_locations
-//     LOCAL-ONLY §5) y la columna RAÍZ-hash se REEMPLAZA por UBICACIÓN (ruta
-//     con ~ para el home; "(desconocida)" si la fuente no la dio — R5: jamás
-//     se reconstruye desde el slug). El --json NO lleva working_directory
-//     SALVO con --with-paths (compartible por defecto); display_name
-//     (basename + id corto) sí viaja siempre.
-//   - "Agentes" = SESIONES RAÍZ activas dentro de status.active_window
-//     (default 24 h, A3): las hijas (parent_agent_id poblado, D6) se muestran
-//     ANIDADAS bajo su padre y NO inflan el conteo (X2). --all las muestra
-//     todas (y los agentes fuera de la ventana).
-//   - A4 dos caminos: con buffer → lectura readonly (< 1 s, criterio §13);
-//     sin buffer → camino frío: barrido one-shot EN-PROCESO (mismo pipeline,
-//     sin persistir NADA) con aviso explícito y objetivo < 30 s.
-//   - Sin buffer y sin nada que escanear → mensaje claro "corre `scout
-//     watch` primero" (nunca stacktrace).
+//   - Reads the buffer in ModeReadOnly (D5: the DB is the interface — NEVER
+//     touches the daemon, not even loopback); the history in samples is NOT
+//     rewritten (C1).
+//   - Evaluation AT READ TIME (C1): re-evaluates the state of each active
+//     agent: last sample older than stale_after → UNKNOWN `stale`;
+//     daemon not alive (orphaned lock/dead PID) → UNKNOWN
+//     `daemon_not_running`. Live lock but old sample = stale; dead PID or
+//     orphaned lock = daemon_not_running. The result comes out as
+//     model.EstadoConMotivo: a non-OK state without a reason is impossible
+//     (milestone req 1).
+//   - Presentation (req 2): the reason and confidence travel TOGETHER with
+//     the state — in the table (compact REASON/CONF columns, truncated; the
+//     full value is in --json with reason/confidence) and in --json.
+//   - Header (req 3): daemon health (DaemonHealth, health.go — the SAME
+//     logic doctor consumes, req 4) + the time of the last sample;
+//     dead daemon → "daemon: not running (PID X dead / orphan lock)".
+//     Injectable clock (StatusOptions.Clock) to test thresholds without
+//     sleeping.
+//   - Location and readable name (v1.6, point 3): AGENT shows the readable
+//     name (project folder + short session id, from LOCAL-ONLY §5
+//     agent_locations) and the ROOT-hash column is REPLACED by LOCATION
+//     (path with ~ for the home; "(unknown)" if the source did not
+//     provide it — R5: never rebuilt from the slug). --json does NOT carry
+//     working_directory EXCEPT with --with-paths (shareable by default);
+//     display_name (basename + short id) always travels.
+//   - "Agents" = active ROOT SESSIONS inside status.active_window
+//     (default 24 h, A3): children (populated parent_agent_id, D6) are shown
+//     NESTED under their parent and do NOT inflate the count (X2). --all
+//     shows them all (and agents outside the window).
+//   - A4 two paths: with buffer → readonly read (< 1 s, criterion §13);
+//     without buffer → cold path: one-shot IN-PROCESS sweep (same pipeline,
+//     persisting NOTHING) with an explicit warning and a < 30 s target.
+//   - No buffer and nothing to scan → clear message "run `scout watch`
+//     first" (never a stacktrace).
 package cli
 
 import (
@@ -52,30 +54,30 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// StatusOptions parametriza el reporte (flags de la CLI + config). Clock es
-// el reloj INYECTABLE (C1: los umbrales stale/daemon_not_running se testean
-// sin dormir; nil = reloj del sistema).
+// StatusOptions parameterizes the report (CLI flags + config). Clock is the
+// INJECTABLE clock (C1: the stale/daemon_not_running thresholds are tested
+// without sleeping; nil = system clock).
 type StatusOptions struct {
 	JSON      bool
 	Harness   string
-	Estado    string
+	State     string
 	Agent     string
 	Window    time.Duration // 0 = config status.active_window
-	All       bool          // --all (X2): todas las sesiones, fuera de ventana también
-	WithPaths bool          // --with-paths (v1.6): el --json lleva working_directory
-	Live      bool          // --live (v1.6, punto 4): la vista en vivo (live.go)
+	All       bool          // --all (X2): all sessions, outside the window too
+	WithPaths bool          // --with-paths (v1.6): --json carries working_directory
+	Live      bool          // --live (v1.6, point 4): the live view (live.go)
 	Clock     Clock
 }
 
-// Clock es el reloj de status (inyectable para testear los umbrales C1).
+// Clock is status's clock (injectable to test the C1 thresholds).
 type Clock interface{ Now() time.Time }
 
-// systemClock es el reloj real (default).
+// systemClock is the real clock (default).
 type systemClock struct{}
 
 func (systemClock) Now() time.Time { return time.Now() }
 
-// now devuelve el instante de la evaluación (inyección de reloj, C1).
+// now returns the evaluation instant (clock injection, C1).
 func (o StatusOptions) now() time.Time {
 	if o.Clock != nil {
 		return o.Clock.Now()
@@ -83,105 +85,106 @@ func (o StatusOptions) now() time.Time {
 	return systemClock{}.Now()
 }
 
-// AgentStatus es la fila de UN agente en la vista de status (con hijos
-// anidados, X2/D6).
+// AgentStatus is the row of ONE agent in the status view (with nested
+// children, X2/D6).
 type AgentStatus struct {
 	AgentID      string `json:"agent_id"`
 	Harness      string `json:"harness"`
-	Estado       string `json:"estado"` // re-evaluado EN LECTURA (C1)
-	Reason       string `json:"reason"` // motivo SIEMPRE presente (§1.5)
+	State        string `json:"estado"` // re-evaluated AT READ TIME (C1)
+	Reason       string `json:"reason"` // reason ALWAYS present (§1.5)
 	Confidence   string `json:"confidence,omitempty"`
 	Model        string `json:"model,omitempty"`
 	TokensWindow int64  `json:"tokens_window"`
-	// TokensTotalIn/Out (Encargo 9): los ACUMULADOS de la sesión que viven en
-	// los attrs de la última muestra (attrs.tokens_input/_output, §5: los
-	// attrs de la muestra son acumulados del harness, no deltas de ventana).
-	// nil = la última muestra NO trajo el acumulado (sin datos); 0 = cero
-	// REAL medido. La distinción "0 medido vs sin datos" de la tabla la
-	// cubre el MOTIVO del estado (§1.5); aquí el pointer preserva también la
-	// del --json sin inventar semántica nueva.
+	// TokensTotalIn/Out (Assignment 9): the session CUMULATIVES that live in
+	// the last sample's attrs (attrs.tokens_input/_output, §5: the sample's
+	// attrs are the harness's cumulatives, not window deltas).
+	// nil = the last sample did NOT bring the cumulative (no data); 0 = a
+	// REAL measured zero. The table's "measured 0 vs no data" distinction
+	// is covered by the state's REASON (§1.5); here the pointer also
+	// preserves it for --json without inventing new semantics.
 	TokensTotalIn  *int64  `json:"tokens_total_in,omitempty"`
 	TokensTotalOut *int64  `json:"tokens_total_out,omitempty"`
 	CostWindow     float64 `json:"cost_usd_window"`
 	HasCost        bool    `json:"has_cost"`
-	ProjectHash    string  `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
-	// DisplayName (v1.6): nombre legible '<carpeta-del-proyecto> <id-corto>'
-	// (p. ej. "mi-proyecto b3f5F"). ES COMPARTIBLE (solo el basename del
-	// proyecto + id corto): el --json por defecto lo lleva SIEMPRE.
+	ProjectHash    string  `json:"project_hash,omitempty"` // hash, never a path (§6.2)
+	// DisplayName (v1.6): readable name '<project-folder> <short-id>'
+	// (e.g. "mi-proyecto b3f5F"). SHAREABLE (only the project's basename +
+	// short id): --json always carries it by default.
 	DisplayName string `json:"display_name,omitempty"`
-	// WorkDir es la ubicación INTERNA (ruta en claro, LOCAL-ONLY): la tabla
-	// local la muestra SIEMPRE; el --json SOLO con --with-paths (v1.6: un
-	// JSON redirigido y compartido no filtra rutas por accidente).
+	// WorkDir is the INTERNAL location (clear-text path, LOCAL-ONLY): the
+	// local table ALWAYS shows it; --json only with --with-paths (v1.6: a
+	// redirected, shared JSON does not leak paths by accident).
 	WorkDir string `json:"-"`
-	// WorkingDirectory sale en el --json SOLO con --with-paths (v1.6).
+	// WorkingDirectory goes out in --json ONLY with --with-paths (v1.6).
 	WorkingDirectory string `json:"working_directory,omitempty"`
 	LastSampleMS     int64  `json:"last_sample_ms"`
 	LastSeenMS       int64  `json:"last_seen_ms"`
-	// PrevEstado (Encargo 8, req 6): el ÚLTIMO ESTADO CONOCIDO del contrato
-	// (el persistido en la última muestra) cuando la re-evaluación en
-	// lectura degradó la fila a UNKNOWN (daemon_not_running / stale). SOLO
-	// presentación: `json:"-"` — el contrato del --json NO cambia (§1.5: es
-	// información adicional, nunca sustituto del estado). La tabla lo
-	// muestra ATENUADO con su antigüedad: "UNKNOWN (OK hace 20 h)".
-	PrevEstado string         `json:"-"`
-	Children   []*AgentStatus `json:"children,omitempty"`
+	// PrevEstado (Assignment 8, req 6): the LAST KNOWN state of the
+	// contract (the one persisted in the last sample) when the read-time
+	// re-evaluation degraded the row to UNKNOWN (daemon_not_running /
+	// stale). PRESENTATION ONLY: `json:"-"` — the --json contract does NOT
+	// change (§1.5: additional information, never a substitute for the
+	// state). The table shows it DIMMED with its age: "UNKNOWN (OK 20.0h
+	// ago)".
+	PreviousState string         `json:"-"`
+	Children      []*AgentStatus `json:"children,omitempty"`
 }
 
-// DaemonStatus es el estado del daemon visto en lectura (C1/C2). Encargo 6:
-// añade el estado de la SUPERVISIÓN (install/uninstall la gestionan — este
-// campo solo consulta) y la estimación de la caída (down_since_ms: la última
-// escritura del buffer; 0 = sin dato). Claves ADITIVAS: nada publicado
-// cambia (§7).
+// DaemonStatus is the daemon state as seen at read time (C1/C2). Assignment
+// 6: adds the SUPERVISION state (install/uninstall manage it — this field
+// only queries) and the downtime estimate (down_since_ms: the last buffer
+// write; 0 = no data). ADDITIVE keys: nothing published changes (§7).
 type DaemonStatus struct {
 	Running   bool   `json:"running"`
 	LockPath  string `json:"lock_path"`
 	HolderPID int    `json:"holder_pid,omitempty"`
 	PIDAlive  bool   `json:"pid_alive"`
 	Reason    string `json:"reason"`
-	// Encargo 6 (req 4): "instalada (reinicio automático)" / "no instalada
-	// (corre `scout install`)" / "" = no sondeada.
+	// Task 6 (req 4): "installed (automatic restart)" / "not installed
+	// (run `scout install`)" / "" = not probed.
 	Supervision string `json:"supervision,omitempty"`
 	DownSinceMS int64  `json:"down_since_ms,omitempty"`
 }
 
-// StatusSummary es el resumen superior (la "pregunta de producto": ¿cuántos
-// agentes tengo y cuánto consumieron?).
+// StatusSummary is the top summary (the "product question": how many
+// agents do I have and how much did they consume?).
 type StatusSummary struct {
 	WindowMS  int64          `json:"window_ms"`
-	Agents    int            `json:"agents"` // SESIONES RAÍZ mostradas (X2)
+	Agents    int            `json:"agents"` // ROOT SESSIONS shown (X2)
 	Children  int            `json:"children"`
-	ByEstado  map[string]int `json:"by_estado"`
-	Tokens    int64          `json:"tokens_window"` // raíces + hijos mostrados
+	ByState   map[string]int `json:"by_estado"`
+	Tokens    int64          `json:"tokens_window"` // roots + children shown
 	Cost      float64        `json:"cost_usd_window"`
 	HasCost   bool           `json:"has_cost"`
-	NoSamples int            `json:"without_samples"` // raíces omitidas por no tener muestra aún
+	NoSamples int            `json:"without_samples"` // roots omitted for having no sample yet
 }
 
-// StatusView es la salida completa de status (tabla y --json salen de aquí).
+// StatusView is status's full output (table and --json come from here).
 type StatusView struct {
 	GeneratedAtMS int64          `json:"generated_at_ms"`
 	ColdPath      bool           `json:"cold_path"`
 	WindowMS      int64          `json:"window_ms"`
-	LastSampleMS  int64          `json:"last_sample_ms"` // la MÁS reciente del buffer (0 = sin muestras)
+	LastSampleMS  int64          `json:"last_sample_ms"` // the MOST RECENT in the buffer (0 = no samples)
 	Daemon        DaemonStatus   `json:"daemon"`
 	Summary       StatusSummary  `json:"summary"`
 	Agents        []*AgentStatus `json:"agents"`
-	// ContractVersion (paso 2, RF-0.11/RNF-08): versión del contrato de
-	// salida --json. SIEMPRE presente (sin omitempty): sale también en el
-	// camino frío. Es independiente del schema_version del buffer — no se
-	// lee del buffer, es la constante del paquete cli.ContractVersion. Se
-	// declara al FINAL para no alterar el orden de las claves existentes.
+	// ContractVersion (step 2, RF-0.11/RNF-08): version of the --json
+	// output contract. ALWAYS present (no omitempty): also goes out on the
+	// cold path. It is independent of the buffer's schema_version — it is
+	// not read from the buffer, it is the cli.ContractVersion package
+	// constant. Declared at the END so the order of existing keys is not
+	// altered.
 	ContractVersion string `json:"contract_version"`
 }
 
-// anyUnknown informa si algún agente MOSTRADO quedó UNKNOWN (exit 3, §7):
-// recorre el árbol completo — una hija UNKNOWN también lo es (§7: UNKNOWN
-// persistente, en raíz o anidada bajo su padre, X2/D6).
+// anyUnknown reports whether any SHOWN agent ended up UNKNOWN (exit 3, §7):
+// it walks the whole tree — a UNKNOWN child counts too (§7: persistent
+// UNKNOWN, at the root or nested under its parent, X2/D6).
 func (v *StatusView) anyUnknown() bool {
 	var walk func(as []*AgentStatus) bool
 	walk = func(as []*AgentStatus) bool {
 		for _, a := range as {
-			if a.Estado == string(model.EstadoUnknown) || walk(a.Children) {
+			if a.State == string(model.EstadoUnknown) || walk(a.Children) {
 				return true
 			}
 		}
@@ -194,28 +197,29 @@ func newStatusCmd() *cobra.Command {
 	var opts StatusOptions
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Estado de los agentes locales (ventana activa; lectura readonly del buffer, §7)",
+		Short: "State of local agents (active window; readonly buffer read, §7)",
 		RunE: func(c *cobra.Command, args []string) error {
 			ps, cfg, err := resolvePathsAndConfig(c)
 			if err != nil {
 				return err
 			}
 			opts.JSON, _ = c.Flags().GetBool("json")
-			// Mecanismo ÚNICO de color (color.go): resuelto UNA vez aquí; el
-			// render consulta colorEnabled() — nada de opts.Colors.
+			// SINGLE color mechanism (color.go): resolved ONCE here; the
+			// render consults colorEnabled() — no opts.Colors.
 			setupColorMode(c, cfg, os.Stdout)
 			if w, _ := c.Flags().GetString("window"); strings.TrimSpace(w) != "" {
 				d, perr := time.ParseDuration(w)
 				if perr != nil {
-					return fmt.Errorf("--window %q no es una duración (p. ej. 24h, 48h): %w", w, perr)
+					return fmt.Errorf("--window %q is not a duration (e.g. 24h, 48h): %w", w, perr)
 				}
 				opts.Window = d
 			}
 			if opts.Live {
-				// Vista en vivo (v1.6, punto 4): refresco LOCAL, cada ciclo
-				// abre/lee/cierra la conexión (live.go). Ctrl+C sale limpio.
+				// Live view (v1.6, point 4): LOCAL refresh, each cycle
+				// opens/reads/closes the connection (live.go). Ctrl+C exits
+				// cleanly.
 				raw, _ := c.Flags().GetString("interval")
-				iv, iverr := resolverInterval(raw, os.Stderr)
+				iv, iverr := resolveInterval(raw, os.Stderr)
 				if iverr != nil {
 					return iverr
 				}
@@ -232,84 +236,84 @@ func newStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filtra por harness (claude-code|opencode|hermes)")
-	cmd.Flags().StringVar(&opts.Estado, "estado", "", "filtra por estado del contrato (OK|WARNING|CRITICAL|UNKNOWN)")
-	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filtra por substring del id de agente")
-	cmd.Flags().String("window", "", "override de status.active_window (A3; p. ej. 2h)")
-	cmd.Flags().BoolVar(&opts.All, "all", false, "muestra TODAS las sesiones raíz e hijas, fuera de la ventana activa también (X2)")
-	cmd.Flags().BoolVar(&opts.WithPaths, "with-paths", false, "en --json, incluye working_directory (v1.6: sin el flag, el JSON no lleva rutas — compartible por defecto)")
-	cmd.Flags().BoolVar(&opts.Live, "live", false, "vista en vivo (v1.6, punto 4): refresca LOCALMENTE cada --interval leyendo el buffer (sin red, sin teclado; Ctrl+C sale y restaura la terminal)")
-	cmd.Flags().String("interval", "2s", "intervalo de refresco del --live (default 2s; mínimo 500ms — valores menores se recalcan con aviso)")
+	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filter by harness (claude-code|opencode|hermes)")
+	cmd.Flags().StringVar(&opts.State, "estado", "", "filter by contract state (OK|WARNING|CRITICAL|UNKNOWN)")
+	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filter by agent id substring")
+	cmd.Flags().String("window", "", "override of status.active_window (A3; e.g. 2h)")
+	cmd.Flags().BoolVar(&opts.All, "all", false, "show ALL root and child sessions, including those outside the active window (X2)")
+	cmd.Flags().BoolVar(&opts.WithPaths, "with-paths", false, "in --json, include working_directory (v1.6: without the flag the JSON carries no paths — shareable by default)")
+	cmd.Flags().BoolVar(&opts.Live, "live", false, "live view (v1.6, point 4): refreshes LOCALLY every --interval by reading the buffer (no network, no keyboard; Ctrl+C exits and restores the terminal)")
+	cmd.Flags().String("interval", "2s", "--live refresh interval (default 2s; minimum 500ms — smaller values are rescaled with a warning)")
 	return cmd
 }
 
-// runStatus ejecuta el reporte (devuelve el exit code del §7 y la vista).
+// runStatus runs the report (returns the §7 exit code and the view).
 func runStatus(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, stderr io.Writer) (int, *StatusView, error) {
-	// Encargo 6 (req 4/5): la supervisión se sondea UNA vez por invocación
-	// (la cabecera la reporta; un subprocess por ciclo rompería el §9.4).
-	sup := sondearSupervision()
-	sal, err := sondearSaludDaemon(ps, cfg, opts.now(), 0, sup)
-	daemonSt := daemonStatusDe(sal, err)
-	window := ventanaStatus(opts, cfg)
+	// Assignment 6 (req 4/5): supervision is probed ONCE per invocation
+	// (the header reports it; a subprocess per cycle would break §9.4).
+	sup := probeSupervision()
+	health, err := probeDaemonHealth(ps, cfg, opts.now(), 0, sup)
+	daemonSt := daemonStatusFrom(health, err)
+	window := statusWindow(opts, cfg)
 	now := opts.now()
 
 	if !fileExists(ps.Buffer) {
-		return runStatusCold(ctx, ps, cfg, opts, sal, daemonSt, window, now, stderr)
+		return runStatusCold(ctx, ps, cfg, opts, health, daemonSt, window, now, stderr)
 	}
-	return runStatusHot(ctx, ps, cfg, opts, sal, daemonSt, window, now)
+	return runStatusHot(ctx, ps, cfg, opts, health, daemonSt, window, now)
 }
 
-// daemonStatusDe traduce UNA salud sondeada (salud.go) al DaemonStatus del
-// JSON (§7) — compartido por status one-shot y cada ciclo del --live.
-func daemonStatusDe(sal SaludDaemon, probeErr error) DaemonStatus {
+// daemonStatusFrom translates ONE probed health (health.go) into the JSON
+// DaemonStatus (§7) — shared by one-shot status and each --live cycle.
+func daemonStatusFrom(health DaemonHealth, probeErr error) DaemonStatus {
 	st := DaemonStatus{
-		Running:     sal.Running,
-		LockPath:    sal.Probe.Path,
-		HolderPID:   sal.Probe.HolderPID,
-		PIDAlive:    sal.Probe.PIDAlive,
-		Reason:      sal.Probe.ReasonText(),
-		Supervision: sal.Supervision.Header(), // "" = no sondeada (nil)
-		DownSinceMS: sal.DownSinceMS,
+		Running:     health.Running,
+		LockPath:    health.Probe.Path,
+		HolderPID:   health.Probe.HolderPID,
+		PIDAlive:    health.Probe.PIDAlive,
+		Reason:      health.Probe.ReasonText(),
+		Supervision: health.Supervision.Header(), // "" = not probed (nil)
+		DownSinceMS: health.DownSinceMS,
 	}
 	if probeErr != nil {
-		// Sondeo del lock no disponible (permisos/IO en el lockfile): el
-		// diagnóstico del LOCK es honesto (C2) y la frescura (C1) sigue
-		// evaluable con el struct parcial (salud.go) — el reporte NO se
-		// aborta (unificación con doctor también en el camino de error).
-		st.Reason = "sondeo del lock no disponible: " + probeErr.Error()
+		// Lock probe unavailable (permissions/IO on the lockfile): the LOCK
+		// diagnosis is honest (C2) and freshness (C1) is still evaluable
+		// with the partial struct (health.go) — the report is NOT aborted
+		// (unification with doctor also on the error path).
+		st.Reason = "lock probe not available: " + probeErr.Error()
 	}
 	return st
 }
 
-// ventanaStatus resuelve la ventana activa efectiva (A3): flag --window o
-// config status.active_window (compartido por status one-shot y --live).
-func ventanaStatus(opts StatusOptions, cfg config.Config) time.Duration {
+// statusWindow resolves the effective active window (A3): --window flag or
+// status.active_window config (shared by one-shot status and --live).
+func statusWindow(opts StatusOptions, cfg config.Config) time.Duration {
 	if opts.Window > 0 {
 		return opts.Window
 	}
 	return cfg.Status.ActiveWindow.D()
 }
 
-// evalEstadoInRead aplica C1 sobre UNA muestra (función pura, testeable):
-//   - daemon muerto → UNKNOWN daemon_not_running (sin daemon vivo NINGUNA
-//     lectura muestra OK eterno, §1.5);
-//   - muestra más vieja que stale_after → UNKNOWN stale;
-//   - si no, el estado persistido se conserva (la historia no se reescribe).
+// evaluateStateInRead applies C1 to ONE sample (pure, testable function):
+//   - dead daemon → UNKNOWN daemon_not_running (with no live daemon NO
+//     reading shows eternal OK, §1.5);
+//   - sample older than stale_after → UNKNOWN stale;
+//   - otherwise the persisted state is kept (the history is not rewritten).
 //
-// El resultado es model.EstadoConMotivo: el estado de lectura NUNCA sale sin
-// motivo (imposible por construcción; req 1 del hito). Regla de presentación
-// del motivo (unificación de caminos): un motivo GLOBAL de lectura
-// (daemon_not_running/stale) anula la confianza de la muestra — jamás se
-// presenta el estado persistido — pero NO BORRA la información del motivo
-// específico persistido (A1): si la muestra ya era UNKNOWN por una causa
-// propia (schema_drift, schema_unverified, …), esa causa preserva como
-// SECUNDARIA en el motivo compuesto ("daemon_not_running + schema_drift"),
-// igual que en el camino frío. Una muestra persistida que no reconstruye un
-// par válido (p. ej. estado sin motivo en el buffer) NO se presenta como OK:
-// degrada a UNKNOWN stale (honestidad, §1.5).
-func evalEstadoInRead(persistedEstado, persistedReason string, lastSampleMS, nowMS int64, staleAfter time.Duration, daemonRunning bool) model.EstadoConMotivo {
-	// Solo un motivo de UNKNOWN persistido es "motivo específico" que merece
-	// preservarse (un motivo de OK como "actividad" no se compone).
+// The result is model.EstadoConMotivo: the read state NEVER comes out
+// without a reason (impossible by construction; milestone req 1). Reason
+// presentation rule (path unification): a GLOBAL read reason
+// (daemon_not_running/stale) overrides the sample's confidence — the
+// persisted state is never presented — but it does NOT ERASE the persisted
+// specific reason's information (A1): if the sample was already UNKNOWN for
+// its own cause (schema_drift, schema_unverified, …), that cause survives
+// as SECONDARY in the compound reason ("daemon_not_running + schema_drift"),
+// same as on the cold path. A persisted sample that does not reconstruct a
+// valid pair (e.g. a state without a reason in the buffer) is NOT presented
+// as OK: it degrades to UNKNOWN stale (honesty, §1.5).
+func evaluateStateInRead(persistedState, persistedReason string, lastSampleMS, nowMS int64, staleAfter time.Duration, daemonRunning bool) model.EstadoConMotivo {
+	// Only a persisted UNKNOWN reason counts as a "specific reason" worth
+	// preserving (an OK reason like "actividad" does not compose).
 	secondary := model.StatusReason("")
 	if r := model.StatusReason(persistedReason); r.IsUnknownReason() {
 		secondary = r
@@ -320,38 +324,39 @@ func evalEstadoInRead(persistedEstado, persistedReason string, lastSampleMS, now
 	if lastSampleMS <= 0 || nowMS-lastSampleMS > staleAfter.Milliseconds() {
 		return model.UnknownMotivado(model.ReasonStale).ConSecundaria(secondary)
 	}
-	if par, err := model.EstadoConMotivoPersistido(persistedEstado, persistedReason); err == nil {
+	if par, err := model.EstadoConMotivoPersistido(persistedState, persistedReason); err == nil {
 		return par
 	}
-	// Muestra persistida que viola el par (estado sin motivo u otra
-	// corrupción): no es evaluable (§1.5: el estado sin motivo no es una
-	// muestra válida) → UNKNOWN stale honesto, nunca un estado "sin motivo".
+	// Persisted sample that violates the pair (state without reason or
+	// other corruption): not evaluable (§1.5: a state without a reason is
+	// not a valid sample) → honest UNKNOWN stale, never a "reasonless"
+	// state.
 	return model.UnknownMotivado(model.ReasonStale)
 }
 
-// ---------------------------------------------------------------- camino caliente
+// ---------------------------------------------------------------- hot path
 
-func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, sal SaludDaemon, daemonSt DaemonStatus, window time.Duration, now time.Time) (int, *StatusView, error) {
-	view, err := computeStatusHot(ctx, ps, cfg, opts, sal, daemonSt, window, now)
+func runStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, health DaemonHealth, daemonSt DaemonStatus, window time.Duration, now time.Time) (int, *StatusView, error) {
+	view, err := computeStatusHot(ctx, ps, cfg, opts, health, daemonSt, window, now)
 	if err != nil {
-		return 1, nil, err // el store devuelve mensajes claros (versión futura, D2)
+		return 1, nil, err // the store returns clear messages (future version, D2)
 	}
-	sal.LastSampleMS = view.LastSampleMS
-	renderStatus(os.Stdout, view, opts, sal)
+	health.LastSampleMS = view.LastSampleMS
+	renderStatus(os.Stdout, view, opts, health)
 	if view.anyUnknown() {
 		return 3, view, nil
 	}
 	return 0, view, nil
 }
 
-// computeStatusHot construye la vista del camino caliente SIN renderizar.
-// Es el corazón compartido por `status` one-shot y CADA ciclo del --live
-// (punto 4: la vista en vivo REFRESCA esta vista — reutilización, jamás una
-// segunda lógica de evaluación). Req 7 del punto 4 vive aquí: la conexión
-// readonly se ABRE, LEE y CIERRA dentro de la llamada — jamás se sostiene
-// entre ciclos (D5: el daemon escribe en paralelo y sus checkpoints del WAL
-// de 60 s no pueden quedar bloqueados por un lector persistente).
-func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, sal SaludDaemon, daemonSt DaemonStatus, window time.Duration, now time.Time) (*StatusView, error) {
+// computeStatusHot builds the hot path view WITHOUT rendering.
+// It is the heart shared by one-shot `status` and EVERY --live cycle
+// (point 4: the live view REFRESHES this view — reuse, never a second
+// evaluation logic). Point 4 req 7 lives here: the readonly
+// connection is OPENED, READ and CLOSED inside the call — never held
+// across cycles (D5: the daemon writes in parallel and its 60 s WAL
+// checkpoints must not be blocked by a persistent reader).
+func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, health DaemonHealth, daemonSt DaemonStatus, window time.Duration, now time.Time) (*StatusView, error) {
 	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
 	if err != nil {
 		return nil, err
@@ -366,9 +371,9 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 	if err != nil {
 		return nil, err
 	}
-	// agent_locations (v1.6, LOCAL-ONLY): nombre legible + ubicación por
-	// agente. Buffer "1.2" sin migrar → mapa vacío (LoadAgentLocations es
-	// tolerante): la presentación degrada a "(desconocida)" sin error.
+	// agent_locations (v1.6, LOCAL-ONLY): readable name + location per
+	// agent. Buffer "1.2" not migrated → empty map (LoadAgentLocations is
+	// tolerant): the presentation degrades to "(unknown)" without error.
 	locations, err := st.LoadAgentLocations(ctx)
 	if err != nil {
 		return nil, err
@@ -380,7 +385,7 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 		WindowMS:        window.Milliseconds(),
 		Daemon:          daemonSt,
 	}
-	view.Summary.ByEstado = map[string]int{}
+	view.Summary.ByState = map[string]int{}
 
 	windowStart := now.Add(-window).UnixMilli()
 	viewOf := map[string]store.AgentView{}
@@ -400,34 +405,34 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 			LastSampleMS: v.SampleTS,
 			LastSeenMS:   v.LastSeen,
 		}
-		// C1 en lectura: "daemon muerto" SOLO se afirma con un sondeo
-		// CONCLUYENTE. Con el sondeo no disponible (ProbeErr, permisos/IO
-		// en el lockfile) no se aplica daemon_not_running — decide la
-		// frescura de la muestra (UNKNOWN stale si venció stale_after),
-		// el MISMO criterio que doctor reporta (unificación también en el
-		// camino de error).
-		daemonVivo := daemonSt.Running
-		if sal.ProbeErr != nil {
-			daemonVivo = true
+		// C1 at read time: "daemon dead" is only asserted with a CONCLUSIVE
+		// probe. With the probe unavailable (ProbeErr, permissions/IO
+		// on the lockfile) daemon_not_running is not applied — the sample's
+		// freshness decides (UNKNOWN stale if it expired stale_after),
+		// the SAME criterion doctor reports (unification also on the
+		// error path).
+		daemonRunning := daemonSt.Running
+		if health.ProbeErr != nil {
+			daemonRunning = true
 		}
-		par := evalEstadoInRead(v.SampleEstado, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonVivo)
-		a.Estado, a.Reason = string(par.Estado()), par.Motivo()
-		// Encargo 8 (req 6): si la re-evaluación en lectura DEGRADÓ la muestra
-		// a UNKNOWN (daemon_not_running/stale) pero la muestra persistida
-		// traía un estado válido del contrato, la tabla añade ese ÚLTIMO
-		// ESTADO CONOCIDO atenuado con su edad. El par solo sale tal cual
-		// cuando la lectura es confiable (fresco + daemon vivo): todo
-		// UNKNOWN con un persistido no-UNKNOWN ES una degradación de lectura.
-		if par.Estado() == model.EstadoUnknown && v.HasSample && model.Estado(v.SampleEstado) != model.EstadoUnknown {
-			a.PrevEstado = v.SampleEstado
+		par := evaluateStateInRead(v.SampleState, v.SampleReason, v.SampleTS, now.UnixMilli(), cfg.Thresholds.StaleAfter.D(), daemonRunning)
+		a.State, a.Reason = string(par.Estado()), par.Motivo()
+		// Task 8 (req 6): if the read-time re-evaluation DEGRADED the sample
+		// to UNKNOWN (daemon_not_running/stale) but the persisted sample
+		// carried a valid contract state, the table adds that LAST KNOWN
+		// STATE dimmed with its age. The pair comes out as is
+		// only when the read is reliable (fresh + live daemon): every
+		// UNKNOWN with a non-UNKNOWN persisted state IS a read degradation.
+		if par.Estado() == model.EstadoUnknown && v.HasSample && model.Estado(v.SampleState) != model.EstadoUnknown {
+			a.PreviousState = v.SampleState
 		}
 		if v.HasSample {
 			a.Confidence = v.SampleConfidence
 			a.Model = v.SampleModel
-			// Encargo 9: los acumulados de la sesión viven en los attrs de la
-			// última muestra — contexto para la columna TOKENS cuando la
-			// ventana es 0 (buffer congelado, sin rollup en la ventana).
-			a.TokensTotalIn, a.TokensTotalOut = attrsTotales(v.SampleAttrsJSON)
+			// Task 9: the session cumulatives live in the last sample's
+			// attrs — context for the TOKENS column when the
+			// window is 0 (frozen buffer, no rollup in the window).
+			a.TokensTotalIn, a.TokensTotalOut = totalAttrs(v.SampleAttrsJSON)
 		}
 		if t, ok := totals[v.AgentID]; ok {
 			a.TokensWindow = t.Tokens()
@@ -441,9 +446,9 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 		all = append(all, a)
 	}
 
-	// Anidar hijos bajo su padre (D6/X2); un hijo con padre colgante (no en el
-	// inventario) se presenta como raíz — la relación solo se declara con
-	// padre verificado (frontera del parser).
+	// Nest children under their parent (D6/X2); a child with a dangling parent (not in the
+	// inventory) is presented as a root — the relation is only declared with a
+	// verified parent (parser boundary).
 	var roots []*AgentStatus
 	for _, a := range all {
 		if parent, ok := byID[viewOf[a.AgentID].ParentAgentID]; ok {
@@ -453,8 +458,8 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 		}
 	}
 
-	// Visibilidad: raíces activas dentro de la ventana (A3) o todas con --all;
-	// filtros de presentación. Los hijos siguen al padre.
+	// Visibility: active roots within the window (A3) or all with --all;
+	// presentation filters. Children follow their parent.
 	var shown []*AgentStatus
 	noSamples := 0
 	for _, r := range roots {
@@ -464,9 +469,9 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 			continue
 		}
 		if v.SampleTS <= 0 {
-			// Agente registrado sin NINGUNA muestra: no es evaluable aún (§1.5:
-			// el estado sin motivo no es una muestra válida) — se informa en el
-			// resumen, jamás se inventa un estado.
+			// Agent registered with NO sample at all: not evaluable yet (§1.5:
+			// the state without reason is not a valid sample) — it is reported in the
+			// summary, a state is never invented.
 			noSamples++
 			if !opts.All {
 				continue
@@ -475,7 +480,7 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 		if !statusFilterMatch(opts, r) {
 			continue
 		}
-		// Hijos visibles: todos con --all; en la ventana activa si no.
+		// Visible children: all with --all; within the active window otherwise.
 		var visible []*AgentStatus
 		for _, ch := range r.Children {
 			cv := viewOf[ch.AgentID]
@@ -495,13 +500,13 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 	return view, nil
 }
 
-// statusFilterMatch aplica los filtros de presentación (harness/estado/agent)
-// sobre una fila (raíz o hija).
+// statusFilterMatch applies the presentation filters (harness/state/agent)
+// over a row (root or child).
 func statusFilterMatch(opts StatusOptions, a *AgentStatus) bool {
 	if opts.Harness != "" && a.Harness != opts.Harness {
 		return false
 	}
-	if opts.Estado != "" && !strings.EqualFold(a.Estado, opts.Estado) {
+	if opts.State != "" && !strings.EqualFold(a.State, opts.State) {
 		return false
 	}
 	if opts.Agent != "" && !strings.Contains(a.AgentID, opts.Agent) {
@@ -510,15 +515,15 @@ func statusFilterMatch(opts StatusOptions, a *AgentStatus) bool {
 	return true
 }
 
-// fillSummary agrega el resumen (X2: el conteo es de SESIONES RAÍZ; el
-// consumo suma raíces + hijos mostrados — los subagentes consumen por sí).
+// fillSummary aggregates the summary (X2: the count is of ROOT SESSIONS; the
+// consumption sums roots + shown children — subagents consume by themselves).
 func fillSummary(view *StatusView, shown []*AgentStatus, noSamples int) {
 	s := &view.Summary
 	s.NoSamples = noSamples
-	s.ByEstado = map[string]int{}
+	s.ByState = map[string]int{}
 	for _, r := range shown {
 		s.Agents++
-		s.ByEstado[r.Estado]++
+		s.ByState[r.State]++
 		s.Tokens += r.TokensWindow
 		if r.HasCost {
 			s.Cost += r.CostWindow
@@ -526,7 +531,7 @@ func fillSummary(view *StatusView, shown []*AgentStatus, noSamples int) {
 		}
 		for _, ch := range r.Children {
 			s.Children++
-			s.ByEstado[ch.Estado]++
+			s.ByState[ch.State]++
 			s.Tokens += ch.TokensWindow
 			if ch.HasCost {
 				s.Cost += ch.CostWindow
@@ -535,20 +540,20 @@ func fillSummary(view *StatusView, shown []*AgentStatus, noSamples int) {
 		}
 	}
 	for _, e := range model.Estados() {
-		if _, ok := s.ByEstado[string(e)]; !ok {
-			s.ByEstado[string(e)] = 0
+		if _, ok := s.ByState[string(e)]; !ok {
+			s.ByState[string(e)] = 0
 		}
 	}
 }
 
-// ---------------------------------------------------------------- camino frío
+// ---------------------------------------------------------------- cold path
 
-// runStatusCold: sin buffer (A4/§13). Barrido one-shot EN-PROCESO con aviso
-// explícito y tope de config; los agentes encontrados salen con UNKNOWN
-// daemon_not_running (sin daemon vivo no hay lectura confiable, C1) + lo que
-// el barrido encuentra. NADA se escribe: ni buffer, ni cursors.
-func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, sal SaludDaemon, daemonSt DaemonStatus, window time.Duration, now time.Time, stderr io.Writer) (int, *StatusView, error) {
-	fmt.Fprintf(stderr, "camino frío: no hay buffer — escaneando fuentes de los harnesses (sin persistir nada; tope %s, objetivo §13 < 30 s)...\n", humanDur(cfg.Status.ColdScanTimeout.D()))
+// runStatusCold: no buffer (A4/§13). One-shot IN-PROCESS sweep with an explicit
+// warning and a config cap; the agents found come out with UNKNOWN
+// daemon_not_running (no live daemon means no reliable read, C1) + what the
+// sweep finds. NOTHING is written: neither buffer nor cursors.
+func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, health DaemonHealth, daemonSt DaemonStatus, window time.Duration, now time.Time, stderr io.Writer) (int, *StatusView, error) {
+	fmt.Fprintf(stderr, "cold path: no buffer — scanning harness sources (persisting nothing; cap %s, §13 target < 30 s)...\n", humanDur(cfg.Status.ColdScanTimeout.D()))
 	cold, err := daemon.ColdScan(ctx, daemon.ColdOptions{Paths: &ps, Config: &cfg})
 	if err != nil {
 		return 1, nil, err
@@ -561,7 +566,7 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 		WindowMS:        window.Milliseconds(),
 		Daemon:          daemonSt,
 	}
-	view.Summary.ByEstado = map[string]int{}
+	view.Summary.ByState = map[string]int{}
 
 	byID := map[string]*AgentStatus{}
 	var roots []*AgentStatus
@@ -569,34 +574,34 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 	newest := int64(0)
 	for _, h := range cold.Harnesses {
 		if strings.Contains(h.Harness, ".yaml") || strings.Contains(h.Harness, "manifests.d") {
-			fmt.Fprintf(stderr, "aviso: %s inválido — harness deshabilitado: %s\n", h.Harness, strings.Join(h.Errors, "; "))
+			fmt.Fprintf(stderr, "warning: %s invalid — harness disabled: %s\n", h.Harness, strings.Join(h.Errors, "; "))
 			continue
 		}
 		if len(h.Roots) == 0 && len(h.Samples) == 0 {
 			continue
 		}
 		if h.SourceUnreadable {
-			fmt.Fprintf(stderr, "aviso: fuente de %s ilegible: %s\n", h.Harness, h.UnreadableDetail)
+			fmt.Fprintf(stderr, "warning: unreadable source for %s: %s\n", h.Harness, h.UnreadableDetail)
 		}
 		for _, s := range h.Samples {
 			if s.Ts > newest {
 				newest = s.Ts
 			}
-			// C1: sin daemon vivo — estado UNKNOWN daemon_not_running
-			// (construcción imposible sin motivo, req 1 del hito).
+			// C1: no live daemon — UNKNOWN daemon_not_running state
+			// (impossible to construct without a reason, milestone req 1).
 			par := model.UnknownMotivado(model.ReasonDaemonNotRunning)
 			if h.SchemaIssue != "" {
-				// A1: el shape no matchea fixtures conocidos — el motivo
-				// específico preserva como SECUNDARIO en el compuesto (la
-				// regla es la MISMA que en el camino caliente, ConSecundaria):
-				// el estado de presentación sigue siendo daemon_not_running
-				// (sin daemon vivo NINGUNA lectura muestra OK eterno, C1).
+				// A1: the shape does not match known fixtures — the specific
+				// reason survives as SECONDARY in the compound one (the rule is
+				// the SAME as on the hot path, ConSecundaria): the presentation
+				// state is still daemon_not_running (with no live daemon NO
+				// read ever shows eternal OK, C1).
 				par = par.ConSecundaria(h.SchemaIssue)
 			}
 			a := &AgentStatus{
 				AgentID:      s.AgentID,
 				Harness:      h.Harness,
-				Estado:       string(par.Estado()),
+				State:        string(par.Estado()),
 				Reason:       par.Motivo(),
 				Confidence:   string(s.Confidence),
 				Model:        s.Model,
@@ -604,27 +609,27 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 				LastSeenMS:   s.Ts,
 			}
 			if s.Tokens != nil {
-				a.TokensWindow = *s.Tokens // acumulado de la sesión (no hay rollup aún)
+				a.TokensWindow = *s.Tokens // session cumulative (no rollup yet)
 			}
-			// Encargo 9: el camino frío comparte la semántica del --json —
-			// los acumulados de la sesión están en los attrs de la muestra.
-			a.TokensTotalIn, a.TokensTotalOut = attrsTotalesDe(s.Attrs)
+			// Task 9: the cold path shares the --json semantics —
+			// the session cumulatives are in the sample's attrs.
+			a.TokensTotalIn, a.TokensTotalOut = totalAttrsFrom(s.Attrs)
 			if c, ok := s.Attrs["cost_usd"].(float64); ok {
 				a.CostWindow = c
 				a.HasCost = true
 			}
 			byID[s.AgentID] = a
 		}
-		// Locations del barrido frío (v1.6): en memoria del propio barrido
-		// (el camino frío NO persiste nada, A4) — presentación local igual
-		// que en el camino caliente.
+		// Locations of the cold sweep (v1.6): in the sweep's own memory
+		// (the cold path persists NOTHING, A4) — local presentation same
+		// as the hot path.
 		for _, loc := range h.Locations {
 			if a, ok := byID[loc.AgentID]; ok {
 				applyLocation(a, loc.WorkingDirectory, loc.DisplayName, opts.WithPaths)
 			}
 		}
-		// Anidamiento (D6/X2) con padre VERIFICADO del barrido; los registros
-		// sin muestra no son evaluables (§1.5) — conteo honesto, sin estado.
+		// Nesting (D6/X2) with the sweep's VERIFIED parent; records
+		// without a sample are not evaluable (§1.5) — honest count, no state.
 		parentOf := map[string]string{}
 		for _, ag := range h.Agents {
 			parentOf[ag.AgentID] = ag.ParentAgentID
@@ -661,28 +666,28 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 	}
 	view.Agents = shown
 	view.LastSampleMS = newest
-	sal.LastSampleMS = newest
+	health.LastSampleMS = newest
 	fillSummary(view, shown, noSamples)
 
 	if cold.TimedOut {
-		fmt.Fprintln(stderr, "aviso: el barrido frío alcanzó el tope de tiempo (config status.cold_scan_timeout): el resultado es PARCIAL (A4/§13)")
+		fmt.Fprintln(stderr, "warning: the cold sweep reached the time cap (config status.cold_scan_timeout): the result is PARTIAL (A4/§13)")
 	}
 
 	if len(shown) == 0 && cold.InstalledCount() == 0 {
-		// Sin buffer y sin nada que escanear: mensaje claro (nunca stacktrace).
-		fmt.Fprintln(os.Stdout, "no hay buffer y no se encontraron datos de harnesses: corre `scout watch` primero (crea el buffer y arranca el daemon)")
+		// No buffer and nothing to scan: clear message (never a stacktrace).
+		fmt.Fprintln(os.Stdout, "no buffer and no harness data found: run `scout watch` first (creates the buffer and starts the daemon)")
 		return 3, view, nil
 	}
 
-	renderStatus(os.Stdout, view, opts, sal)
-	return 3, view, nil // todo el camino frío es UNKNOWN daemon_not_running (C1)
+	renderStatus(os.Stdout, view, opts, health)
+	return 3, view, nil // the whole cold path is UNKNOWN daemon_not_running (C1)
 }
 
-// applyLocation aplica UNA ubicación (v1.6, LOCAL-ONLY) a una fila: el
-// display_name SIEMPRE (es compartible: basename + id corto); la ruta en
-// claro queda en WorkDir (la tabla local la muestra) y en
-// WorkingDirectory (JSON) SOLO con --with-paths — un JSON compartido sin
-// rutas es el default (§7 v1.6).
+// applyLocation applies ONE location (v1.6, LOCAL-ONLY) to a row: the
+// display_name ALWAYS (it is shareable: basename + short id); the clear-text
+// path stays in WorkDir (the local table shows it) and in
+// WorkingDirectory (JSON) ONLY with --with-paths — a shared JSON without
+// paths is the default (§7 v1.6).
 func applyLocation(a *AgentStatus, dir, displayName string, withPaths bool) {
 	if dir != "" {
 		a.WorkDir = dir
@@ -697,12 +702,12 @@ func applyLocation(a *AgentStatus, dir, displayName string, withPaths bool) {
 
 // ---------------------------------------------------------------- render
 
-func renderStatus(w *os.File, view *StatusView, opts StatusOptions, sal SaludDaemon) {
+func renderStatus(w *os.File, view *StatusView, opts StatusOptions, health DaemonHealth) {
 	if opts.JSON {
 		renderStatusJSON(w, view)
 		return
 	}
-	renderStatusTable(w, view, sal)
+	renderStatusTable(w, view, health)
 }
 
 func renderStatusJSON(w *os.File, view *StatusView) {
@@ -711,151 +716,151 @@ func renderStatusJSON(w *os.File, view *StatusView) {
 	_ = enc.Encode(view)
 }
 
-func renderStatusTable(w *os.File, view *StatusView, sal SaludDaemon) {
-	// Ancho de la terminal (Encargo 8, req 2): si hay consola medible, la
-	// tabla se RECORTA a ese ancho (UBICACIÓN/SESIÓN ceden; estado/motivo/
-	// CONF nunca); en pipe no se mide → sin tope (el script recibe la fila
-	// completa — el recorte es presentación de terminal).
-	ancho := 0
+func renderStatusTable(w *os.File, view *StatusView, health DaemonHealth) {
+	// Terminal width (Task 8, req 2): if there is a measurable console, the
+	// table is TRUNCATED to that width (LOCATION/SESSION yield; state/reason/
+	// CONF never); in a pipe nothing is measured → no cap (the script receives
+	// the full row — the truncation is terminal presentation).
+	width := 0
 	if aw, _, ok := terminalSize(w); ok {
-		ancho = aw
+		width = aw
 	}
-	renderStatusTableAncho(w, view, sal, ancho)
+	renderStatusTableWidth(w, view, health, width)
 }
 
-// renderStatusTableAncho es el render one-shot con el ancho INYECTADO (los
-// tests no tienen consola medible; en producción renderStatusTable mide el
-// TTY). Con ancho > 0 la MISMA regla del frame del --live (Encargo 8, req 2)
-// alcanza a cabecera y resumen: toda línea del render mide ≤ ancho.
-func renderStatusTableAncho(w io.Writer, view *StatusView, sal SaludDaemon, ancho int) {
-	// Cabecera (req 3): la MISMA salud del daemon que doctor evalúa
-	// (SaludDaemon — salud.go: una sola lógica, no dos).
-	fmt.Fprintln(w, línea(fmt.Sprintf(
-		"scout status — ventana %s — %s", humanDur(time.Duration(view.WindowMS)*time.Millisecond), sal.TextoCabecera()), ancho))
+// renderStatusTableWidth is the one-shot render with the INJECTED width (tests
+// have no measurable console; in production renderStatusTable measures the
+// TTY). With width > 0 the SAME --live frame rule (Task 8, req 2)
+// reaches header and summary: every render line measures ≤ width.
+func renderStatusTableWidth(w io.Writer, view *StatusView, health DaemonHealth, width int) {
+	// Header (req 3): the SAME daemon health doctor evaluates
+	// (DaemonHealth — health.go: one logic, not two).
+	fmt.Fprintln(w, line(fmt.Sprintf(
+		"scout status — window %s — %s", humanDur(time.Duration(view.WindowMS)*time.Millisecond), health.HeaderText()), width))
 	var rb strings.Builder
-	resumenStatus(&rb, view)
+	statusSummaryText(&rb, view)
 	for _, l := range strings.Split(strings.TrimRight(rb.String(), "\n"), "\n") {
-		fmt.Fprintln(w, línea(l, ancho))
+		fmt.Fprintln(w, line(l, width))
 	}
-	buildStatusTable(view, sal, nil, ancho).render(w)
+	buildStatusTable(view, health, nil, width).render(w)
 }
 
-// resumenStatus escribe el bloque de resumen tras la línea de título
-// (compartido por `status` one-shot y el frame de cada ciclo del --live,
-// punto 4: una sola lógica de presentación — reutilización, no duplicación).
-func resumenStatus(w io.Writer, view *StatusView) {
+// statusSummaryText writes the summary block after the title line
+// (shared by one-shot `status` and each --live cycle's frame,
+// point 4: a single presentation logic — reuse, not duplication).
+func statusSummaryText(w io.Writer, view *StatusView) {
 	s := &view.Summary
 	parts := make([]string, 0, 4)
 	for _, e := range model.Estados() {
-		if n := s.ByEstado[string(e)]; n > 0 {
+		if n := s.ByState[string(e)]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", string(e), n))
 		}
 	}
 	if parts == nil {
-		parts = []string{"(sin agentes en la ventana)"}
+		parts = []string{"(no agents in the window)"}
 	}
-	fmt.Fprintf(w, "%d agentes (raíz)%s — por estado: %s\n", s.Agents, childSuffix(s.Children), strings.Join(parts, " · "))
+	fmt.Fprintf(w, "%d agents (root)%s — by state: %s\n", s.Agents, childSuffix(s.Children), strings.Join(parts, " · "))
 	if s.HasCost {
-		fmt.Fprintf(w, "tokens ventana: %s — costo ventana: %s\n", humanTokens(s.Tokens), humanMoney(s.Cost))
+		fmt.Fprintf(w, "window tokens: %s — window cost: %s\n", humanTokens(s.Tokens), humanMoney(s.Cost))
 	} else {
-		fmt.Fprintf(w, "tokens ventana: %s\n", humanTokens(s.Tokens))
+		fmt.Fprintf(w, "window tokens: %s\n", humanTokens(s.Tokens))
 	}
 	if view.ColdPath {
-		fmt.Fprintln(w, "(camino frío: datos de un barrido one-shot, SIN daemon vivo — todos los estados son UNKNOWN daemon_not_running, C1)")
+		fmt.Fprintln(w, "(cold path: data from a one-shot sweep, NO live daemon — every state is UNKNOWN daemon_not_running, C1)")
 	}
 	if s.NoSamples > 0 {
-		fmt.Fprintln(w, fmt.Sprintf("(%d agente(s) registrado(s) sin muestras aún: sin estado evaluable, §1.5)", s.NoSamples))
+		fmt.Fprintln(w, fmt.Sprintf("(%d agent(s) registered with no samples yet: no evaluable state, §1.5)", s.NoSamples))
 	}
 	fmt.Fprintln(w)
 }
 
-// buildStatusTable construye la tabla de filas (compartida por `status`
-// one-shot y el frame del --live, punto 4). `cambios` != nil resalta (req 5
-// del punto 4) las filas cuyo agent_id cambió desde el refresco anterior —
-// SOLO con color (colorEnabled, mecánica única del punto 2); la columna
-// ESTADO conserva su color por estado dentro de la fila resaltada.
+// buildStatusTable builds the rows table (shared by one-shot
+// `status` and the --live frame, point 4). `changes` != nil highlights (point 4
+// req 5) the rows whose agent_id changed since the previous refresh —
+// ONLY with color (colorEnabled, unique mechanism of point 2); the STATE
+// column keeps its state color inside the highlighted row.
 //
-// `ancho` (Encargo 8, req 2): > 0 recorta cada fila a ese ancho con la regla
-// de cedencia clara — UBICACIÓN y SESIÓN (y MODELO/TOKENS si hiciera falta)
-// son las FLEXIBLES; ESTADO/MOTIVO/CONF NUNCA se recortan (el contrato de
-// estados §1.5 sale siempre completo). 0 = sin tope (pipe: sin consola
-// conocida, la fila va completa).
-func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool, ancho int) *table {
+// `width` (Task 8, req 2): > 0 truncates every row to that width with the clear
+// yielding rule — LOCATION and SESSION (and MODEL/TOKENS if needed)
+// are the FLEXIBLE ones; STATE/REASON/CONF are NEVER truncated (the state
+// contract §1.5 always comes out complete). 0 = no cap (pipe: no known
+// console, the row goes in full).
+func buildStatusTable(view *StatusView, health DaemonHealth, changes map[string]bool, width int) *table {
 	nowMS := view.GeneratedAtMS
-	// MOTIVO/CONF (req 2): el motivo del estado y la confianza van JUNTOS al
-	// estado en la tabla. Columna compacta: el motivo se trunca con "…" y la
-	// versión COMPLETA está en --json (reason/confidence, campos completos).
+	// REASON/CONF (req 2): the state's reason and the confidence travel TOGETHER with
+	// the state in the table. Compact column: the reason is truncated with "…" and the
+	// COMPLETE version is in --json (reason/confidence, full fields).
 	//
-	// UBICACIÓN/SESIÓN (v1.6, punto 3; renombrada en el Encargo 8, req 4): la
-	// columna críptica RAÍZ-hash se REEMPLAZA por UBICACIÓN (ruta del
-	// directorio con ~ para el home — la tabla local puede mostrar la ruta:
-	// es el disco del usuario, §5 v1.6) y SESIÓN lleva el nombre legible
-	// (carpeta del proyecto + id corto de sesión; fallback al id nativo
-	// truncado si no hay agent_locations aún). "SESIÓN" y no "AGENTE"
-	// (Encargo 8, req 4): lo que lista la tabla son SESIONES de harnesses —
-	// cada una una fila (identidad v1, Encargo 7) — no definiciones de
-	// agentes. El --json no cambia (usa display_name).
+	// LOCATION/SESSION (v1.6, point 3; renamed in Task 8, req 4): the
+	// cryptic ROOT-hash column is REPLACED by LOCATION (directory
+	// path with ~ for the home — the local table may show the path:
+	// it is the user's disk, §5 v1.6) and SESSION carries the readable name
+	// (project folder + short session id; falls back to the truncated
+	// native id if there is no agent_locations yet). "SESSION" and not "AGENT"
+	// (Task 8, req 4): what the table lists are harness SESSIONS —
+	// each one a row (identity v1, Task 7) — not agent
+	// definitions. The --json does not change (it uses display_name).
 	home, _ := os.UserHomeDir()
-	t := newTable("SESIÓN", "HARNESS", "ESTADO", "MOTIVO", "CONF", "MODELO", "TOKENS", "COSTO", "UBICACIÓN", "ÚLTIMA MUESTRA")
-	t.setColorFn(2, colorEstadoCelda)
-	if ancho > 0 {
-		// Regla de cedencia (Encargo 8, req 2). (1) FLEXIBLES, en orden:
-		// UBICACIÓN primero (ruta auxiliar), luego MODELO y TOKENS
-		// (contexto), ÚLTIMA MUESTRA (edad compacta) y SESIÓN al final (la
-		// identidad de la fila es lo último en ceder). ESTADO/MOTIVO/CONF
-		// no están en la lista: nunca ceden. (2) Descartables de derecha a
-		// izquierda (índices DESCENDENTES: cada baja solo afecta a columnas
-		// a su derecha), jamás las protegidas: ÚLTIMA, UBICACIÓN, COSTO,
-		// TOKENS, MODELO, HARNESS.
-		t.setMaxWidth(ancho,
+	t := newTable("SESSION", "HARNESS", "STATE", "REASON", "CONF", "MODEL", "TOKENS", "COST", "LOCATION", "LAST SAMPLE")
+	t.setColorFn(2, colorStateCell)
+	if width > 0 {
+		// Yielding rule (Task 8, req 2). (1) FLEXIBLES, in order:
+		// LOCATION first (auxiliary path), then MODEL and TOKENS
+		// (context), LAST SAMPLE (compact age) and SESSION last (the
+		// row identity is the last to yield). STATE/REASON/CONF
+		// are not in the list: they never yield. (2) Droppable right to
+		// left (DESCENDING indexes: each drop only affects columns to its
+		// right), never the protected ones: LAST, LOCATION, COST,
+		// TOKENS, MODEL, HARNESS.
+		t.setMaxWidth(width,
 			[]flexCol{
-				{8, 9}, // UBICACIÓN (mínimo = su cabecera)
-				{5, 6}, // MODELO
+				{8, 8}, // LOCATION (min = its header)
+				{5, 6}, // MODEL
 				{6, 6}, // TOKENS
-				{9, 6}, // ÚLTIMA MUESTRA (la edad compacta "40s"/"19.9h")
-				{0, 8}, // SESIÓN: la identidad, lo último en ceder
+				{9, 6}, // LAST SAMPLE (the compact age "40s"/"19.9h")
+				{0, 8}, // SESSION: the identity, the last to yield
 			},
 			[]int{9, 8, 7, 6, 5, 1},
 		)
 	}
-	// Orden de las filas (raíces + hijos anidados, X2/D6) para el resaltado
-	// por fila del --live (rowPaint consulta ids por índice al renderizar).
+	// Row order (roots + nested children, X2/D6) for the --live per-row
+	// highlight (rowPaint looks up ids by index when rendering).
 	ids := make([]string, 0, len(view.Agents))
-	if len(cambios) > 0 && colorEnabled() {
+	if len(changes) > 0 && colorEnabled() {
 		t.setRowPaint(func(i int, c string) string {
-			if i < len(ids) && cambios[ids[i]] {
+			if i < len(ids) && changes[ids[i]] {
 				return ansiBold + c + ansiReset
 			}
 			return c
 		})
 	}
 	cell := func(a *AgentStatus) []string {
-		sesion := a.DisplayName
-		if sesion == "" {
-			sesion = truncate(nativeID(a.AgentID), 28) // sin location aún: id nativo (frontera previa)
+		session := a.DisplayName
+		if session == "" {
+			session = truncate(nativeID(a.AgentID), 28) // no location yet: native id (previous boundary)
 		}
-		ubic := "(desconocida)"
+		location := "(unknown)"
 		if a.WorkDir != "" {
-			ubic = truncate(agentloc.ShortHome(a.WorkDir, home), 38)
+			location = truncate(agentloc.ShortHome(a.WorkDir, home), 38)
 		}
-		// Último estado conocido (Encargo 8, req 6): "UNKNOWN (OK hace 20 h)"
-		// — la parte entre paréntesis se pinta ATENUADA (colorEstadoCelda).
-		estado := a.Estado
-		if a.PrevEstado != "" {
-			estado = fmt.Sprintf("%s (%s %s)", a.Estado, a.PrevEstado, humanAgo(a.LastSampleMS, nowMS))
+		// Last known state (Task 8, req 6): "UNKNOWN (OK 20.0h ago)"
+		// — the part in parentheses is painted DIMMED (colorStateCell).
+		state := a.State
+		if a.PreviousState != "" {
+			state = fmt.Sprintf("%s (%s %s)", a.State, a.PreviousState, humanAgo(a.LastSampleMS, nowMS))
 		}
 		return []string{
-			truncate(sesion, 30), a.Harness, estado,
-			truncate(a.Reason, 20), confTexto(a.Confidence), truncate(a.Model, 22),
-			tokensCell(a), costCell(a), ubic,
-			humanEdadCorta(a.LastSampleMS, nowMS),
+			truncate(session, 30), a.Harness, state,
+			truncate(a.Reason, 20), confidenceText(a.Confidence), truncate(a.Model, 22),
+			tokensCell(a), costCell(a), location,
+			humanShortAge(a.LastSampleMS, nowMS),
 		}
 	}
-	row := func(a *AgentStatus, celdaAgente string) {
+	row := func(a *AgentStatus, agentCell string) {
 		ids = append(ids, a.AgentID)
 		c := cell(a)
-		if celdaAgente != "" {
-			c[0] = celdaAgente
+		if agentCell != "" {
+			c[0] = agentCell
 		}
 		t.row(c...)
 	}
@@ -872,24 +877,24 @@ func buildStatusTable(view *StatusView, sal SaludDaemon, cambios map[string]bool
 	return t
 }
 
-// confTexto presenta la confianza en la tabla (Encargo 8, req 5): la palabra
-// COMPLETA — 'medido'/'estimado', no 'med'/'est' (la abreviatura se leía
-// como "medio"; la tabla tiene espacio y el --json ya traía la palabra
-// completa, que no cambia). Vacía → "-".
-func confTexto(c string) string {
+// confidenceText presents the confidence in the table (Task 8, req 5): the
+// COMPLETE word — 'measured'/'estimated', not 'med'/'est' (the abbreviation
+// read as "half"; the table has room and --json already carried the full
+// word, which does not change). Empty → "-".
+func confidenceText(c string) string {
 	switch c {
 	case string(model.ConfidenceMeasured):
-		return "medido"
+		return "measured"
 	case string(model.ConfidenceEstimated):
-		return "estimado"
+		return "estimated"
 	default:
 		return "-"
 	}
 }
 
-// nativeID extrae el id nativo del agent_id '<harness>:<fuente-segura>:<id>'
-// (C4: la fuente-segura es hasheada; para la tabla basta el id nativo).
-// v1.6: solo FALLBACK cuando el agente aún no tiene agent_locations.
+// nativeID extracts the native id from the agent_id '<harness>:<hashed-source>:<id>'
+// (C4: the hashed source; for the table the native id suffices).
+// v1.6: only a FALLBACK when the agent has no agent_locations yet.
 func nativeID(agentID string) string {
 	if i := strings.LastIndexByte(agentID, ':'); i >= 0 {
 		return agentID[i+1:]
@@ -904,35 +909,35 @@ func costCell(a *AgentStatus) string {
 	return humanMoney(a.CostWindow)
 }
 
-// ---------------------------------------------------------------- Encargo 9
+// ---------------------------------------------------------------- Task 9
 
-// tokensCell es la columna TOKENS (Encargo 9 — distinguir "0 nuevos" de
-// "0 en la vida"; la tabla es COMPARTIDA por `status` y el frame del --live,
-// punto 4, así que el fix llega a ambos):
+// tokensCell is the TOKENS column (Task 9 — distinguish "0 new" from
+// "0 ever"; the table is SHARED by `status` and the --live frame,
+// point 4, so the fix reaches both):
 //
-//   - tokens_window > 0 → la ventana es lo relevante (como hoy, sin cambios);
-//   - tokens_window == 0 y la sesión tiene acumulado en sus attrs →
-//     "0 (total <acumulado>)" — el mismo formato compacto de la tabla:
-//     "0 nuevos" en la ventana NO se confunde con una sesión que nunca
-//     consumió (buffer congelado sin rollup en la ventana, Encargo 9);
-//   - tokens_window == 0 sin acumulado o acumulado REAL 0 → "0" sin sufijo.
-//     La distinción 0-medido vs sin-datos NO se inventa aquí: la cubre el
-//     MOTIVO del estado (§1.5: la muestra persiste su causa) y el --json
-//     (tokens_total_in/out presentes = medido, incluido 0; ausentes = sin
-//     datos).
+//   - tokens_window > 0 → the window is what matters (as today, unchanged);
+//   - tokens_window == 0 and the session has a cumulative in its attrs →
+//     "0 (total <cumulative>)" — the same compact table format:
+//     "0 new" in the window is NOT confused with a session that never
+//     consumed (frozen buffer with no rollup in the window, Task 9);
+//   - tokens_window == 0 with no cumulative or a REAL 0 cumulative → "0" with no suffix.
+//     The 0-measured vs no-data distinction is NOT invented here: it is covered by the
+//     state's REASON (§1.5: the sample persists its cause) and --json
+//     (tokens_total_in/out present = measured, including 0; absent = no
+//     data).
 func tokensCell(a *AgentStatus) string {
 	if a.TokensWindow != 0 {
 		return humanTokens(a.TokensWindow)
 	}
-	if tot := totalTokensDe(a); tot != nil && *tot > 0 {
+	if tot := totalTokensFrom(a); tot != nil && *tot > 0 {
 		return fmt.Sprintf("0 (total %s)", humanTokens(*tot))
 	}
 	return "0"
 }
 
-// totalTokensDe suma los acumulados PRESENTES de la fila (nil = la última
-// muestra no trajo ninguno; un desglose parcial suma lo que haya).
-func totalTokensDe(a *AgentStatus) *int64 {
+// totalTokensFrom sums the PRESENT cumulatives of the row (nil = the last
+// sample brought none; a partial breakdown sums whatever is there).
+func totalTokensFrom(a *AgentStatus) *int64 {
 	switch {
 	case a.TokensTotalIn != nil && a.TokensTotalOut != nil:
 		t := *a.TokensTotalIn + *a.TokensTotalOut
@@ -948,31 +953,31 @@ func totalTokensDe(a *AgentStatus) *int64 {
 	}
 }
 
-// attrsTotales extrae los acumulados de la sesión (attrs.tokens_input/_output)
-// desde el attrs JSON de la última muestra (§5: attrs = solo-métricas con los
-// ACUMULADOS del harness). nil = la muestra no trajo el acumulado.
-func attrsTotales(attrsJSON string) (*int64, *int64) {
-	return attrsTotalesDe(store.ParseAttrsJSON(attrsJSON))
+// totalAttrs extracts the session cumulatives (attrs.tokens_input/_output)
+// from the last sample's attrs JSON (§5: attrs = metrics-only with the
+// harness's CUMULATIVES). nil = the sample did not bring the cumulative.
+func totalAttrs(attrsJSON string) (*int64, *int64) {
+	return totalAttrsFrom(store.ParseAttrsJSON(attrsJSON))
 }
 
-// attrsTotalesDe es la variante sobre el mapa ya decodificado (camino frío).
-func attrsTotalesDe(attrs map[string]any) (*int64, *int64) {
+// totalAttrsFrom is the variant over the already decoded map (cold path).
+func totalAttrsFrom(attrs map[string]any) (*int64, *int64) {
 	if attrs == nil {
 		return nil, nil
 	}
 	var in, out *int64
-	if v, ok := numDeAttrs(attrs, "tokens_input"); ok {
+	if v, ok := attrNumber(attrs, "tokens_input"); ok {
 		in = &v
 	}
-	if v, ok := numDeAttrs(attrs, "tokens_output"); ok {
+	if v, ok := attrNumber(attrs, "tokens_output"); ok {
 		out = &v
 	}
 	return in, out
 }
 
-// numDeAttrs extrae un número entero de attrs (los attrs JSON decodifican a
-// float64; los caminos en memoria pueden traer int/int64).
-func numDeAttrs(m map[string]any, k string) (int64, bool) {
+// attrNumber extracts an integer number from attrs (JSON attrs decode to
+// float64; in-memory paths may bring int/int64).
+func attrNumber(m map[string]any, k string) (int64, bool) {
 	switch v := m[k].(type) {
 	case float64:
 		return int64(v), true
@@ -987,7 +992,7 @@ func numDeAttrs(m map[string]any, k string) (int64, bool) {
 
 func childSuffix(children int) string {
 	if children > 0 {
-		return fmt.Sprintf(" (+%d hijos anidados)", children)
+		return fmt.Sprintf(" (+%d nested children)", children)
 	}
 	return ""
 }

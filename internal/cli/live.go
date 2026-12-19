@@ -1,40 +1,40 @@
 package cli
 
-// `scout status --live` (v1.6, punto 4 del encargo): la VISTA EN VIVO.
+// `scout status --live` (v1.6, point 4 of the assignment): the LIVE VIEW.
 //
-// Prescripción del propietario, aplicada tal cual:
+// Owner's prescription, applied as-is:
 //
-//   - Nombre `--live` (NUNCA `--watch`, que designa al daemon). Refresco
-//     LOCAL: sin red, sin loopback — cada ciclo construye la MISMA vista del
-//     camino caliente (computeStatusHot, status.go) leyendo el buffer en
+//   - Name `--live` (NEVER `--watch`, which designates the daemon). LOCAL
+//     refresh: no network, no loopback — each cycle builds the SAME view as
+//     the hot path (computeStatusHot, status.go) reading the buffer in
 //     ModeReadOnly.
-//   - `--interval`: default 2 s, mínimo 500 ms. Decisión DOCUMENTADA: los
-//     valores menores se RECALCAN a 500 ms con aviso en stderr
-//     (resolverInterval) — el tope es lo que protege al buffer; un error
-//     rompería la invocación sin beneficio de protección.
-//   - Con terminal: pantalla alterna + refresco por cursor-home/clear-below
-//     (JAMÁS \x1b[2J); al salir con Ctrl+C la terminal se RESTAURA en las
-//     3 plataformas (liveScreen; Windows vía el mecanismo VT del punto 2).
-//   - Sin terminal (pipe) o con --json: UNA línea por CAMBIO (delta), no por
-//     tick; con --json, un objeto JSON por línea (JSONL).
-//   - Las filas que cambiaron se resaltan (con color si colorEnabled()) y
-//     debajo va el registro de eventos: 'hace 4 s: ses_db… pasó a WARNING'
-//     (máx 8 líneas, más reciente arriba), alimentado por las DELTAS entre
-//     la vista anterior y la nueva — TODO in-memory (req 8: el --live jamás
-//     escribe al buffer ni al datadir).
-//   - Cabecera con la salud del daemon (SaludDaemon/TextoCabecera del punto
-//     1, sondeada FRESCA en cada ciclo): si el daemon cae entre refrescos,
-//     el ciclo siguiente lo muestra; si la lectura falla, el frame REDIBUJA
-//     los últimos datos (lv.prev) con el aviso encima — los datos viejos
-//     quedan visibles con su edad (decisión documentada en DESIGN.md).
-//   - Req 7: en cada ciclo la conexión readonly se ABRE, LEE y CIERRA
-//     (dentro de computeStatusHot) — nada sostenido entre ciclos; los
-//     checkpoints del WAL del daemon (60 s) no quedan bloqueados (D5).
+//   - `--interval`: default 2 s, minimum 500 ms. DOCUMENTED decision: smaller
+//     values are RESCALED to 500 ms with a warning on stderr
+//     (resolveInterval) — the cap is what protects the buffer; an error
+//     would break the invocation with no protection benefit.
+//   - With a terminal: alternate screen + cursor-home/clear-below refresh
+//     (NEVER \x1b[2J); on exit via Ctrl+C the terminal is RESTORED on all
+//     3 platforms (liveScreen; Windows via the VT mechanism of point 2).
+//   - No terminal (pipe) or --json: ONE line per CHANGE (delta), not per
+//     tick; with --json, one JSON object per line (JSONL).
+//   - Changed rows are highlighted (with color if colorEnabled()) and
+//     below goes the event log: '4s ago: ses_db… now WARNING'
+//     (max 8 lines, most recent first), fed by the DELTAS between
+//     the previous and the new view — ALL in-memory (req 8: --live never
+//     writes to the buffer or the datadir).
+//   - Header with the daemon health (DaemonHealth.HeaderText of point
+//     1, probed FRESH on each cycle): if the daemon falls between refreshes,
+//     the next cycle shows it; if the read fails, the frame REDRAWS
+//     the latest data (lv.prev) with the warning on top — the old data
+//     stays visible with its age (decision documented in DESIGN.md).
+//   - Req 7: each cycle the readonly connection is OPENED, READ and CLOSED
+//     (inside computeStatusHot) — nothing held between cycles; the
+//     daemon's WAL checkpoints (60 s) are not blocked (D5).
 //
-// Fuera de alcance (post-hito): la interacción por teclado; el --live es
-// solo lectura + Ctrl+C. Es LECTOR puro: sin buffer devuelve un error claro
-// pidiendo `scout watch` (nunca dispara el barrido frío — test de
-// reposo del encargo).
+// Out of scope (post-milestone): keyboard interaction; --live is
+// read-only + Ctrl+C. It is a pure READER: with no buffer it returns a clear
+// error asking for `scout watch` (it never triggers the cold sweep — the
+// assignment's rest test).
 
 import (
 	"context"
@@ -53,44 +53,44 @@ import (
 	"github.com/mirlum/scout/internal/paths"
 )
 
-// Defaults y topes del --live (prescripción del punto 4).
+// Defaults and caps for --live (prescription of point 4).
 const (
 	liveIntervalDefault = 2 * time.Second
 	liveIntervalMin     = 500 * time.Millisecond
-	liveMaxEventos      = 8 // líneas del registro de eventos en pantalla
+	liveMaxEvents       = 8 // lines of the on-screen event log
 )
 
-// Defaults del frame cuando la terminal no se puede medir (Encargo 8,
-// req 7: "el recorte con pipe usa un ancho default razonable"): 120
-// columnas es el default del encargo; 24 filas, el mínimo histórico de una
-// terminal. En producción la medida real (tamTerminalDe) es el camino
-// normal — los defaults son para tests y consolas exóticas.
+// Frame defaults when the terminal cannot be measured (Assignment 8,
+// req 7: "clipping with a pipe uses a reasonable default width"): 120
+// columns is the assignment's default; 24 rows, the historical minimum of a
+// terminal. In production the real measurement (terminalSize) is the
+// normal path — the defaults are for tests and exotic consoles.
 const (
-	liveAnchoDefault = 120
-	liveAltoDefault  = 24
+	liveWidthDefault  = 120
+	liveHeightDefault = 24
 )
 
-// errInterrumpido marca la salida por Ctrl+C/SIGTERM: salida LIMPIA (exit 0)
-// con la terminal restaurada (el restore corre en el defer de runStatusLive).
-var errInterrumpido = errors.New("live: interrumpido")
+// errInterrupted marks exit via Ctrl+C/SIGTERM: CLEAN exit (exit 0)
+// with the terminal restored (the restore runs in runStatusLive's defer).
+var errInterrupted = errors.New("live: interrupted")
 
-// resolverInterval aplica la prescripción del punto 4: default 2 s, mínimo
-// 500 ms. Decisión documentada: valores menores se recalcan con aviso (no
-// error) — un script que pida 100 ms sigue obteniendo la vista, sin un
-// refresco que martillee el buffer.
-func resolverInterval(raw string, stderr io.Writer) (time.Duration, error) {
+// resolveInterval applies the prescription of point 4: default 2 s,
+// minimum 500 ms. Documented decision: smaller values are rescaled with a
+// warning (not an error) — a script asking for 100 ms still gets the view,
+// without a refresh that hammers the buffer.
+func resolveInterval(raw string, stderr io.Writer) (time.Duration, error) {
 	if strings.TrimSpace(raw) == "" {
 		return liveIntervalDefault, nil
 	}
 	d, err := time.ParseDuration(raw)
 	if err != nil {
-		return 0, fmt.Errorf("--interval %q no es una duración (p. ej. 2s, 1500ms): %w", raw, err)
+		return 0, fmt.Errorf("--interval %q is not a duration (e.g. 2s, 1500ms): %w", raw, err)
 	}
 	if d <= 0 {
-		return 0, fmt.Errorf("--interval %q debe ser positivo (p. ej. 2s)", raw)
+		return 0, fmt.Errorf("--interval %q must be positive (e.g. 2s)", raw)
 	}
 	if d < liveIntervalMin {
-		fmt.Fprintf(stderr, "aviso: --interval %s es menor que el mínimo %s — se recalca a %s\n", humanDur(d), humanDur(liveIntervalMin), humanDur(liveIntervalMin))
+		fmt.Fprintf(stderr, "warning: --interval %s is below the minimum %s — rescaled to %s\n", humanDur(d), humanDur(liveIntervalMin), humanDur(liveIntervalMin))
 		d = liveIntervalMin
 	}
 	return d, nil
@@ -98,50 +98,50 @@ func resolverInterval(raw string, stderr io.Writer) (time.Duration, error) {
 
 // ---------------------------------------------------------------- deltas
 
-// eventoVivo es UNA transición detectada entre dos ciclos (req 8): la
-// entrada del registro de eventos en pantalla y la línea del modo delta.
-// Vive SOLO en memoria — el --live jamás escribe al buffer ni al datadir.
-type eventoVivo struct {
+// liveEvent is ONE transition detected between two cycles (req 8): the
+// on-screen event log's entry and the delta mode's line. It lives ONLY in
+// memory — --live never writes to the buffer nor the datadir.
+type liveEvent struct {
 	AtMS        int64  `json:"ts_ms"`
-	Tipo        string `json:"tipo"` // "estado" (contrato §1.5) | "daemon"
-	AgenteID    string `json:"agent_id,omitempty"`
+	Type        string `json:"tipo"` // "estado" (contract §1.5) | "daemon"
+	AgentID     string `json:"agent_id,omitempty"`
 	Harness     string `json:"harness,omitempty"`
 	DisplayName string `json:"display_name,omitempty"`
-	De          string `json:"from,omitempty"`
-	A           string `json:"to"`
-	Motivo      string `json:"reason,omitempty"`
-	// ContractVersion (paso 2, RF-0.11/RNF-08): versión del contrato de
-	// salida --json. Cada evento de --live --json la lleva para que cada
-	// línea del stream quede autodescriptiva. Al FINAL para no alterar el
-	// orden de las claves existentes.
+	From        string `json:"from,omitempty"`
+	To          string `json:"to"`
+	Reason      string `json:"reason,omitempty"`
+	// ContractVersion (step 2, RF-0.11/RNF-08): the --json output
+	// contract's version. Every --live --json event carries it so each
+	// stream line is self-describing. At the END so the order of the
+	// existing keys is not altered.
 	ContractVersion string `json:"contract_version"`
 }
 
-// texto redacta el evento ('hace 4 s: ses_db… pasó a WARNING', req 5) — el
-// MISMO texto sirve al registro en pantalla y a las líneas del modo delta.
-func (e eventoVivo) texto(nowMS int64) string {
-	cuando := humanAgo(e.AtMS, nowMS)
-	if e.Tipo == "daemon" {
-		return fmt.Sprintf("%s: el daemon pasó a %s", cuando, e.A)
+// text redacts the event ('4s ago: ses_db… now WARNING', req 5) — the
+// SAME text serves the on-screen log and the delta mode's lines.
+func (e liveEvent) text(nowMS int64) string {
+	when := humanAgo(e.AtMS, nowMS)
+	if e.Type == "daemon" {
+		return fmt.Sprintf("%s: the daemon is now %s", when, e.To)
 	}
-	nombre := e.DisplayName
-	if nombre == "" {
-		nombre = truncate(nativeID(e.AgenteID), 28)
+	name := e.DisplayName
+	if name == "" {
+		name = truncate(nativeID(e.AgentID), 28)
 	}
-	return fmt.Sprintf("%s: %s pasó a %s", cuando, nombre, colorEstado(e.A))
+	return fmt.Sprintf("%s: %s is now %s", when, name, colorState(e.To))
 }
 
-// difEstados compara la vista anterior con la nueva (req 8): UN evento por
-// transición de estado/motivo (§1.5) de un agente presente en AMBAS vistas.
-// Los agentes que entran o salen de la ventana activa NO son transiciones
-// (el --window es un filtro de presentación, no un estado del agente); los
-// tokens/costo se refrescan en la tabla sin ser eventos (el delta es de
-// ESTADO — 'una línea por cambio', req 4/5).
-func difEstados(prev, cur *StatusView) []eventoVivo {
+// diffStates compares the previous view with the new one (req 8): ONE event
+// per state/reason transition (§1.5) of an agent present in BOTH views.
+// Agents entering or leaving the active window are NOT transitions
+// (--window is a presentation filter, not an agent state); tokens/cost
+// refresh in the table without being events (the delta is of STATE —
+// 'one line per change', req 4/5).
+func diffStates(prev, cur *StatusView) []liveEvent {
 	if prev == nil || cur == nil {
 		return nil
 	}
-	planas := func(v *StatusView) map[string]*AgentStatus {
+	flatStates := func(v *StatusView) map[string]*AgentStatus {
 		m := map[string]*AgentStatus{}
 		var walk func(as []*AgentStatus)
 		walk = func(as []*AgentStatus) {
@@ -153,151 +153,153 @@ func difEstados(prev, cur *StatusView) []eventoVivo {
 		walk(v.Agents)
 		return m
 	}
-	antes, ahora := planas(prev), planas(cur)
-	var out []eventoVivo
-	for id, a := range ahora {
-		b, ok := antes[id]
+	previous, current := flatStates(prev), flatStates(cur)
+	var out []liveEvent
+	for id, a := range current {
+		b, ok := previous[id]
 		if !ok {
 			continue
 		}
-		if b.Estado != a.Estado || b.Reason != a.Reason {
-			out = append(out, eventoVivo{
+		if b.State != a.State || b.Reason != a.Reason {
+			out = append(out, liveEvent{
 				ContractVersion: ContractVersion,
 				AtMS:            cur.GeneratedAtMS,
-				Tipo:            "estado",
-				AgenteID:        a.AgentID,
+				Type:            "estado",
+				AgentID:         a.AgentID,
 				Harness:         a.Harness,
 				DisplayName:     a.DisplayName,
-				De:              b.Estado,
-				A:               a.Estado,
-				Motivo:          a.Reason,
+				From:            b.State,
+				To:              a.State,
+				Reason:          a.Reason,
 			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].AgenteID < out[j].AgenteID })
+	sort.Slice(out, func(i, j int) bool { return out[i].AgentID < out[j].AgentID })
 	return out
 }
 
-// difSalud detecta el cambio de salud del daemon entre ciclos (req 6): el
-// daemon que cae entre refrescos aparece como evento en el ciclo siguiente
-// ('el daemon pasó a no corriendo (…)').
-func difSalud(prev string, sal SaludDaemon) (eventoVivo, bool) {
-	cur := sal.lockResumen()
+// diffHealth detects the daemon's health change between cycles (req 6): the
+// daemon falling between refreshes shows up as an event on the next cycle
+// ('the daemon is now not running (…').
+func diffHealth(prev string, health DaemonHealth) (liveEvent, bool) {
+	cur := health.lockSummary()
 	if prev != "" && prev != cur {
-		return eventoVivo{ContractVersion: ContractVersion, AtMS: sal.NowMS, Tipo: "daemon", De: prev, A: cur}, true
+		return liveEvent{ContractVersion: ContractVersion, AtMS: health.NowMS, Type: "daemon", From: prev, To: cur}, true
 	}
-	return eventoVivo{}, false
+	return liveEvent{}, false
 }
 
-// ---------------------------------------------------------------- estado
+// ---------------------------------------------------------------- state
 
-// liveVista es el estado del --live entre ciclos (todo in-memory; req 8).
-type liveVista struct {
+// liveView is the --live state between cycles (all in-memory; req 8).
+type liveView struct {
 	ps       paths.PathSet
 	cfg      config.Config
 	opts     StatusOptions
 	window   time.Duration
 	interval time.Duration
-	out      io.Writer   // modo delta (pipe/JSONL)
-	errw     io.Writer   // avisos (stderr)
-	screen   *liveScreen // nil = modo delta (pipe, --json, consola sin VT)
-	// tam (Encargo 8, req 2): lector del tamaño de la terminal para el
-	// frame — nil = defaults 120×24 (tests); en producción lo arma
-	// tamTerminalDe y mide en CADA llamada (la terminal puede cambiar).
-	tam       func() (int, int)
-	now       func() time.Time
-	prev      *StatusView
-	prevSalud string
-	ultSal    SaludDaemon // el sondeo del último ciclo (fresco, req 6)
-	// supervisión (Encargo 6, req 4/5): sondeada UNA vez al entrar (el
-	// estado no cambia en vivo) y reutilizada en cada ciclo — un subprocess
-	// schtasks/systemctl por ciclo rompería el presupuesto de CPU (§9.4).
+	out      io.Writer   // delta mode (pipe/JSONL)
+	errw     io.Writer   // warnings (stderr)
+	screen   *liveScreen // nil = delta mode (pipe, --json, console without VT)
+	// size (Assignment 8, req 2): the terminal size reader for the
+	// frame — nil = 120×24 defaults (tests); in production terminalSizeFor
+	// builds it and measures on EVERY call (the terminal may change).
+	size           func() (int, int)
+	now            func() time.Time
+	prev           *StatusView
+	previousHealth string
+	lastHealth     DaemonHealth // the last cycle's probe (fresh, req 6)
+	// supervision (Task 6, req 4/5): probed ONCE on entry (the
+	// state does not change live) and reused on every cycle — a schtasks/
+	// systemctl subprocess per cycle would break the CPU budget (§9.4).
 	supervision *SupervisionInfo
-	ultimos     time.Time // instante de la última vista buena (edad de los datos)
-	ultErr      string    // aviso vigente (lectura fallida; en pantalla)
-	ultAviso    string    // último aviso EMITIDO a stderr (anti-spam, modo delta)
-	eventos     []eventoVivo
+	latest      time.Time // instant of the last good view (data age)
+	lastError   string    // current warning (failed read; on screen)
+	lastWarning string    // last warning EMITTED to stderr (anti-spam, delta mode)
+	events      []liveEvent
 }
 
-// tamTerminal devuelve el (ancho, alto) con el que se presupuesta el frame:
-// medido AHORA (la terminal puede redimensionarse entre ciclos, req 2);
-// sin lector o sin consola medible → defaults del encargo.
-func (lv *liveVista) tamTerminal() (int, int) {
-	if lv.tam != nil {
-		return lv.tam()
+// terminalDimensions returns the (width, height) the frame is budgeted
+// against: measured NOW (the terminal may be resized between cycles, req 2);
+// no reader or no measurable console → the assignment's defaults.
+func (lv *liveView) terminalDimensions() (int, int) {
+	if lv.size != nil {
+		return lv.size()
 	}
-	return liveAnchoDefault, liveAltoDefault
+	return liveWidthDefault, liveHeightDefault
 }
 
-// tamTerminalDe arma el lector de tamaño para el frame del --live: mide el
-// tamaño REAL de la consola en CADA llamada (GetConsoleScreenBufferInfo en
-// Windows — x/sys/windows, ya transitiva; TIOCGWINSZ con syscall en POSIX,
-// sin cgo). Sin consola medible: defaults 120×24 (req 7).
-func tamTerminalDe(f *os.File) func() (int, int) {
+// terminalDimensionsFor builds the size reader for the --live frame: it
+// measures the console's REAL size on EVERY call
+// (GetConsoleScreenBufferInfo on Windows — x/sys/windows, already
+// transitive; TIOCGWINSZ with syscall on POSIX, no cgo). No measurable
+// console: 120×24 defaults (req 7).
+func terminalDimensionsFor(f *os.File) func() (int, int) {
 	return func() (int, int) {
 		if w, h, ok := terminalSize(f); ok {
 			return w, h
 		}
-		return liveAnchoDefault, liveAltoDefault
+		return liveWidthDefault, liveHeightDefault
 	}
 }
 
-// ciclo ejecuta UN ciclo del --live: sondea la salud del daemon (fresca,
-// req 6), construye la vista con la MISMA lógica del camino caliente
-// (computeStatusHot: abre/lee/cierra la conexión readonly, req 7) y produce
-// la salida del modo correspondiente. Un error de lectura NO mata la vista:
-// se avisa y se REDIBUJAN los últimos datos con su edad (renderFrame con
-// lv.prev y el aviso encima — decisión documentada en DESIGN.md).
-func (lv *liveVista) ciclo(ctx context.Context) error {
+// cycle runs ONE --live cycle: probes the daemon's health (fresh,
+// req 6), builds the view with the SAME logic as the hot path
+// (computeStatusHot: opens/reads/closes the readonly connection, req 7) and
+// produces the corresponding mode's output. A read error does NOT kill the
+// view: it warns and REDRAWS the latest data with its age (renderFrame with
+// lv.prev and the warning on top — decision documented in DESIGN.md).
+func (lv *liveView) cycle(ctx context.Context) error {
 	now := lv.now()
-	sal, perr := sondearSaludDaemon(lv.ps, lv.cfg, now, 0, lv.supervision)
-	daemonSt := daemonStatusDe(sal, perr)
-	// El sal FRESCO de este ciclo alimenta la cabecera del frame AUNQUE la
-	// lectura falle (req 6): sin esta asignación previa, el primer ciclo
-	// fallido imprimiría el sondeo cero — "no corriendo (sin archivo de
-	// lock)" — aunque el sondeo del MISMO ciclo haya concluido "vivo".
-	lv.ultSal = sal
-	view, err := computeStatusHot(ctx, lv.ps, lv.cfg, lv.opts, sal, daemonSt, lv.window, now)
+	health, perr := probeDaemonHealth(lv.ps, lv.cfg, now, 0, lv.supervision)
+	daemonSt := daemonStatusFrom(health, perr)
+	// This cycle's FRESH health feeds the frame's header EVEN IF the read
+	// fails (req 6): without this prior assignment, the first failed cycle
+	// would print the zero probe — "not running (no lock file)" —
+	// even though the SAME cycle's probe concluded "alive".
+	lv.lastHealth = health
+	view, err := computeStatusHot(ctx, lv.ps, lv.cfg, lv.opts, health, daemonSt, lv.window, now)
 	if err != nil {
 		if lv.prev != nil {
-			// La cabecera conserva la hora de la ÚLTIMA MUESTRA buena (el
-			// sal fresco llega sin muestras: el sondeo del lock no las mira).
-			sal.LastSampleMS = lv.prev.LastSampleMS
-			lv.ultSal = sal
+			// The header keeps the LAST GOOD sample's time (the fresh
+			// probe arrives without samples: the lock probe does not look
+			// at them).
+			health.LastSampleMS = lv.prev.LastSampleMS
+			lv.lastHealth = health
 		}
-		// El aviso lleva la edad AL PRINCIPIO: el frame recorta cada línea
-		// al ancho de la terminal (Encargo 8, req 2) y en una consola
-		// estrecha lo que puede perderse es el detalle del error, no lo
-		// esencial (qué datos hay en pantalla y su edad).
-		aviso := fmt.Sprintf("lectura del buffer falló — %s: %v", lv.edadDatos(now.UnixMilli()), err)
-		lv.ultErr = aviso
+		// The warning carries the age at the BEGINNING: the frame clips
+		// every line to the terminal width (Assignment 8, req 2) and on a
+		// narrow console what can be lost is the error's detail, not the
+		// essential (what data is on screen and its age).
+		warning := fmt.Sprintf("buffer read failed — %s: %v", lv.dataAge(now.UnixMilli()), err)
+		lv.lastError = warning
 		if lv.screen != nil {
-			lv.renderFrame(now, lv.prev, nil) // redibuja los últimos datos con el aviso encima
-		} else if aviso != lv.ultAviso {
-			// Anti-spam en pipe: el aviso solo se emite cuando cambia.
-			lv.ultAviso = aviso
-			fmt.Fprintln(lv.errw, "live: "+aviso)
+			lv.renderFrame(now, lv.prev, nil) // redraws the latest data with the warning on top
+		} else if warning != lv.lastWarning {
+			// Anti-spam on pipe: the warning is only emitted when it changes.
+			lv.lastWarning = warning
+			fmt.Fprintln(lv.errw, "live: "+warning)
 		}
 		return nil
 	}
-	lv.ultErr = ""
-	lv.ultAviso = ""
+	lv.lastError = ""
+	lv.lastWarning = ""
 
-	evts := difEstados(lv.prev, view)
-	sal.LastSampleMS = view.LastSampleMS
-	if e, ok := difSalud(lv.prevSalud, sal); ok {
+	evts := diffStates(lv.prev, view)
+	health.LastSampleMS = view.LastSampleMS
+	if e, ok := diffHealth(lv.previousHealth, health); ok {
 		evts = append(evts, e)
 	}
-	lv.ultSal = sal
+	lv.lastHealth = health
 	lv.prev = view
-	lv.prevSalud = sal.lockResumen()
-	lv.ultimos = now
+	lv.previousHealth = health.lockSummary()
+	lv.latest = now
 
-	// Registro de eventos (req 5): más reciente ARRIBA, tope liveMaxEventos.
+	// Event log (req 5): most recent on TOP, cap liveMaxEvents.
 	if len(evts) > 0 {
-		lv.eventos = append(evts, lv.eventos...)
-		if len(lv.eventos) > liveMaxEventos {
-			lv.eventos = lv.eventos[:liveMaxEventos]
+		lv.events = append(evts, lv.events...)
+		if len(lv.events) > liveMaxEvents {
+			lv.events = lv.events[:liveMaxEvents]
 		}
 	}
 
@@ -305,245 +307,245 @@ func (lv *liveVista) ciclo(ctx context.Context) error {
 		lv.renderFrame(now, view, evts)
 	} else {
 		for _, e := range evts {
-			lv.escribirDelta(e)
+			lv.writeDelta(e)
 		}
 	}
 	return nil
 }
 
-// edadDatos es la edad de los datos EN PANTALLA (req 6): "de hace 2s" o
-// "sin datos en pantalla aún" cuando ningún ciclo llegó a leer.
-func (lv *liveVista) edadDatos(nowMS int64) string {
-	if lv.ultimos.IsZero() {
-		return "sin datos en pantalla aún"
+// dataAge is the age of the data ON SCREEN (req 6): "2s ago" or
+// "no data on screen yet" when no cycle ever got to read.
+func (lv *liveView) dataAge(nowMS int64) string {
+	if lv.latest.IsZero() {
+		return "no data on screen yet"
 	}
-	return "de " + humanAgo(lv.ultimos.UnixMilli(), nowMS)
+	return humanAgo(lv.latest.UnixMilli(), nowMS)
 }
 
-// escribirDelta emite UNA línea por CAMBIO (req 4): en pipe, la línea humana
-// del evento; con --json, un objeto JSON por línea (JSONL compacto).
-func (lv *liveVista) escribirDelta(e eventoVivo) {
+// writeDelta emits ONE line per CHANGE (req 4): on pipe, the event's
+// human line; with --json, one JSON object per line (compact JSONL).
+func (lv *liveView) writeDelta(e liveEvent) {
 	if lv.opts.JSON {
 		_ = json.NewEncoder(lv.out).Encode(e)
 		return
 	}
-	fmt.Fprintln(lv.out, e.texto(lv.now().UnixMilli()))
+	fmt.Fprintln(lv.out, e.text(lv.now().UnixMilli()))
 }
 
-// renderFrame escribe el frame completo del --live (req 3/5/6 + Encargo 8):
-// cabecera con la salud del daemon (TextoCabecera del punto 1), bloque de
-// resumen (resumenStatus), tabla con las filas cambiadas resaltadas
-// (buildStatusTable), registro de eventos y pie con la edad de los datos.
-// En fallo de lectura (view == lv.prev, ultErr vigente) el aviso — con la
-// edad — va ENCIMA de la tabla: los datos del último refresco exitoso
-// siguen visibles (decisión documentada en DESIGN.md).
+// renderFrame writes the --live's full frame (req 3/5/6 + Assignment 8):
+// header with the daemon health (HeaderText of point 1), summary block
+// (statusSummaryText), table with the changed rows highlighted
+// (buildStatusTable), event log and footer with the data age.
+// On read failure (view == lv.prev, lastError current) the warning — with
+// the age — goes ON TOP of the table: the last successful refresh's data
+// stays visible (decision documented in DESIGN.md).
 //
-// Repintado CORRECTO (Encargo 8, req 1 — el residuo que diagnosticó el
-// Encargo 7 venía de tres defectos, todos corregidos aquí):
+// CORRECT repaint (Assignment 8, req 1 — the residue Assignment 7 diagnosed
+// came from three defects, all fixed here):
 //
-//   - cada línea del frame se escribe seguida de \x1b[K (borrar hasta el
-//     fin de la línea): una línea nueva más corta que la que ocupaba esa
-//     posición NO deja la cola de la anterior;
-//   - el frame se presupuesta contra el viewport medido (tamTerminal: se
-//     lee en CADA ciclo — el usuario puede redimensionar; sin consola
-//     medible, 120×24): JAMÁS excede la altura, así el refresco no hace
-//     SCROLL y el cursor-home + clear-below del ciclo siguiente siempre
-//     alcanza lo pintado antes. Con más filas de agentes que las que caben,
-//     la tabla se corta con un contador honesto ("… +N filas más") — la
-//     paginación no existe en un --live sin teclado y el scroll está
-//     prohibido por el residuo que produce;
-//   - el fin de línea del frame es CRLF explícito (frameNL): un \n suelto
-//     no garantiza volver a la columna 0 (xterm/Windows Terminal lo
-//     interpretan como LF puro bajo VT) — el frame saldría en diagonal y
-//     el pie quedaría pegado a otras líneas.
+//   - every frame line is written followed by \x1b[K (erase to the end of
+//     the line): a new line shorter than the one occupying that position
+//     does NOT leave the previous one's tail;
+//   - the frame is budgeted against the measured viewport (terminalSize: it
+//     is read on EVERY cycle — the user may resize; with no measurable
+//     console, 120×24): it NEVER exceeds the height, so the refresh does not
+//     SCROLL and the next cycle's cursor-home + clear-below always reaches
+//     what was painted before. With more agent rows than fit, the table is
+//     cut with an honest counter ("… +N more rows") — pagination does not
+//     exist in a keyboard-less --live and scrolling is forbidden because of
+//     the residue it produces;
+//   - the frame's line ending is explicit CRLF (frameNL): a bare \n does
+//     not guarantee returning to column 0 (xterm/Windows Terminal interpret
+//     it as pure LF under VT) — the frame would come out diagonal and the
+//     footer would be glued to other lines.
 //
-// El refresco es cursor-home + clear-below DENTRO de la pantalla alterna —
-// JAMÁS \x1b[2J (limpiar la pantalla entera está prohibido, req 3).
-func (lv *liveVista) renderFrame(now time.Time, view *StatusView, cambios []eventoVivo) {
+// The refresh is cursor-home + clear-below INSIDE the alternate screen —
+// NEVER \x1b[2J (clearing the whole screen is forbidden, req 3).
+func (lv *liveView) renderFrame(now time.Time, view *StatusView, changes []liveEvent) {
 	if lv.screen == nil {
 		return
 	}
 	nowMS := now.UnixMilli()
-	sal := lv.ultSal
-	sal.NowMS = nowMS
-	ancho, alto := lv.tamTerminal()
-	usable := alto - 1 // el último \r\n del frame no debe hacer scroll
+	health := lv.lastHealth
+	health.NowMS = nowMS
+	width, height := lv.terminalDimensions()
+	usable := height - 1 // the frame's last \r\n must not scroll
 
-	// --- líneas fijas: cabecera, aviso (si la lectura falló) y resumen
-	var lineas []string
-	lineas = append(lineas, línea(fmt.Sprintf(
-		"scout status --live — cada %s — ventana %s — %s",
-		humanDur(lv.interval), humanDur(lv.window), sal.TextoCabecera()), ancho))
-	if lv.ultErr != "" {
-		// Fallo de lectura en ESTE ciclo: los datos de la tabla son los
-		// del ÚLTIMO refresco exitoso (view == lv.prev) — el aviso (con
-		// la edad) va ENCIMA de la tabla (req 6: honestidad sobre datos
-		// viejos; el doc promete que los últimos datos se mantienen).
-		lineas = append(lineas, línea("aviso: "+lv.ultErr, ancho))
+	// --- fixed lines: header, warning (if the read failed) and summary
+	var lines []string
+	lines = append(lines, line(fmt.Sprintf(
+		"scout status --live — every %s — window %s — %s",
+		humanDur(lv.interval), humanDur(lv.window), health.HeaderText()), width))
+	if lv.lastError != "" {
+		// Read failure on THIS cycle: the table's data is the LAST
+		// successful refresh's (view == lv.prev) — the warning (with the
+		// age) goes ON TOP of the table (req 6: honesty about old data;
+		// the doc promises the latest data is kept).
+		lines = append(lines, line("warning: "+lv.lastError, width))
 	}
-	var resumen []string
+	var summary []string
 	if view != nil {
 		var rb strings.Builder
-		resumenStatus(&rb, view)
-		resumen = strings.Split(strings.TrimRight(rb.String(), "\n"), "\n")
+		statusSummaryText(&rb, view)
+		summary = strings.Split(strings.TrimRight(rb.String(), "\n"), "\n")
 	}
 
-	// --- presupuesto (Encargo 8, req 1): el frame JAMÁS excede el viewport.
-	// Estructura: cabecera [+ aviso] + resumen + [sep] + tabla(2+filas) +
-	// [+ sep + "eventos:" + n] + sep + pie. El pie va SIEMPRE en su propia
-	// línea con una en blanco antes (req 3); si no cabe todo, ceden primero
-	// los eventos, luego las líneas del resumen (cabecera y pie se quedan).
+	// --- budget (Assignment 8, req 1): the frame NEVER exceeds the viewport.
+	// Structure: header [+ warning] + summary + [sep] + table(2+rows) +
+	// [+ sep + "events:" + n] + sep + footer. The footer ALWAYS goes on its
+	// own line with a blank one before (req 3); if everything does not fit,
+	// the events yield first, then the summary lines (header and footer stay).
 	//
-	// El aviso (lectura fallida) ya está en `lineas` (encima de la tabla) y
-	// ENTRA en el presupuesto: sin contarlo el frame desborda `usable` en
-	// exactamente 1 línea y la guardia final recorta el PIE — la edad de los
-	// datos desaparecía exactamente en el ciclo de fallo (revisión Encargo 8;
+	// The warning (failed read) is already in `lines` (above the table) and
+	// COUNTS toward the budget: without it the frame overflows `usable` by
+	// exactly 1 line and the final guard clips the FOOTER — the data age
+	// disappeared exactly on the failure cycle (Assignment 8 revision;
 	// repro: TestDiagnosticoResiduoAvisoEntraEnPresupuesto).
-	avisoN := 0
-	if lv.ultErr != "" {
-		avisoN = 1
+	warningCount := 0
+	if lv.lastError != "" {
+		warningCount = 1
 	}
-	eventosN := 0
-	if len(lv.eventos) > 0 {
-		eventosN = len(lv.eventos) + 2 // + sep + "eventos:"
+	eventCount := 0
+	if len(lv.events) > 0 {
+		eventCount = len(lv.events) + 2 // + sep + "events:"
 	}
-	sep1 := 0
+	firstSeparator := 0
 	if view != nil {
-		sep1 = 1 // separador en blanco entre el resumen y la tabla
+		firstSeparator = 1 // blank separator between summary and table
 	}
-	for eventosN > 0 && 1+avisoN+len(resumen)+sep1+eventosN+2 > usable {
-		eventosN = 0 // los eventos ceden ENTEROS antes que la tabla
+	for eventCount > 0 && 1+warningCount+len(summary)+firstSeparator+eventCount+2 > usable {
+		eventCount = 0 // events yield WHOLE before the table
 	}
-	for len(resumen) > 0 && 1+avisoN+len(resumen)+sep1+eventosN+2 > usable {
-		resumen = resumen[:len(resumen)-1]
+	for len(summary) > 0 && 1+warningCount+len(summary)+firstSeparator+eventCount+2 > usable {
+		summary = summary[:len(summary)-1]
 	}
-	for i, l := range resumen {
-		resumen[i] = línea(l, ancho)
+	for i, l := range summary {
+		summary[i] = line(l, width)
 	}
-	lineas = append(lineas, resumen...)
+	lines = append(lines, summary...)
 
-	// --- tabla con tope de filas
+	// --- table with a row cap
 	if view != nil {
-		lineas = append(lineas, "")                                              // sep entre resumen y tabla
-		filasDisp := usable - (1 + avisoN + len(resumen) + 1 + eventosN + 2) - 2 // -2: cabecera+separador de la tabla
-		totalFilas := 0
+		lines = append(lines, "")                                                            // separator between summary and table
+		displayedRows := usable - (1 + warningCount + len(summary) + 1 + eventCount + 2) - 2 // -2: table header+separator
+		totalRows := 0
 		for _, a := range view.Agents {
-			totalFilas += 1 + len(a.Children)
+			totalRows += 1 + len(a.Children)
 		}
-		cambID := map[string]bool{}
-		for _, e := range cambios {
-			if e.Tipo == "estado" {
-				cambID[e.AgenteID] = true
+		changedID := map[string]bool{}
+		for _, e := range changes {
+			if e.Type == "estado" {
+				changedID[e.AgentID] = true
 			}
 		}
 		switch {
-		case filasDisp < 1:
-			// Terminal que no da para NI UNA fila de tabla: contador honesto.
-			lineas = append(lineas, línea(fmt.Sprintf(
-				"(la terminal es de %d filas: %d filas de agentes no caben — agranda la ventana o filtra con --harness/--estado/--agent)", alto, totalFilas), ancho))
+		case displayedRows < 1:
+			// Console that cannot fit EVEN ONE table row: honest counter.
+			lines = append(lines, line(fmt.Sprintf(
+				"(the terminal is %d rows: %d agent rows do not fit — widen the window or filter with --harness/--estado/--agent)", height, totalRows), width))
 		default:
 			var tb strings.Builder
-			buildStatusTable(view, sal, cambID, ancho).render(&tb)
-			tlineas := strings.Split(strings.TrimRight(tb.String(), "\n"), "\n")
-			if len(tlineas) > 2+filasDisp {
-				// Más filas de agentes que las que caben: primeras N-1 y
-				// contador (el --live no desplaza: sin paginación posible
-				// y el scroll deja residuo — Encargo 8, req 1).
-				nMas := len(tlineas) - 2 - (filasDisp - 1)
-				tlineas = append(tlineas[:2+filasDisp-1], línea(fmt.Sprintf(
-					"… +%d filas más — agranda la terminal o filtra con --harness/--estado/--agent", nMas), ancho))
+			buildStatusTable(view, health, changedID, width).render(&tb)
+			tableLines := strings.Split(strings.TrimRight(tb.String(), "\n"), "\n")
+			if len(tableLines) > 2+displayedRows {
+				// More agent rows than fit: first N-1 and a counter
+				// (the --live does not scroll: no pagination possible and
+				// scrolling leaves residue — Assignment 8, req 1).
+				moreCount := len(tableLines) - 2 - (displayedRows - 1)
+				tableLines = append(tableLines[:2+displayedRows-1], line(fmt.Sprintf(
+					"… +%d more rows — widen the terminal or filter with --harness/--estado/--agent", moreCount), width))
 			}
-			lineas = append(lineas, tlineas...)
+			lines = append(lines, tableLines...)
 		}
 	}
 
-	// --- registro de eventos (req 5): más reciente ARRIBA, tope del
-	// presupuesto (terminales bajas lo sacrifican antes que la tabla)
-	if eventosN > 0 {
-		lineas = append(lineas, "")
-		lineas = append(lineas, línea("eventos:", ancho))
-		for _, e := range lv.eventos[:eventosN-2] {
-			lineas = append(lineas, línea("  "+e.texto(nowMS), ancho))
+	// --- event log (req 5): most recent on TOP, budget cap
+	// (short terminals sacrifice it before the table)
+	if eventCount > 0 {
+		lines = append(lines, "")
+		lines = append(lines, line("events:", width))
+		for _, e := range lv.events[:eventCount-2] {
+			lines = append(lines, line("  "+e.text(nowMS), width))
 		}
 	}
 
-	// --- pie, SIEMPRE en su propia línea (req 3), precedido de una en blanco.
-	// El pie pasa por el recorte como TODA línea del frame (req 2): con la
-	// tabla llena y un pie más ancho que la terminal el wrap añadía una fila
-	// física → \r\n final empuja un SCROLL — residuo fuera del alcance del
-	// clear-below (revisión Encargo 8; repro:
+	// --- footer, ALWAYS on its own line (req 3), preceded by a blank one.
+	// The footer goes through the clipping like EVERY frame line (req 2): with
+	// a full table and a footer wider than the terminal the wrap added a
+	// physical row → the final \r\n pushes a SCROLL — residue out of the
+	// clear-below's reach (Assignment 8 revision; repro:
 	// TestDiagnosticoResiduoPieMasAnchoQueTerminal).
-	lineas = append(lineas, "")
-	if lv.ultimos.IsZero() {
-		lineas = append(lineas, línea("(sin datos aún · Ctrl+C para salir)", ancho))
+	lines = append(lines, "")
+	if lv.latest.IsZero() {
+		lines = append(lines, line("(no data yet · Ctrl+C to exit)", width))
 	} else {
-		lineas = append(lineas, línea(fmt.Sprintf("(datos de %s · Ctrl+C para salir)", humanAgo(lv.ultimos.UnixMilli(), nowMS)), ancho))
+		lines = append(lines, line(fmt.Sprintf("(data from %s · Ctrl+C to exit)", humanAgo(lv.latest.UnixMilli(), nowMS)), width))
 	}
-	// Guardia final (defensiva: el presupuesto ya lo garantiza).
-	if len(lineas) > usable {
-		lineas = lineas[:usable]
+	// Final guard (defensive: the budget already guarantees it).
+	if len(lines) > usable {
+		lines = lines[:usable]
 	}
 
-	// --- emisión: \x1b[H + cada línea seguida de \x1b[K + CRLF, y al final
-	// \x1b[0J para lo que sobre DEBAJO (req 1; jamás \x1b[2J, req 3).
+	// --- emission: \x1b[H + every line followed by \x1b[K + CRLF, and at the
+	// end \x1b[0J for whatever is BELOW (req 1; never \x1b[2J, req 3).
 	var b strings.Builder
 	b.WriteString(seqCursorHome)
-	for _, l := range lineas {
+	for _, l := range lines {
 		b.WriteString(l)
 		b.WriteString(seqClearLine)
 		b.WriteString(frameNL)
 	}
-	b.WriteString(seqClearBelow) // SOLO desde el cursor hacia abajo (req 3)
-	lv.screen.escribir(b.String())
+	b.WriteString(seqClearBelow) // ONLY from the cursor down (req 3)
+	lv.screen.write(b.String())
 }
 
-// línea recorta s al ancho de la terminal (Encargo 8, req 2: TODA línea del
-// frame cabe — una línea más ancha haría wrap y con él scroll). Los ANSI no
-// cuentan al medir (visibleLen).
-func línea(s string, ancho int) string {
-	if ancho > 0 && visibleLen(s) > ancho {
-		return truncarVisible(s, ancho)
+// line clips s to the terminal width (Assignment 8, req 2: EVERY frame line
+// fits — a wider line would wrap and with it scroll). ANSI codes do not
+// count when measuring (visibleLen).
+func line(s string, width int) string {
+	if width > 0 && visibleLen(s) > width {
+		return truncateVisible(s, width)
 	}
 	return s
 }
 
-// ---------------------------------------------------------------- bucle
+// ---------------------------------------------------------------- loop
 
-// runStatusLive es el punto de entrada del --live: resuelve el modo de
-// salida (pantalla alterna vs delta), arma la captura de Ctrl+C/SIGTERM y
-// corre el bucle. Devuelve (exit, última vista, error): exit 0 en la salida
-// por señal (terminal ya restaurada); error solo en el arranque (sin buffer).
+// runStatusLive is the --live entry point: resolves the output mode
+// (alternate screen vs delta), sets up the Ctrl+C/SIGTERM capture and runs
+// the loop. Returns (exit, last view, error): exit 0 on signal exit
+// (terminal already restored); error only at startup (no buffer).
 func runStatusLive(ctx context.Context, ps paths.PathSet, cfg config.Config, opts StatusOptions, interval time.Duration, out *os.File, stderr io.Writer) (int, *StatusView, error) {
 	if !fileExists(ps.Buffer) {
-		return 1, nil, fmt.Errorf("--live es lector puro del buffer y %s no existe: corre `scout watch` primero (la vista en vivo no ejecuta el barrido frío del one-shot)", ps.Buffer)
+		return 1, nil, fmt.Errorf("--live is a pure buffer reader and %s does not exist: run `scout watch` first (the live view does not run the one-shot's cold sweep)", ps.Buffer)
 	}
-	lv := &liveVista{
+	lv := &liveView{
 		ps:       ps,
 		cfg:      cfg,
 		opts:     opts,
-		window:   ventanaStatus(opts, cfg),
+		window:   statusWindow(opts, cfg),
 		interval: interval,
 		out:      out,
 		errw:     stderr,
 		now:      opts.now,
-		tam:      tamTerminalDe(out), // tamaño medido en CADA ciclo (Encargo 8, req 2)
+		size:     terminalDimensionsFor(out), // size measured on EVERY cycle (Assignment 8, req 2)
 	}
-	// Encargo 6 (req 4/5): la supervisión se sondea UNA vez (la cabecera del
-	// frame la reporta en cada ciclo con el dato ya calculado).
-	lv.supervision = sondearSupervision()
-	// Modo de salida (req 3/4): pantalla alterna SOLO con terminal y sin
-	// --json (un JSONL de deltas no tiene sentido en una pantalla que se
-	// reescribe); pipe, --json o consola legacy → una línea por cambio.
+	// Task 6 (req 4/5): supervision is probed ONCE (the frame's header
+	// reports it on every cycle with the already-computed data).
+	lv.supervision = probeSupervision()
+	// Output mode (req 3/4): alternate screen ONLY with a terminal and no
+	// --json (a JSONL of deltas makes no sense on a screen that is
+	// rewritten); pipe, --json or legacy console → one line per change.
 	if !opts.JSON {
-		lv.screen = nuevaLiveScreen(out)
+		lv.screen = newLiveScreen(out)
 		if lv.screen == nil && isTTY(out) {
-			fmt.Fprintln(stderr, "aviso: la consola no soporta secuencias VT (o el color está degradado) — modo delta: una línea por cambio")
+			fmt.Fprintln(stderr, "warning: the console does not support VT sequences (or color is degraded) — delta mode: one line per change")
 		}
 	}
 
-	// Ctrl+C / SIGTERM (req 3): la señal termina la ESPERA del bucle y la
-	// salida limpia — la restauración de la terminal corre en el defer de
-	// correrLive en TODAS las rutas (señal, contexto, error fatal).
+	// Ctrl+C / SIGTERM (req 3): the signal ends the loop's WAIT and the
+	// clean exit — the terminal's restore runs in runStatusLive's defer on
+	// ALL paths (signal, context, fatal error).
 	sigc := make(chan os.Signal, 1)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigc)
@@ -554,39 +556,39 @@ func runStatusLive(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-sigc:
-			return errInterrumpido
+			return errInterrupted
 		case <-t.C:
 			return nil
 		}
 	}
-	exit, view, err := correrLive(ctx, lv, wait, 0)
+	exit, view, err := runLive(ctx, lv, wait, 0)
 	if err != nil {
 		return 1, view, err
 	}
 	return exit, view, nil
 }
 
-// correrLive es el bucle del --live (separable para tests: `wait` inyectable
-// y tope de ciclos — 0 = hasta señal/contexto, producción). El bucle es
-// SECUENCIAL (req de arrastre): un ciclo nuevo NUNCA arranca antes de que el
-// anterior termine — si un ciclo dura más que --interval, se ENCADENA (el
-// siguiente corre en cuanto termina el anterior) y jamás se acumulan
-// lectores en paralelo.
-func correrLive(ctx context.Context, lv *liveVista, wait func(time.Duration) error, maxCycles int) (int, *StatusView, error) {
-	// Entrada y restauración de la terminal (req 3) aquí, en el bucle: el
-	// defer corre en TODAS las salidas — Ctrl+C/SIGTERM, contexto o error —
-	// y sobre *liveScreen nil es no-op (modo delta).
+// runLive is the --live loop (separable for tests: `wait` injectable
+// and a cycle cap — 0 = until signal/context, production). The loop is
+// SEQUENTIAL (dragging req): a new cycle NEVER starts before the previous
+// one ends — if a cycle takes longer than --interval, it CHAINS (the
+// next runs as soon as the previous ends) and readers never pile up in
+// parallel.
+func runLive(ctx context.Context, lv *liveView, wait func(time.Duration) error, maxCycles int) (int, *StatusView, error) {
+	// Terminal entry and restore (req 3) here, in the loop: the
+	// defer runs on ALL exits — Ctrl+C/SIGTERM, context or error —
+	// and on a nil *liveScreen it is a no-op (delta mode).
 	lv.screen.enter()
 	defer lv.screen.restore()
-	for ciclo := 1; ; ciclo++ {
-		if err := lv.ciclo(ctx); err != nil {
+	for cycle := 1; ; cycle++ {
+		if err := lv.cycle(ctx); err != nil {
 			return 1, lv.prev, err
 		}
-		if maxCycles > 0 && ciclo >= maxCycles {
+		if maxCycles > 0 && cycle >= maxCycles {
 			return 0, lv.prev, nil
 		}
 		if err := wait(lv.interval); err != nil {
-			// Ctrl+C / SIGTERM / contexto: salida limpia (exit 0).
+			// Ctrl+C / SIGTERM / context: clean exit (exit 0).
 			return 0, lv.prev, nil
 		}
 	}

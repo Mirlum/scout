@@ -1,8 +1,7 @@
 package store
 
-// Tests del paso 4 (§12): escritura de muestras + rollup horario correcto
-// (golden contra SQL) y retención (crudo 7 días → rollup ANTES de borrar,
-// C5/§6.1).
+// Tests for step 4 (§12): sample writing + a correct hourly rollup (golden
+// against SQL) and retention (raw 7 days → rollup BEFORE deletion, C5/§6.1).
 
 import (
 	"context"
@@ -17,10 +16,10 @@ import (
 	"github.com/mirlum/scout/internal/harness/model"
 )
 
-func sample(agentID string, ts int64, tokens int64, estado model.Estado, reason string, attrs map[string]any) model.Sample {
+func sample(agentID string, ts int64, tokens int64, state model.Estado, reason string, attrs map[string]any) model.Sample {
 	return model.Sample{
 		AgentID: agentID, Ts: ts, Tokens: &tokens,
-		Estado: estado, Confidence: model.ConfidenceMeasured, Reason: reason, Attrs: attrs,
+		Estado: state, Confidence: model.ConfidenceMeasured, Reason: reason, Attrs: attrs,
 	}
 }
 
@@ -50,7 +49,7 @@ func rollupRows(t *testing.T, s *Store) []RollupDelta {
 	return out
 }
 
-func TestPersistCicloBasico(t *testing.T) {
+func TestPersistCycleBasic(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	agents := []AgentRow{{
@@ -83,9 +82,9 @@ func TestPersistCicloBasico(t *testing.T) {
 		t.Fatal(err)
 	}
 	if parent.Valid {
-		t.Fatalf("parent_agent_id = %q, want NULL (D6/X2: sesión raíz)", parent.String)
+		t.Fatalf("parent_agent_id = %q, want NULL (D6/X2: root session)", parent.String)
 	}
-	// sync_outbox: sync_seq = samples.id (patrón fleet_events.seq, §5).
+	// sync_outbox: sync_seq = samples.id (fleet_events.seq pattern, §5).
 	var seq, ready int64
 	var kind, payload string
 	if err := s.DB().QueryRow(`SELECT sync_seq, kind, payload, ready_at FROM sync_outbox`).Scan(&seq, &kind, &payload, &ready); err != nil {
@@ -96,24 +95,25 @@ func TestPersistCicloBasico(t *testing.T) {
 	}
 }
 
-// TestCursorAvanzaEnLaMismaTxQueLasMuestras (Encargo re-acotado, punto 1):
-// EVIDENCIA de que la idempotencia viene del cursor avanzado en la MISMA
-// transacción que la escritura de muestras.
+// TestCursorAdvancesInSameTransactionAsSamples (Task re-scoped, point 1):
+// EVIDENCE that idempotence comes from the cursor advancing in the SAME
+// transaction as the sample writes.
 //
-//   - El upsert de cursors vive DENTRO del mismo s.WithTx que samples/
-//     samples_rollup/sync_outbox/agent_locations (write_cycle.go, PersistCycle):
-//     UN solo COMMIT (§5: "un ciclo = un commit"). No existe un segundo paso
-//     "avanzar el cursor" separado — la ventana entre "commit de muestras" y
-//     "avance de cursor" es estructuralmente imposible: o la tx entera
-//     commitea (muestras Y cursor juntos) o entera hace rollback (ninguno).
-//     Un kill -9 a mitad de tx deja las páginas SIN commit en el WAL, que la
-//     próxima apertura descarta (atomicidad del commit WAL de SQLite): el
-//     simulador de crash entre ambos pasos no tiene un punto intermedio
-//     observable — la demostración es el ROLLBACK TOTAL de esta prueba.
-//   - ÚNICO escritor de cursors en el código: PersistCycle (más la limpieza
-//     documentada de filas HEREDADAS de limpiarCursorsHeredados, daemon, que
-//     no crea ni avanza cursores).
-func TestCursorAvanzaEnLaMismaTxQueLasMuestras(t *testing.T) {
+//   - The cursors upsert lives INSIDE the same s.WithTx as
+//     samples/samples_rollup/sync_outbox/agent_locations (write_cycle.go,
+//     PersistCycle): ONE COMMIT (§5: "one cycle = one commit"). There is no
+//     separate "advance the cursor" step — the window between "commit
+//     samples" and "advance the cursor" is structurally impossible: either
+//     the whole transaction commits (samples AND cursor together) or the
+//     whole transaction rolls back (neither). A kill -9 midway through the
+//     transaction leaves the pages UNCOMMITTED in the WAL, which the next
+//     open discards (SQLite's WAL commit atomicity): the crash simulator
+//     between the steps has no observable intermediate state — the
+//     demonstration is this test's TOTAL ROLLBACK.
+//   - The ONLY writer of cursors in the code: PersistCycle (plus the
+//     documented cleanup of INHERITED rows in daemon.limpiarCursorsHeredados,
+//     which creates and advances no cursors).
+func TestCursorAdvancesInSameTransactionAsSamples(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	agent := "opencode:opencode.db:ses_1"
@@ -124,17 +124,17 @@ func TestCursorAvanzaEnLaMismaTxQueLasMuestras(t *testing.T) {
 	}
 	cursors := []CursorRow{{Fuente: "fuente-segura", Cursor: "123", UpdatedAt: 2000}}
 	if err := s.PersistCycle(ctx, agents, samples, cursors, nil, nil, outboxStub(t)); err != nil {
-		t.Fatalf("ciclo 1: %v", err)
+		t.Fatalf("cycle 1: %v", err)
 	}
-	cursorDe := func() string {
+	cursorValue := func() string {
 		t.Helper()
 		var c string
 		if err := s.DB().QueryRow(`SELECT cursor FROM cursors WHERE fuente = 'fuente-segura'`).Scan(&c); err != nil {
-			t.Fatalf("cursor ausente: %v", err)
+			t.Fatalf("cursor absent: %v", err)
 		}
 		return c
 	}
-	samplesDe := func() int {
+	sampleCount := func() int {
 		t.Helper()
 		var n int
 		if err := s.DB().QueryRow(`SELECT count(*) FROM samples`).Scan(&n); err != nil {
@@ -142,49 +142,50 @@ func TestCursorAvanzaEnLaMismaTxQueLasMuestras(t *testing.T) {
 		}
 		return n
 	}
-	if got := cursorDe(); got != "123" {
-		t.Fatalf("cursor tras ciclo 1 = %q, want 123", got)
+	if got := cursorValue(); got != "123" {
+		t.Fatalf("cursor after cycle 1 = %q, want 123", got)
 	}
-	if n := samplesDe(); n != 1 {
-		t.Fatalf("samples tras ciclo 1 = %d, want 1", n)
+	if n := sampleCount(); n != 1 {
+		t.Fatalf("samples after cycle 1 = %d, want 1", n)
 	}
 
-	// Ciclo 2 con FALLO a mitad de la transacción (el payload del outbox
-	// falla DESPUÉS de insertar la muestra y ANTES del upsert de cursors —
-	// mismo punto que un crash del proceso): el rollback debe ser TOTAL —
-	// ni la muestra ni el CURSOR avanzado se ven.
-	rompido := func(int64, model.Sample) (string, string, error) {
-		return "", "", fmt.Errorf("fallo inyectado a mitad de tx")
+	// Cycle 2 with a FAILURE midway through the transaction (the outbox
+	// payload fails AFTER inserting the sample and BEFORE the cursors
+	// upsert — the same point as a process crash): the rollback must be
+	// TOTAL — neither the sample nor the advanced CURSOR is visible.
+	broken := func(int64, model.Sample) (string, string, error) {
+		return "", "", fmt.Errorf("injected failure midway through the transaction")
 	}
 	err := s.PersistCycle(ctx, agents, samples,
-		[]CursorRow{{Fuente: "fuente-segura", Cursor: "999", UpdatedAt: 3000}}, nil, nil, rompido)
+		[]CursorRow{{Fuente: "fuente-segura", Cursor: "999", UpdatedAt: 3000}}, nil, nil, broken)
 	if err == nil {
-		t.Fatal("el fallo inyectado no se propagó (setup del test roto)")
+		t.Fatal("the injected failure did not propagate (broken test setup)")
 	}
-	if got := cursorDe(); got != "123" {
-		t.Fatalf("el cursor AVANZÓ a %q pese al fallo a mitad de tx (¡ventana de idempotencia rota!): want 123", got)
+	if got := cursorValue(); got != "123" {
+		t.Fatalf("the cursor ADVANCED to %q despite the midway transaction failure (idempotence window broken!): want 123", got)
 	}
-	if n := samplesDe(); n != 1 {
-		t.Fatalf("samples tras el fallo = %d, want 1 (solo la del ciclo 1)", n)
+	if n := sampleCount(); n != 1 {
+		t.Fatalf("samples after the failure = %d, want 1 (only the one from cycle 1)", n)
 	}
 	var outbox int
 	if err := s.DB().QueryRow(`SELECT count(*) FROM sync_outbox`).Scan(&outbox); err != nil {
 		t.Fatal(err)
 	}
 	if outbox != 1 {
-		t.Fatalf("sync_outbox = %d filas tras el fallo, want 1 (solo la del ciclo 1)", outbox)
+		t.Fatalf("sync_outbox = %d rows after the failure, want 1 (only the one from cycle 1)", outbox)
 	}
 
-	// El ciclo 2 CORREGIDO avanza muestras y cursor JUNTOS (un commit).
+	// The CORRECTED cycle 2 advances samples and cursor TOGETHER (one
+	// commit).
 	if err := s.PersistCycle(ctx, agents, samples,
 		[]CursorRow{{Fuente: "fuente-segura", Cursor: "999", UpdatedAt: 3000}}, nil, nil, outboxStub(t)); err != nil {
-		t.Fatalf("ciclo 2 corregido: %v", err)
+		t.Fatalf("corrected cycle 2: %v", err)
 	}
-	if got := cursorDe(); got != "999" {
-		t.Fatalf("cursor tras ciclo 2 = %q, want 999", got)
+	if got := cursorValue(); got != "999" {
+		t.Fatalf("cursor after cycle 2 = %q, want 999", got)
 	}
-	if n := samplesDe(); n != 2 {
-		t.Fatalf("samples tras ciclo 2 = %d, want 2 (muestras y cursor avanzaron en el MISMO commit)", n)
+	if n := sampleCount(); n != 2 {
+		t.Fatalf("samples after cycle 2 = %d, want 2 (samples and cursor advanced in the SAME commit)", n)
 	}
 }
 
@@ -198,10 +199,11 @@ func outboxStub(t *testing.T) func(int64, model.Sample) (string, string, error) 
 	}
 }
 
-// TestRollupAcumulaDeltasYMaxEstado: los deltas del mismo bucket se SUMAN; el
-// max_estado toma la severidad máxima (OK < WARNING < CRITICAL) y UNKNOWN
-// cuenta APARTE (no degrada ni eleva el máximo, §5).
-func TestRollupAcumulaDeltasYMaxEstado(t *testing.T) {
+// TestRollupAccumulatesDeltasAndMaxState: deltas in the same bucket are
+// SUMMED; max_estado takes the maximum severity (OK < WARNING < CRITICAL)
+// and UNKNOWN is counted SEPARATELY (it neither degrades nor raises the
+// maximum, §5).
+func TestRollupAccumulatesDeltasAndMaxState(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	agent := "opencode:opencode.db:ses_1"
@@ -209,40 +211,42 @@ func TestRollupAcumulaDeltasYMaxEstado(t *testing.T) {
 		t.Fatal(err)
 	}
 	bucket := hourBucket(1_000_000)
-	write := func(estado model.Estado, in, out int64, cost *float64) {
+	write := func(state model.Estado, in, out int64, cost *float64) {
 		t.Helper()
-		d := RollupDelta{BucketStart: bucket, AgentID: agent, TokensIn: in, TokensOut: out, CostUSD: cost, MaxEstado: estado, Samples: 1}
+		d := RollupDelta{BucketStart: bucket, AgentID: agent, TokensIn: in, TokensOut: out, CostUSD: cost, MaxEstado: state, Samples: 1}
 		if err := s.PersistCycle(ctx, nil, nil, nil, []RollupDelta{d}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write(model.EstadoOK, 10, 5, ptrF(0.1))
-	write(model.EstadoWarning, 20, 0, nil) // fuente sin costo: conserva el previo
+	// Source without cost: preserves the previous value.
+	write(model.EstadoWarning, 20, 0, nil)
 	write(model.EstadoUnknown, 1, 1, ptrF(0.2))
 	write(model.EstadoOK, 0, 0, nil)
 
 	rows := rollupRows(t, s)
 	if len(rows) != 1 {
-		t.Fatalf("filas de rollup = %d, want 1", len(rows))
+		t.Fatalf("rollup rows = %d, want 1", len(rows))
 	}
 	r := rows[0]
 	if r.TokensIn != 31 || r.TokensOut != 6 {
-		t.Fatalf("tokens in/out = %d/%d, want 31/6 (deltas sumados)", r.TokensIn, r.TokensOut)
+		t.Fatalf("tokens in/out = %d/%d, want 31/6 (summed deltas)", r.TokensIn, r.TokensOut)
 	}
 	if r.MaxEstado != model.EstadoWarning {
-		t.Fatalf("max_estado = %s, want WARNING (UNKNOWN cuenta aparte, §5)", r.MaxEstado)
+		t.Fatalf("max_estado = %s, want WARNING (UNKNOWN is counted separately, §5)", r.MaxEstado)
 	}
 	if r.Samples != 4 {
 		t.Fatalf("samples = %d, want 4", r.Samples)
 	}
 	if r.CostUSD == nil || *r.CostUSD < 0.2999 || *r.CostUSD > 0.3001 {
-		t.Fatalf("cost_usd = %v, want ~0.3 (0.1+0.2; nil conserva el previo)", r.CostUSD)
+		t.Fatalf("cost_usd = %v, want ~0.3 (0.1+0.2; nil preserves the previous value)", r.CostUSD)
 	}
 }
 
-// TestRollupGoldenContraSQL: golden del estado SQL de samples_rollup tras un
-// ciclo con dos agentes y dos buckets (regen: SCOUT_GOLDEN_UPDATE=1).
-func TestRollupGoldenContraSQL(t *testing.T) {
+// TestRollupGoldenAgainstSQL: golden of the SQL state of samples_rollup after
+// one cycle with two agents and two buckets (regenerate:
+// SCOUT_GOLDEN_UPDATE=1).
+func TestRollupGoldenAgainstSQL(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	a1 := "opencode:opencode.db:ses_a"
@@ -257,7 +261,8 @@ func TestRollupGoldenContraSQL(t *testing.T) {
 	deltas := []RollupDelta{
 		{BucketStart: h1, AgentID: a1, TokensIn: 100, TokensOut: 50, CostUSD: ptrF(0.25), MaxEstado: model.EstadoOK, Samples: 2},
 		{BucketStart: h2, AgentID: a1, TokensIn: 70, TokensOut: 30, MaxEstado: model.EstadoCritical, Samples: 1},
-		{BucketStart: h1, AgentID: a2, TokensIn: 200, TokensOut: 75, MaxEstado: model.EstadoOK, Samples: 1}, // cost_source: none → NULL
+		// cost_source: none → NULL.
+		{BucketStart: h1, AgentID: a2, TokensIn: 200, TokensOut: 75, MaxEstado: model.EstadoOK, Samples: 1},
 	}
 	if err := s.PersistCycle(ctx, nil, nil, nil, deltas, nil, nil); err != nil {
 		t.Fatal(err)
@@ -276,17 +281,17 @@ func TestRollupGoldenContraSQL(t *testing.T) {
 		a1 + "@3898800000 in=100 out=50 cost=0.25 max=OK n=2\n" +
 		a1 + "@7498800000 in=70 out=30 cost=NULL max=CRITICAL n=1\n"
 	if got != want {
-		t.Fatalf("golden de rollup desviado:\n--- want ---\n%s--- got ---\n%s", want, got)
+		t.Fatalf("rollup golden differs:\n--- want ---\n%s--- got ---\n%s", want, got)
 	}
 }
 
 func itoa(v int64) string { return strconv.FormatInt(v, 10) }
 
-// --- Retención (C5/§6.1): crudo 7 días → rollup ANTES de borrar ---
+// --- Retention (C5/§6.1): raw 7 days → rollup BEFORE deletion ---
 
-// seedRaw inserta samples crudas directamente (el test controla los ts para
-// simular datos viejos) con la MISMA regla que usará el backfill.
-func seedRaw(t *testing.T, s *Store, agent string, ts int64, in, out int64, estado model.Estado) {
+// seedRaw inserts raw samples directly (the test controls the ts to simulate
+// old data) with the SAME rule that the backfill will use.
+func seedRaw(t *testing.T, s *Store, agent string, ts int64, in, out int64, state model.Estado) {
 	t.Helper()
 	if _, err := s.DB().Exec(`INSERT OR IGNORE INTO agents (agent_id, harness, first_seen, last_seen) VALUES (?, 'h', ?, ?)`, agent, ts, ts); err != nil {
 		t.Fatal(err)
@@ -294,26 +299,26 @@ func seedRaw(t *testing.T, s *Store, agent string, ts int64, in, out int64, esta
 	attrs, _ := json.Marshal(map[string]any{"tokens_input": in, "tokens_output": out})
 	if _, err := s.DB().Exec(`INSERT INTO samples (agent_id, ts, tokens, estado, confidence, attrs)
 		VALUES (?, ?, ?, ?, 'measured', ?)`,
-		agent, ts, in+out, string(estado), string(attrs)); err != nil {
+		agent, ts, in+out, string(state), string(attrs)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestRetencionCrudo7diasRollupAntes(t *testing.T) {
+func TestRetentionRaw7DaysRollupBeforeDeletion(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	agent := "opencode:opencode.db:ses_1"
 	agent2 := "opencode:opencode.db:ses_2"
-	now := time.Unix(1_800_000_000, 0) // fijo para determinismo
+	now := time.Unix(1_800_000_000, 0) // fixed for determinism
 
-	// Serie con acumulados crecientes: tres buckets VIEJOS (>7 d) y una
-	// muestra reciente (hoy).
+	// Series with increasing cumulative values: three OLD buckets (>7 days)
+	// and one recent sample (today).
 	seedRaw(t, s, agent, now.Add(-9*24*time.Hour).UnixMilli(), 100, 50, model.EstadoOK)
 	seedRaw(t, s, agent, now.Add(-9*24*time.Hour+2*3_600_000*time.Millisecond).UnixMilli(), 300, 100, model.EstadoWarning)
 	seedRaw(t, s, agent, now.Add(-8*24*time.Hour).UnixMilli(), 500, 150, model.EstadoOK)
 	seedRaw(t, s, agent, now.Add(-time.Hour).UnixMilli(), 700, 200, model.EstadoOK)
-	// agent2: SOLO muestras viejas → su última muestra vieja queda como
-	// ancla (base de los acumulados para deltas futuros).
+	// agent2: ONLY old samples → its latest old sample remains as the anchor
+	// (the base for future cumulative deltas).
 	seedRaw(t, s, agent2, now.Add(-8*24*time.Hour).UnixMilli(), 10, 5, model.EstadoOK)
 	seedRaw(t, s, agent2, now.Add(-8*24*time.Hour+time.Minute).UnixMilli(), 30, 10, model.EstadoOK)
 
@@ -322,50 +327,54 @@ func TestRetencionCrudo7diasRollupAntes(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 	if st.RolledBuckets != 4 {
-		t.Fatalf("RolledBuckets = %d, want 4 (los buckets viejos se agregaron ANTES de borrarse, C5)", st.RolledBuckets)
+		t.Fatalf("RolledBuckets = %d, want 4 (old buckets were aggregated BEFORE deletion, C5)", st.RolledBuckets)
 	}
-	// El crudo viejo se borra SALVO el ancla (última muestra de agent2).
-	var nViejas int
-	if err := s.DB().QueryRow(`SELECT count(*) FROM samples WHERE ts < ?`, now.Add(-7*24*time.Hour).UnixMilli()).Scan(&nViejas); err != nil {
+	// Old raw data is deleted EXCEPT the anchor (agent2's latest sample).
+	var oldCount int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM samples WHERE ts < ?`, now.Add(-7*24*time.Hour).UnixMilli()).Scan(&oldCount); err != nil {
 		t.Fatal(err)
 	}
-	if nViejas != 1 {
-		t.Fatalf("crudo viejo = %d filas, want 1 (el ancha del agente sobrevive como base de deltas)", nViejas)
+	if oldCount != 1 {
+		t.Fatalf("old raw rows = %d, want 1 (the agent's anchor survives as the delta base)", oldCount)
 	}
-	// El rollup conserva los buckets viejos con los deltas derivados del
-	// crudo (baseline 0 para la primera muestra de cada agente). La muestra
-	// reciente de agent1 NO entra (no es anterior al cutoff).
+	// The rollup retains the old buckets with deltas derived from raw data
+	// (baseline 0 for each agent's first sample). agent1's recent sample does
+	// NOT enter (it is not before the cutoff).
 	rows := rollupRows(t, s)
 	if len(rows) != 4 {
-		t.Fatalf("rollup = %d filas, want 4", len(rows))
+		t.Fatalf("rollup = %d rows, want 4", len(rows))
 	}
-	type fila struct {
+	type row struct {
 		ag  string
 		in  int64
 		out int64
 		max model.Estado
 		n   int
 	}
-	var got []fila
+	var got []row
 	for _, r := range rows {
-		got = append(got, fila{r.AgentID, r.TokensIn, r.TokensOut, r.MaxEstado, r.Samples})
+		got = append(got, row{r.AgentID, r.TokensIn, r.TokensOut, r.MaxEstado, r.Samples})
 	}
-	want := []fila{
-		{agent, 100, 50, model.EstadoOK, 1},      // −9d+0h: delta de la primera (baseline 0)
-		{agent, 200, 50, model.EstadoWarning, 1}, // −9d+2h: (300−100)+(100−50)
-		{agent, 200, 50, model.EstadoOK, 1},      // −8d: (500−300)+(150−100)
-		{agent2, 30, 10, model.EstadoOK, 2},      // mismo bucket: 10+5 y luego (30−10)+(10−5)
+	want := []row{
+		// −9d+0h: first sample's delta (baseline 0).
+		{agent, 100, 50, model.EstadoOK, 1},
+		// −9d+2h: (300−100)+(100−50).
+		{agent, 200, 50, model.EstadoWarning, 1},
+		// −8d: (500−300)+(150−100).
+		{agent, 200, 50, model.EstadoOK, 1},
+		// Same bucket: 10+5 and then (30−10)+(10−5).
+		{agent2, 30, 10, model.EstadoOK, 2},
 	}
 	for i, w := range want {
 		if got[i] != w {
-			t.Fatalf("rollup fila %d = %+v, want %+v (deltas = diferencia de acumulados)", i, got[i], w)
+			t.Fatalf("rollup row %d = %+v, want %+v (deltas = difference of cumulative values)", i, got[i], w)
 		}
 	}
 }
 
-// TestRetencionRollup365: el rollup anterior a 365 días se borra (y el crudo
-// jamás lo necesita: ya fue agregado, C5).
-func TestRetencionRollup365(t *testing.T) {
+// TestRetentionRollup365: rollup older than 365 days is deleted (and raw
+// data never needs it: it was already aggregated, C5).
+func TestRetentionRollup365(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	agent := "opencode:opencode.db:ses_1"
@@ -373,11 +382,11 @@ func TestRetencionRollup365(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1_800_000_000, 0)
-	viejo := now.AddDate(0, 0, -400).UnixMilli()
-	reciente := now.Add(-time.Hour).UnixMilli()
+	old := now.AddDate(0, 0, -400).UnixMilli()
+	recent := now.Add(-time.Hour).UnixMilli()
 	if err := s.PersistCycle(ctx, nil, nil, nil, []RollupDelta{
-		{BucketStart: hourBucket(viejo), AgentID: agent, TokensIn: 1, MaxEstado: model.EstadoOK, Samples: 1},
-		{BucketStart: hourBucket(reciente), AgentID: agent, TokensIn: 2, MaxEstado: model.EstadoOK, Samples: 1},
+		{BucketStart: hourBucket(old), AgentID: agent, TokensIn: 1, MaxEstado: model.EstadoOK, Samples: 1},
+		{BucketStart: hourBucket(recent), AgentID: agent, TokensIn: 2, MaxEstado: model.EstadoOK, Samples: 1},
 	}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -386,41 +395,42 @@ func TestRetencionRollup365(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.DeletedRollup != 1 {
-		t.Fatalf("DeletedRollup = %d, want 1 (retención larga 365 d, C5)", st.DeletedRollup)
+		t.Fatalf("DeletedRollup = %d, want 1 (365-day long retention, C5)", st.DeletedRollup)
 	}
 	if n := len(rollupRows(t, s)); n != 1 {
-		t.Fatalf("rollup restante = %d, want 1", n)
+		t.Fatalf("remaining rollup = %d, want 1", n)
 	}
 }
 
-// TestRetencionPodaYOutbox: agents sin muestras > 90 d podados (§5) y
-// sync_outbox no enviado > 30 d recortado (§5).
-func TestRetencionPodaYOutbox(t *testing.T) {
+// TestRetentionPrunesAgentsAndTrimsOutbox: agents without samples for >
+// 90 days are pruned (§5), and unsent sync_outbox older than 30 days is
+// trimmed (§5).
+func TestRetentionPrunesAgentsAndTrimsOutbox(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	now := time.Unix(1_800_000_000, 0)
-	viejo := now.AddDate(0, 0, -120).UnixMilli()
-	reciente := now.Add(-time.Hour).UnixMilli()
-	for _, ag := range []struct {
+	old := now.AddDate(0, 0, -120).UnixMilli()
+	recent := now.Add(-time.Hour).UnixMilli()
+	for _, agent := range []struct {
 		id string
 		ts int64
 	}{
-		{"opencode:opencode.db:ses_vieja", viejo},
-		{"opencode:opencode.db:ses_viva", reciente},
+		{"opencode:opencode.db:ses_vieja", old},
+		{"opencode:opencode.db:ses_viva", recent},
 	} {
-		if err := s.PersistCycle(ctx, []AgentRow{{AgentID: ag.id, Harness: "h", FirstSeen: ag.ts, LastSeen: ag.ts}}, nil, nil, nil, nil, nil); err != nil {
+		if err := s.PersistCycle(ctx, []AgentRow{{AgentID: agent.id, Harness: "h", FirstSeen: agent.ts, LastSeen: agent.ts}}, nil, nil, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// El agent viejo también tiene rollup → NO se poda (§5: filas sin
-	// MUESTRAS > 90 d; el rollup sigue con vida útil).
+	// The old agent also has rollup → it is NOT pruned (§5: rows without
+	// SAMPLES > 90 days; the rollup remains useful).
 	if err := s.PersistCycle(ctx, nil, nil, nil, []RollupDelta{
-		{BucketStart: hourBucket(viejo), AgentID: "opencode:opencode.db:ses_vieja", TokensIn: 1, MaxEstado: model.EstadoOK, Samples: 1},
+		{BucketStart: hourBucket(old), AgentID: "opencode:opencode.db:ses_vieja", TokensIn: 1, MaxEstado: model.EstadoOK, Samples: 1},
 	}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DB().Exec(`INSERT INTO sync_outbox (sync_seq, kind, payload, ready_at)
-		VALUES (900, 'sample', '{}', ?), (901, 'sample', '{}', ?)`, viejo, reciente); err != nil {
+		VALUES (900, 'sample', '{}', ?), (901, 'sample', '{}', ?)`, old, recent); err != nil {
 		t.Fatal(err)
 	}
 	st, err := s.Compact(ctx, now, Retention{RawDays: 7, RollupDays: 365, OutboxDays: 30, AgentIdleDays: 90, MaxRawRows: 200_000, DiskCapMB: 200})
@@ -428,12 +438,12 @@ func TestRetencionPodaYOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.PrunedAgents != 0 {
-		t.Fatalf("PrunedAgents = %d, want 0 (el viejo conserva rollup; §5: filas sin muestras)", st.PrunedAgents)
+		t.Fatalf("PrunedAgents = %d, want 0 (the old agent retains rollup; §5: rows without samples)", st.PrunedAgents)
 	}
 	if st.TrimmedOutbox != 1 {
-		t.Fatalf("TrimmedOutbox = %d, want 1 (30 d no enviados, §5)", st.TrimmedOutbox)
+		t.Fatalf("TrimmedOutbox = %d, want 1 (30 days unsent, §5)", st.TrimmedOutbox)
 	}
-	// Sin rollup el viejo SÍ se poda.
+	// Without rollup, the old agent IS pruned.
 	if _, err := s.DB().Exec(`DELETE FROM samples_rollup WHERE agent_id = 'opencode:opencode.db:ses_vieja'`); err != nil {
 		t.Fatal(err)
 	}
@@ -442,21 +452,22 @@ func TestRetencionPodaYOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.PrunedAgents != 1 {
-		t.Fatalf("PrunedAgents = %d, want 1 (agent sin muestras ni rollup > 90 d, §5)", st.PrunedAgents)
+		t.Fatalf("PrunedAgents = %d, want 1 (agent without samples or rollup > 90 days, §5)", st.PrunedAgents)
 	}
 }
 
-// TestOutboxTruncado8KB: el payload del outbox respeta el límite S6a (8 KB)
-// con marcador de truncado — la política vive en store.TruncatePayload y
-// PersistCycle la aplica SIEMPRE (§5: truncado en la escritura, paso 4).
-func TestOutboxTruncado8KB(t *testing.T) {
+// TestOutboxTruncated8KB: the outbox payload respects the S6a limit (8 KB)
+// with a truncation marker — the policy lives in store.TruncatePayload and
+// PersistCycle ALWAYS applies it (§5: truncation on write, step 4).
+func TestOutboxTruncated8KB(t *testing.T) {
 	s := openWriter(t)
 	ctx := context.Background()
 	agent := "opencode:opencode.db:ses_big"
 	big := model.Sample{
 		AgentID: agent, Ts: 1000, Estado: model.EstadoOK,
 		Confidence: model.ConfidenceMeasured, Reason: "actividad_reciente",
-		Attrs: map[string]any{"grande": strings.Repeat("a", 8100)}, // attrs ≤ 8 KB (S6a del modelo)…
+		// attrs ≤ 8 KB (model S6a)…
+		Attrs: map[string]any{"grande": strings.Repeat("a", 8100)},
 	}
 	if err := s.PersistCycle(ctx,
 		[]AgentRow{{AgentID: agent, Harness: "h", FirstSeen: 1, LastSeen: 1}},
@@ -464,9 +475,10 @@ func TestOutboxTruncado8KB(t *testing.T) {
 		func(seq int64, sm model.Sample) (string, string, error) {
 			b, _ := json.Marshal(sm)
 			if len(b) <= model.AttrsBytesMax {
-				t.Fatalf("payload de prueba no excede el tope: %d", len(b))
+				t.Fatalf("test payload does not exceed the limit: %d", len(b))
 			}
-			return "sample", string(b), nil // payload > 8 KB → truncado S6a con marcador
+			// Payload > 8 KB → S6a truncation with marker.
+			return "sample", string(b), nil
 		}); err != nil {
 		t.Fatal(err)
 	}
@@ -478,6 +490,6 @@ func TestOutboxTruncado8KB(t *testing.T) {
 		t.Fatalf("payload = %d bytes, want ≤ %d (S6a)", len(payload), model.AttrsBytesMax)
 	}
 	if !strings.Contains(payload, "__truncated__") {
-		t.Fatalf("payload sin marcador de truncado: %q", payload[:min(80, len(payload))])
+		t.Fatalf("payload without truncation marker: %q", payload[:min(80, len(payload))])
 	}
 }

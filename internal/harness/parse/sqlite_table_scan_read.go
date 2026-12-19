@@ -1,9 +1,9 @@
 package parse
 
-// Lector de sqlite_table_scan (§3.1 v1.5): proyección explícita (o) + json
-// quirúrgico (l/C2/R16) + serie temporal session_message/session_part (R14).
-// Contenido JAMÁS proyectado: las claves json del manifiesto no incluyen
-// content/text/state.input (C3; toda clave fuera de la lista "no existe").
+// Reader for sqlite_table_scan (§3.1 v1.5): explicit projection (o) +
+// surgical JSON (l/C2/R16) + session_message/session_part time series (R14).
+// Content is NEVER projected: the manifest's JSON keys do not include
+// content/text/state.input (C3; every key outside the list "does not exist").
 
 import (
 	"context"
@@ -14,11 +14,11 @@ import (
 	"strings"
 )
 
-// consumedByTable: los datos que el parser CONSUME por tabla (§3.3 v1.5).
-// La proyección es este conjunto RESUELTO por el plan + rowid: jamás SELECT *
-// (o) y jamás columnas fuera del manifiesto (title/model bruto/texto: title no
-// está en allow → no se proyecta; model bruto solo se proyecta en plan B para
-// el parseo quirúrgico de sus claves declaradas).
+// consumedByTable: the data the parser CONSUMES per table (§3.3 v1.5).
+// The projection is this set RESOLVED by the plan + rowid: never SELECT *
+// (o) and never columns outside the manifest (raw title/model/text: title is
+// not in allow → it is not projected; raw model is projected only in plan B
+// for surgical parsing of its declared keys).
 var consumedByTable = map[string][]string{
 	"session_v2": {"id", "project_id", "parent_id", "directory", "version", "agent",
 		"cost", "tokens_input", "tokens_output", "tokens_reasoning",
@@ -28,20 +28,21 @@ var consumedByTable = map[string][]string{
 	"session_part":    {"message_id", "session_id", "ordinal", "type"},
 }
 
-// series es la serie temporal por mensaje/part (R14: session_message solo
-// serie — NUNCA fuente de agregados de tokens/costo).
+// series is the time series per message/part (R14: session_message is a
+// series only — NEVER a source of token/cost aggregates).
 type series struct {
-	msgs  map[string][]map[string]any // session_id → filas (por rowid asc)
+	msgs  map[string][]map[string]any // session_id → rows (by rowid asc)
 	parts map[string][]map[string]any
 }
 
 type colSpec struct {
-	name string // alias de proyección
+	name string // projection alias
 	kind byte   // 's' string | 'i' int | 'f' float | 'a' any
 }
 
-// kindOf asigna el tipo de destino según el nombre del dato (los json keys del
-// manifiesto comparten el vocabulario: tokens_*/time_*/seq → int, cost → float).
+// kindOf assigns the destination type according to the data name (the
+// manifest's JSON keys share a vocabulary: tokens_*/time_*/seq → int,
+// cost → float).
 func kindOf(name string) byte {
 	switch {
 	case strings.HasPrefix(name, "tokens_"), strings.HasPrefix(name, "time_"), name == "seq":
@@ -53,22 +54,22 @@ func kindOf(name string) byte {
 	}
 }
 
-// jsonKeySpec es una clave quirúrgica ordenada por construcción: Field = nombre
-// del campo declarado en el manifiesto (alias en la fila, json1 y plan B);
-// Column/Path según §3.3.
+// jsonKeySpec is a surgical key ordered by construction: Field = name of the
+// field declared in the manifest (alias in the row, json1, and plan B);
+// Column/Path according to §3.3.
 type jsonKeySpec struct {
 	Field, Column, Path string
 }
 
-// buildProjection construye la lista de ítems de proyección para una tabla:
-//   - rowid (cursor por fuente, §5);
-//   - los datos consumidos RESUELTOS por el plan (alias = nombre del dato);
-//   - las claves json_extract: en modo JSON1 como json_extract("col",?)
-//     EN la propia SQL (C2: contenido jamás en memoria); en plan B se proyecta
-//     la columna fuente cruda y se parsea quirúrgicamente en Go (R16).
+// buildProjection constructs the list of projection items for a table:
+//   - rowid (cursor per source, §5);
+//   - the consumed data RESOLVED by the plan (alias = data name);
+//   - the json_extract keys: in JSON1 mode as json_extract("col",?)
+//     IN the SQL itself (C2: content never enters memory); in plan B the raw
+//     source column is projected and parsed surgically in Go (R16).
 //
-// Devuelve la SQL de proyección, los destinos de scan y las claves quirúrgicas
-// por columna fuente (para plan B).
+// Returns the projection SQL, scan destinations, and surgical keys per source
+// column (for plan B).
 func buildProjection(table string, spec SQLiteTableSpec, plan *readingPlan, useJSON1 bool) (string, []colSpec, map[string][]jsonKeySpec, []string /*args*/) {
 	var items []string
 	var cols []colSpec
@@ -78,7 +79,7 @@ func buildProjection(table string, spec SQLiteTableSpec, plan *readingPlan, useJ
 	items = append(items, `rowid AS "aw_rowid"`)
 	cols = append(cols, colSpec{name: "aw_rowid", kind: 'i'})
 
-	// Datos consumidos resueltos, en orden determinista.
+	// Resolved consumed data, in deterministic order.
 	var dataNames []string
 	for _, d := range consumedByTable[table] {
 		if _, ok := plan.chosen[table][d]; ok {
@@ -91,7 +92,7 @@ func buildProjection(table string, spec SQLiteTableSpec, plan *readingPlan, useJ
 		cols = append(cols, colSpec{name: d, kind: kindOf(d)})
 	}
 
-	// Claves json quirúrgicas, en orden determinista.
+	// Surgical JSON keys, in deterministic order.
 	var jsonFields []string
 	for f := range spec.JSONExtract {
 		jsonFields = append(jsonFields, f)
@@ -106,7 +107,7 @@ func buildProjection(table string, spec SQLiteTableSpec, plan *readingPlan, useJ
 			cols = append(cols, colSpec{name: f, kind: kindOf(f)})
 		} else {
 			rawBySource[key.Column] = append(rawBySource[key.Column], js)
-			// La columna fuente se proyecta una sola vez, con alias reservado.
+			// The source column is projected only once, with a reserved alias.
 		}
 	}
 	for src := range rawBySource {
@@ -116,9 +117,9 @@ func buildProjection(table string, spec SQLiteTableSpec, plan *readingPlan, useJ
 	return strings.Join(items, ", "), cols, rawBySource, args
 }
 
-// queryTable ejecuta la lectura readonly de una tabla y devuelve las filas como
-// mapas alias→valor ya coaccionados (fila completa nunca sale de aquí: solo los
-// alias proyectados, §6.2 capa 1 en la frontera del extractor).
+// queryTable performs the read-only read of a table and returns the rows as
+// alias→value maps already coerced (the complete row never leaves here: only
+// the projected aliases, §6.2 layer 1 at the extractor's boundary).
 func (s *SQLiteScan) queryTable(ctx context.Context, db *sql.DB, table string, spec SQLiteTableSpec, plan *readingPlan, useJSON1 bool) ([]map[string]any, error) {
 	proj, cols, rawBySource, args := buildProjection(table, spec, plan, useJSON1)
 	q := fmt.Sprintf(`SELECT %s FROM %s ORDER BY rowid`, proj, table)
@@ -147,9 +148,9 @@ func (s *SQLiteScan) queryTable(ctx context.Context, db *sql.DB, table string, s
 				continue
 			}
 			if strings.HasPrefix(c.name, "aw_json_") {
-				// Plan B (R16): el JSON crudo de la columna fuente se parsea
-				// AQUÍ, quirúrgicamente, y SOLO las claves declaradas pasan a
-				// la fila bajo su nombre de campo; el resto se descarta.
+				// Plan B (R16): the raw JSON from the source column is parsed
+				// HERE, surgically, and ONLY the declared keys pass to the
+				// row under their field name; the rest is discarded.
 				src := strings.TrimPrefix(c.name, "aw_json_")
 				parsed := surgicalParse(asStr(v), rawBySource[src])
 				for _, ks := range rawBySource[src] {
@@ -182,9 +183,9 @@ func toArgs(paths []string) []any {
 	return out
 }
 
-// surgicalParse (C2 plan B): parsea SOLO las claves declaradas de un JSON en
-// Go; el resto del objeto se descarta inmediatamente (allowlist de claves).
-// Devuelve map[fieldName]valor para las claves pedidas.
+// surgicalParse (C2 plan B): parses ONLY the declared keys of a JSON in
+// Go; the rest of the object is discarded immediately (key allowlist).
+// Returns map[fieldName]value for the requested keys.
 func surgicalParse(data string, keys []jsonKeySpec) map[string]any {
 	out := map[string]any{}
 	if data == "" {
@@ -192,7 +193,7 @@ func surgicalParse(data string, keys []jsonKeySpec) map[string]any {
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(data), &obj); err != nil {
-		return out // dato ilegible → claves vacías; nunca error fatal (§1.1 p6)
+		return out // unreadable data → empty keys; never a fatal error (§1.1 p6)
 	}
 	for _, key := range keys {
 		out[key.Field] = jsonPathGet(obj, key.Path)
@@ -200,7 +201,7 @@ func surgicalParse(data string, keys []jsonKeySpec) map[string]any {
 	return out
 }
 
-// jsonPathGet baja por una ruta "$.a.b" dentro del objeto decodificado.
+// jsonPathGet traverses a "$.a.b" path within the decoded object.
 func jsonPathGet(obj map[string]any, path string) any {
 	cur := any(obj)
 	for _, seg := range strings.Split(strings.TrimPrefix(path, "$."), ".") {
@@ -216,13 +217,13 @@ func jsonPathGet(obj map[string]any, path string) any {
 	return cur
 }
 
-// --- Lecturas concretas ---
+// --- Concrete reads ---
 
-// readSessions lee session_v2 (fuente PRIMARY de agregados, R14).
+// readSessions reads session_v2 (PRIMARY source of aggregates, R14).
 func (s *SQLiteScan) readSessions(ctx context.Context, db *sql.DB, plan *readingPlan, useJSON1 bool) ([]SQLiteSession, error) {
 	spec, ok := s.params.Tables["session_v2"]
 	if !ok {
-		return nil, nil // harness genérico sin session_v2 (hermes, futuro)
+		return nil, nil // generic harness without session_v2 (hermes, future)
 	}
 	rowsMap, err := s.queryTable(ctx, db, "session_v2", spec, plan, useJSON1)
 	if err != nil {
@@ -237,7 +238,7 @@ func (s *SQLiteScan) readSessions(ctx context.Context, db *sql.DB, plan *reading
 			Directory:        asStr(r["directory"]),
 			Version:          asStr(r["version"]),
 			Agent:            asStr(r["agent"]),
-			Cost:             asFloat64(r["cost"]), // D4: 0.0 válido
+			Cost:             asFloat64(r["cost"]), // D4: 0.0 is valid
 			TokensInput:      asInt64(r["tokens_input"]),
 			TokensOutput:     asInt64(r["tokens_output"]),
 			TokensReasoning:  asInt64(r["tokens_reasoning"]),
@@ -249,8 +250,8 @@ func (s *SQLiteScan) readSessions(ctx context.Context, db *sql.DB, plan *reading
 			TimeIdle:         asInt64(r["time_idle"]),
 			IdleOutcome:      asStr(r["idle_outcome"]),
 		}
-		// session_v2.model es JSON (hallazgo real O5): claves quirúrgicas del
-		// manifiesto (json1 o plan B — ambas caen en la fila como alias).
+		// session_v2.model is JSON (real-world finding O5): surgical keys from
+		// the manifest (json1 or plan B — both reach the row as aliases).
 		if v, ok := r["model_id"]; ok {
 			sess.ModelID = asStr(v)
 		}
@@ -258,15 +259,15 @@ func (s *SQLiteScan) readSessions(ctx context.Context, db *sql.DB, plan *reading
 			sess.ModelProvider = asStr(v)
 		}
 		if v, ok := r["model_variant"]; ok {
-			sess.ModelVariant = asStr(v) // [A VERIFICAR] presencia entre builds
+			sess.ModelVariant = asStr(v) // [TO VERIFY] presence across builds
 		}
 		out = append(out, sess)
 	}
 	return out, nil
 }
 
-// readSeries lee session_message/session_part (serie temporal R14; actividad
-// de tools E1). Devuelve también el cursor rowid máx por tabla (§5).
+// readSeries reads session_message/session_part (time series R14; tool
+// activity E1). It also returns the maximum rowid cursor per table (§5).
 func (s *SQLiteScan) readSeries(ctx context.Context, db *sql.DB, plan *readingPlan, useJSON1 bool) (*series, map[string]int64, error) {
 	sr := &series{msgs: map[string][]map[string]any{}, parts: map[string][]map[string]any{}}
 	cursors := map[string]int64{}
@@ -296,9 +297,9 @@ func (s *SQLiteScan) readSeries(ctx context.Context, db *sql.DB, plan *readingPl
 	return sr, cursors, nil
 }
 
-// applySeries aplica la serie temporal a una sesión (E1, O6): partes running /
-// tool calls / último seq. Los tokens por mensaje NUNCA se suman a los de la
-// sesión (R14: los agregados viven en columnas de session_v2).
+// applySeries applies the time series to a session (E1, O6): running parts /
+// tool calls / last seq. Per-message tokens are NEVER added to the session's
+// tokens (R14: the aggregates live in session_v2 columns).
 func applySeries(sess *SQLiteSession, sr *series) {
 	for _, p := range sr.parts[sess.SessionID] {
 		if asStr(p["type"]) == "tool" {
@@ -313,8 +314,8 @@ func applySeries(sess *SQLiteSession, sr *series) {
 	}
 }
 
-// --- Coacciones de valores (SQLite es dinámico: json_extract devuelve el tipo
-// del valor JSON) ---
+// --- Value coercions (SQLite is dynamic: json_extract returns the JSON
+// value's type) ---
 
 func asInt64(v any) int64 {
 	switch t := v.(type) {
@@ -385,8 +386,8 @@ func asStr(v any) string {
 	}
 }
 
-// numOf/strOf leen campos YA redactados (todo lo que llega a la muestra pasa
-// por redact, §6.2).
+// numOf/strOf read fields that are ALREADY redacted (everything reaching the
+// sample passes through redact, §6.2).
 func numOf(m map[string]any, k string) (int64, bool) {
 	v, ok := m[k]
 	if !ok {

@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestVersionPlaceholder verifica que el root del scaffold responde --version
-// y version con la versión inyectada. Placeholder hasta los comandos reales
-// (M1.4, §12 paso 5).
+// TestVersionPlaceholder verifies the scaffold root answers --version
+// and version with the injected version. Placeholder until the real commands
+// (M1.4, §12 step 5).
 func TestVersionPlaceholder(t *testing.T) {
 	Version = "scaffold-test"
 	for _, args := range [][]string{{"--version"}, {"version"}} {

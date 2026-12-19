@@ -1,22 +1,22 @@
-// contract.go: contrato de salida de la CLI (--json).
+// contract.go: CLI output contract (--json).
 //
-// contract_version declara la versión del CONTRATO DE SALIDA de la CLI en
-// todas las superficies --json (status, service status, doctor,
-// install/uninstall, cabecera del export y cada evento de --live). Es
-// INDEPENDIENTE de schema_version del buffer: el schema_version describe el
-// formato de almacenamiento interno del buffer (§5) y contract_version
-// describe lo que sale por stdout en --json. Uno no se lee del otro; este
-// valor es una constante de compilación, no se lee del buffer y no viaja
-// con los samples.
+// contract_version declares the version of the CLI OUTPUT CONTRACT on all
+// --json surfaces (status, service status, doctor,
+// install/uninstall, export header and every --live event). It is
+// INDEPENDENT of the buffer's schema_version: schema_version describes the
+// internal storage format of the buffer (§5) and contract_version
+// describes what comes out on stdout in --json. One is not read from the
+// other; this value is a compile-time constant, it is not read from the
+// buffer and does not travel with the samples.
 //
-// Política de versiones sobre el contrato de salida JSON (aditivo por
-// defecto):
-//   - cambio ADITIVO (añadir una clave, sin eliminar ni cambiar el
-//     significado de una existente) → MINOR (ej. 1.0 → 1.1).
-//   - cambio de SIGNIFICADO de una clave existente o ELIMINACIÓN → MAJOR
-//     (ej. 1.0 → 2.0).
+// Versioning policy for the JSON output contract (additive by
+// default):
+//   - ADDITIVE change (add a key, without deleting or changing the
+//     meaning of an existing one) → MINOR (e.g. 1.0 → 1.1).
+//   - change of MEANING of an existing key or ELIMINATION → MAJOR
+//     (e.g. 1.0 → 2.0).
 package cli
 
-// ContractVersion es la versión del contrato de salida --json de la CLI.
-// Valor inicial "1.0" (string), independiente del schema_version del buffer.
+// ContractVersion is the version of the CLI --json output contract.
+// Initial value "1.0" (string), independent of the buffer's schema_version.
 const ContractVersion = "1.0"

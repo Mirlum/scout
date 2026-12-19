@@ -1,106 +1,106 @@
-// Política de cap del estado de dedup de los parsers (H1, §12 paso 4).
+// Parser dedup-state cap policy (H1, §12 step 4).
 //
-// Frontera: el parser (jsonl_line_schema) NO persiste (paso 3); produce el
-// estado acumulado JSONLSourceState y el AGREGADOR decide cómo persistirlo y
-// cómo acotarlo. El daemon le devuelve el estado en la siguiente pasada vía
+// Boundary: the parser (jsonl_line_schema) does NOT persist (step 3); it
+// produces the cumulative JSONLSourceState and the AGGREGATOR decides how to
+// persist and cap it. The daemon returns that state on the next pass through
 // JSONLScanOptions.States.
 //
-// ── DECISIÓN (v1.5, presupuesto §9.4): tres cotas con CONSOLIDACIÓN FIFO ──
+// ── DECISION (v1.5, §9.4 budget): three caps with FIFO CONSOLIDATION ──
 //
-// Por qué no LRU puro: una entrada evitada y olvidada haría que la siguiente
-// aparición de ese message.id (si la hubiera) se contara de nuevo — y, sobre
-// todo, ACHICARÍA los totales acumulados que el parser reconstruye con
-// sumUsage (los attrs tokens_input/output de la muestra son ACUMULADOS de la
-// sesión, H5: el resume REABRE el mismo archivo y puede abarcar días).
-// Perder el valor de una entrada vieja = series que retroceden = deltas
-// negativos clamped = tokens del periodo jamás contados.
+// Why not pure LRU: an evicted, forgotten entry would cause the next
+// occurrence of that message.id (if there were one) to be counted again —
+// and, more importantly, it would SHRINK the cumulative totals that the
+// parser reconstructs with sumUsage (the sample's tokens_input/output attrs
+// are SESSION CUMULATIVES, H5: a resume REOPENS the same file and may span
+// days). Losing an old entry's value = series that move backward = clamped
+// negative deltas = period tokens that are never counted.
 //
-// La consolidación evita AMBOS problemas sin tocar el parser: las entradas
-// más viejas se SUMAN en una única entrada sintética ("__consolidated__").
-// sumUsage no cambia (la suma es asociativa), así que:
-//   - los totales acumulados de la sesión quedan EXACTOS;
-//   - el dedup de los ids RECIENTES sigue intacto (nunca se evicta el extremo
-//     caliente: el cap evicta por el frente FIFO);
-//   - memoria O(cota) por fuente.
+// Consolidation avoids BOTH problems without touching the parser: the oldest
+// entries are SUMMED into one synthetic entry ("__consolidated__"). sumUsage
+// does not change (addition is associative), so:
+//   - the session cumulative totals remain EXACT;
+//   - dedup for RECENT ids remains intact (the hot end is never evicted: the
+//     cap evicts from the FIFO front);
+//   - memory is O(cap) per source.
 //
-// Las tres cotas (config aggregate.*):
-//  1. Cap POR FUENTE (default 512, consolidate): evicta la mitad más vieja
-//     del frente del FIFO mientras len(Usage) > cap.
-//  2. Cap GLOBAL a escala Store (dedup_state_total_cap, default 32768,
-//     enforceTotalCap): el cap por fuente deja el total creciendo
-//     linealmente con el nº de fuentes (1000 × 257 ≈ 257k entradas ≈
-//     decenas de MB — el hallazgo del presupuesto §9.4). Mientras el total
-//     exceda el cap se consolida la fuente MENOS RECIENTEMENTE ACTIVA
-//     (last_seen menor; empate → alfabético, determinista) hasta su ventana
-//     caliente (dedupHotFloor): las fuentes con actividad reciente
-//     conservan más detalle; las dormidas, solo el total consolidado. Los
-//     totales acumulados NO se pierden: viven en __consolidated__ y, para
-//     las deltas, en la última muestra persistida (§6.1/C5) — el estado de
-//     dedup NO necesita el histórico completo por fuente, solo las
-//     entradas recientes + totales (justificación: sumUsage alimenta los
-//     attrs ACUMULADOS de la muestra y las deltas derivan contra la última
-//     muestra persistida, no contra el estado).
-//  3. RECONSTRUCCIÓN del mapa tras cada consolidación (rebuildUsage): la
-//     evicción (delete) NO devuelve la memoria de los buckets de un mapa
-//     Go — el array conserva la capacidad histórica.
+// The three caps (config aggregate.*):
+//  1. PER-SOURCE cap (default 512, consolidate): evict the oldest half from
+//     the FIFO front while len(Usage) > cap.
+//  2. GLOBAL cap at Store scale (dedup_state_total_cap, default 32768,
+//     enforceTotalCap): the per-source cap leaves the total growing linearly
+//     with the number of sources (1000 × 257 ≈ 257k entries ≈ tens of MB —
+//     the §9.4 budget finding). While the total exceeds the cap, consolidate
+//     the LEAST RECENTLY ACTIVE source (smaller last_seen; ties →
+//     alphabetical, deterministic) down to its hot window (dedupHotFloor):
+//     recently active sources retain more detail; dormant sources retain
+//     only the consolidated total. Cumulative totals are NOT lost: they live
+//     in __consolidated__ and, for deltas, in the last persisted sample
+//     (§6.1/C5) — the dedup state does not need the complete history per
+//     source, only recent entries + totals (rationale: sumUsage feeds the
+//     sample's CUMULATIVE attrs and deltas derive against the last persisted
+//     sample, not against the state).
+//  3. MAP RECONSTRUCTION after each consolidation (rebuildUsage): eviction
+//     (delete) does not return a Go map's bucket memory — the array retains
+//     its historical capacity.
 //
-// ── ALMACÉN: SQLite POR FILAS (Encargo re-acotado 5, §5 v1.5) ──
-// El estado vive en el PROPIO buffer: dedup_sources (fila-meta por fuente)
-// + dedup_state (UNA fila por (fuente, message.id) con su ord FIFO) — ya no
-// el documento JSON parser_state.json. LOCAL-ONLY (como agent_locations):
-// fuera del contrato de sync, sin CWD en claro (§6.2). La POLÍTICA (caps,
-// FIFO, __consolidated__, cap global) NO cambia: cambia el almacén.
+// ── STORE: SQLite BY ROWS (Task re-scoped 5, §5 v1.5) ──
+// The state lives in the buffer ITSELF: dedup_sources (one metadata row per
+// source) + dedup_state (ONE row per (source, message.id) with its FIFO ord)
+// — no longer the parser_state.json JSON document. LOCAL-ONLY (like
+// agent_locations): outside the sync contract, with no cleartext CWD (§6.2).
+// The POLICY (caps, FIFO, __consolidated__, global cap) does not change: the
+// store changes.
 //
-//   - Escritura INCREMENTAL por lote: la dif de la pasada contra el estado
-//     previo — upserts de ids nuevos/cambiados + deletes de evictados.
-//     JAMÁS se materializa el árbol completo (hereda la garantía del Save
-//     streaming que reemplaza: el lote es ≤ cap entradas por fuente y va
-//     en UNA transacción por Ingest — un target del ciclo).
-//   - Carga por DEMANDA: el arranque NO carga nada (el doc JSON cargaba el
-//     árbol completo); State(fuente) hace el SELECT solo cuando el ciclo
-//     toca la fuente — O(estado activo), no O(histórico). La memoria deja
-//     de depender del marshal/desmarshal del documento completo y el cap
-//     global la re-acota igual que antes (fuentes dormidas consolidadas a
-//     su ventana caliente; el detalle dormido vive SOLO en las filas).
-//   - Retención (§6.1): las fuentes sin toque por agent_idle_days se podan
-//     al Compact (store.PruneDedupStale) — su acumulado ya vive en samples.
+//   - INCREMENTAL writing by batch: the pass's diff against the previous
+//     state — upserts of new/changed ids + deletes of evicted ids. The full
+//     tree is NEVER materialized (inherits the guarantee of the streaming
+//     Save it replaces: a batch is ≤ cap entries per source and runs in ONE
+//     transaction per Ingest — one cycle target).
+//   - ON-DEMAND loading: startup loads NOTHING (the JSON document loaded
+//     the full tree); State(source) runs the SELECT only when the cycle
+//     touches that source — O(active state), not O(history). Memory no longer
+//     depends on marshaling/unmarshaling the complete document, and the
+//     global cap bounds it as before (dormant sources are consolidated to
+//     their hot window; dormant detail lives ONLY in the rows).
+//   - Retention (§6.1): sources not touched for agent_idle_days are pruned
+//     during Compact (store.PruneDedupStale) — their cumulative value already
+//     lives in samples.
 //
-// ── Trade-offs documentados (aceptados) ──
-//  1. attrs["turns"] = len(st.Usage) del parser: tras consolidar N entradas
-//     en 1, `turns` pasa a subcontar en N−1 turnos; con el cap GLOBAL el
-//     subconteo es mayor en las fuentes dormidas (hasta turns=1). Es un
-//     contador derivado de presentación, no una métrica de facturación —
-//     se acepta a cambio de no tocar el parser (frontera del paso 3).
-//  2. Si un id YA consolidado reapareciera (solo posible si el mismo
-//     message.id llega en una pasada posterior a la consolidación), su
-//     valor nuevo se sumaría de nuevo → doble conteo de ESA entrada. En el
-//     flujo normal es imposible: append-only + cursor por offset (cada
-//     línea se lee una vez); el re-parse completo por archivo reescrito usa
-//     resetState (estado fresco, sin consolidación heredada); y un turno
-//     repartido entre dos pasadas vive en la COLA del FIFO (los ids
-//     tocados en la última pasada se mueven al final del orden, Ingest).
-//     La ventana residual exige cap+256 entradas nuevas en UNA pasada —
-//     fuera de todo perfil real. El cap GLOBAL aplica el mismo trade-off
-//     sobre fuentes dormidas: su turno abierto (si lo hubiera) sería el id
-//     de la cola, que la ventana caliente conserva.
-//  3. El orden FIFO se mantiene en el AGREGADOR (insertion-order de ids
-//     nuevos + ids TOCADOS al final entre pasadas), no en el parser: es el
-//     precio de la frontera.
+// ── Documented trade-offs (accepted) ──
+//  1. attrs["turns"] = len(st.Usage) from the parser: after consolidating N
+//     entries into 1, `turns` undercounts by N−1 turns; with the GLOBAL cap,
+//     the undercount is larger for dormant sources (down to turns=1). It is
+//     a presentation-derived counter, not a billing metric — accepted in
+//     exchange for not touching the parser (the step 3 boundary).
+//  2. If an ALREADY consolidated id reappears (only possible if the same
+//     message.id arrives in a pass after consolidation), its new value would
+//     be summed again → double-counting THAT entry. It is impossible in the
+//     normal flow: append-only + offset cursor (each line is read once); a
+//     complete re-parse of a rewritten file uses resetState (fresh state,
+//     without inherited consolidation); and a turn split across two passes
+//     lives at the FIFO TAIL (ids touched in the latest pass move to the end
+//     of the order, Ingest). The residual window requires cap+256 new entries
+//     in ONE pass — outside every realistic profile. The GLOBAL cap applies
+//     the same trade-off to dormant sources: their open turn (if any) is the
+//     tail id, which the hot window preserves.
+//  3. FIFO order is maintained in the AGGREGATOR (insertion order of new
+//     ids + ids TOUCHED at the end between passes), not in the parser: that
+//     is the price of the boundary.
 //
-// ── Durabilidad ──
-// Los CURSORES viven en el buffer EN LA MISMA transacción que las muestras
-// (store.PersistCycle — evidencia con test en Encargo re-acotado 5, punto 1).
-// El estado de dedup se escribe POR LOTES dentro del ciclo (un Ingest = un
-// target = una tx, DESPUÉS del commit de muestras/cursor): la ventana entre
-// el commit de muestras y el lote de dedup es SEGURA por idempotencia —
-// re-leer el offset del cursor con un estado anterior reproduce los mismos
-// acumulados ("último valor gana" H1) y el delta contra la última muestra
-// persistida es 0; el doble conteo es imposible porque lo que gobierna el
-// re-leer es el cursor, jamás el estado. Antes la ventana era TODO el ciclo
-// (un Save al final); el lote por target la acota a UN target. Un fallo de
-// la tx del lote deja el prior en cola (flush conserva): la dif se rehace
-// contra el estado que SÍ está en el SQL (la tx es atómica — nada quedó a
-// mitad), jamás contra una memoria adelantada.
+// ── Durability ──
+// CURSORS live in the buffer IN THE SAME transaction as samples
+// (store.PersistCycle — evidence in a test in Task re-scoped 5, point 1). The
+// dedup state is written IN BATCHES within the cycle (one Ingest = one target
+// = one transaction, AFTER the samples/cursor commit): the window between the
+// samples commit and the dedup batch is SAFE through idempotence — rereading
+// the cursor offset with an older state reproduces the same cumulative values
+// ("last value wins" H1), and the delta against the last persisted sample is
+// 0; double-counting is impossible because the CURSOR governs rereading, never
+// the state. Previously the window was the WHOLE cycle (one Save at the end);
+// the per-target batch narrows it to ONE target. A failed batch transaction
+// leaves the prior queued (flush preserves it): the diff is redone against
+// the state that IS in SQL (the transaction is atomic — nothing was left
+// half-written), never against advanced memory.
 package aggregate
 
 import (
@@ -114,61 +114,64 @@ import (
 	"github.com/mirlum/scout/internal/store"
 )
 
-// ConsolidatedKey es la entrada sintética donde se suman las entradas
-// evictadas (la suma total de la sesión queda EXACTA, ver arriba).
+// ConsolidatedKey is the synthetic entry where evicted entries are summed
+// (the session's total remains EXACT; see above).
 const ConsolidatedKey = "__consolidated__"
 
-// DedupStateStore gestiona el estado de dedup persistido por fuente
-// (JSONLSourceState, H1) con caps por fuente y GLOBALES y consolidación FIFO.
-// El almacén es el buffer SQLite POR FILAS (§5 v1.5); la política no cambia.
+// DedupStateStore manages the dedup state persisted per source
+// (JSONLSourceState, H1), with per-source and GLOBAL caps and FIFO
+// consolidation. The store is the SQLite BY-ROW buffer (§5 v1.5); the policy
+// does not change.
 type DedupStateStore struct {
-	// s: el buffer (único escritor del ciclo). El estado es interno del
-	// paso 4: status/doctor/export jamás lo leen.
+	// s is the buffer (the cycle's only writer). The state is internal to
+	// step 4: status/doctor/export never read it.
 	s      *store.Store
-	legacy string // <datadir>/parser_state.json legado (migración en Load)
+	legacy string // legacy <datadir>/parser_state.json (migrated in Load)
 	cap    int
-	// totalCap: cap GLOBAL de entradas de usage (todas las fuentes sumadas;
-	// 0 = sin cap, solo tests unitarios de una fuente).
+	// totalCap is the GLOBAL cap for usage entries across all sources;
+	// 0 = no cap, only single-source unit tests.
 	totalCap int
-	// entries: total de entradas de usage de las fuentes EN CACHE
-	// (invariante mantenida por Ingest/consolidate*/Forget/cargar — evita el
-	// recompte O(fuentes) por fuente; el total REAL para el cap global lo
-	// da el SQL tras el flush, ver enforceTotalCap).
+	// entries is the total number of usage entries in CACHED sources (the
+	// invariant maintained by Ingest/consolidate*/Forget/load — avoids an
+	// O(source) recount per source; SQL provides the REAL total for the
+	// global cap after the flush; see enforceTotalCap).
 	entries int
-	// states: fuente-segura (misma clave que cursors.fuente) → estado.
-	// CACHE del almacén: solo fuentes tocadas/cargadas; la fuente dormida
-	// vive SOLO en las filas de SQLite (carga por demanda).
+	// states maps safe source (the same key as cursors.fuente) → state.
+	// Store CACHE: only touched/loaded sources; a dormant source lives ONLY
+	// in the SQLite rows (loaded on demand).
 	states map[string]*parse.JSONLSourceState
-	// loaded: fuentes cuya cache se sincronizó ya con el almacén (cargada
-	// del SQL o ingresada por Ingest) — la dif exige un prior fiel.
+	// loaded tracks sources whose cache is already synchronized with the
+	// store (loaded from SQL or ingested by Ingest) — the diff requires a
+	// faithful prior.
 	loaded map[string]bool
-	// order: fuente → ids en orden de INSERCIÓN (FIFO del cap); los ids
-	// TOCADOS en la última pasada van al final (ventana caliente).
+	// order maps source → ids in INSERTION order (the cap's FIFO); ids
+	// TOUCHED in the latest pass go to the end (hot window).
 	order map[string][]string
-	// nextOrd: fuente → siguiente ord (secuencia FIFO por fuente, §5).
+	// nextOrd maps source → next ord (per-source FIFO sequence, §5).
 	nextOrd map[string]int64
-	// updatedAt: fuente → epoch ms del último toque por Ingest (la
-	// consolidación NO refresca el toque: no altera el orden de actividad
-	// del cap global).
+	// updatedAt maps source → epoch ms of the latest Ingest touch
+	// (consolidation does NOT refresh the touch: it does not alter the global
+	// cap's activity order).
 	updatedAt map[string]int64
-	// cwds: CWD en claro SOLO en memoria (jamás persistido, §6.2).
+	// cwds holds cleartext CWDs ONLY in memory (never persisted, §6.2).
 	cwds map[string]string
-	// pendingPrior: fuente → estado previo a la dif pendiente de escribir
-	// (el punto de referencia del SQL tras el último flush exitoso; se
-	// CONSERVA si el flush falla — la dif se rehace contra el SQL real).
+	// pendingPrior maps source → the state before the pending diff (the SQL
+	// reference point after the last successful flush; it is PRESERVED if the
+	// flush fails — the diff is redone against the REAL SQL state).
 	pendingPrior map[string]*parse.JSONLSourceState
-	// directLots: lotes SIN dif (consolidaciones a la carga) pendientes.
+	// directLots holds pending batches WITHOUT a diff (load-time
+	// consolidations).
 	directLots []store.DedupLot
-	// lastErr: primer error de escritura/carga (best-effort fail-open, el
-	// estado se reconstruye desde el cursor); Save lo devuelve al ciclo.
+	// lastErr is the first write/load error (best-effort fail-open; the state
+	// is reconstructed from the cursor); Save returns it to the cycle.
 	lastErr error
 }
 
-// NewDedupStateStore construye el store de estados sobre el buffer SQLite.
-// legacyPath es el <datadir>/parser_state.json legado (migración en Load;
-// vacío = sin legado). cap ≤ 0 → sin cap por fuente y totalCap ≤ 0 → sin
-// cap global (uso en tests unitarios de una sola fuente; el daemon siempre
-// pasa los defaults de config: 512 y 32768).
+// NewDedupStateStore constructs the state store over the SQLite buffer.
+// legacyPath is the legacy <datadir>/parser_state.json (migrated in Load;
+// empty = no legacy file). cap ≤ 0 → no per-source cap and totalCap ≤ 0 →
+// no global cap (used by single-source unit tests; the daemon always passes
+// the config defaults: 512 and 32768).
 func NewDedupStateStore(s *store.Store, legacyPath string, cap, totalCap int) *DedupStateStore {
 	return &DedupStateStore{
 		s:            s,
@@ -185,30 +188,30 @@ func NewDedupStateStore(s *store.Store, legacyPath string, cap, totalCap int) *D
 	}
 }
 
-// Load migra el estado legado parser_state.json a las filas del buffer
-// (Encargo re-acotado 5): el arranque YA NO carga el árbol en memoria — la
-// carga es por demanda (State). ELECCIÓN DOCUMENTADA: el archivo se RETIRA
-// en la misma migración exitosa (borrado), sin fallback de lectura — el
-// formato legado está completo y la migración es atómica (una tx del
-// buffer), así que un fallback solo conservaría un archivo huérfano que
-// podría re-importarse DOS veces. Solo se CONSERVA si la migración falla
-// (corrupto/SQL): devolverá error en cada arranque hasta resolverse (el
-// estado se reconstruye desde los cursores, igual que antes).
+// Load migrates the legacy parser_state.json state to the buffer's rows
+// (Task re-scoped 5): startup NO LONGER loads the tree into memory — loading
+// is on demand (State). DOCUMENTED CHOICE: the file is RETIRED in the same
+// successful migration (deleted), with no read fallback — the legacy format is
+// complete and the migration is atomic (one buffer transaction), so a fallback
+// would only preserve an orphan file that could be imported TWICE. It is kept
+// only if the migration fails (corrupt/SQL): it will return an error on every
+// startup until resolved (the state is reconstructed from the cursors, as
+// before).
 //
-// descartado=true: el legado era v1 (claves rel del parser, defecto del
-// paso 4 — no recuperable: rel → fuente-segura exige la clave de hash) →
-// nada que importar; el archivo se retira igualmente y el llamador loguea
-// el WARN.
-func (d *DedupStateStore) Load() (descartado bool, err error) {
+// discarded=true: the legacy file was v1 (parser-relative keys, a step 4
+// defect — not recoverable: rel → safe source requires the hash key) → there
+// is nothing to import; the file is still retired and the caller logs a
+// WARN.
+func (d *DedupStateStore) Load() (discarded bool, err error) {
 	if d.s == nil || d.legacy == "" {
 		return false, nil
 	}
 	b, err := os.ReadFile(d.legacy)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return false, nil // sin legado (o ya migrado y retirado)
+			return false, nil // no legacy file (or already migrated and retired)
 		}
-		return false, fmt.Errorf("aggregate: leyendo estado de dedup %s: %w", d.legacy, err)
+		return false, fmt.Errorf("aggregate: reading dedup state %s: %w", d.legacy, err)
 	}
 	var raw struct {
 		Version int `json:"version"`
@@ -218,98 +221,99 @@ func (d *DedupStateStore) Load() (descartado bool, err error) {
 		} `json:"sources"`
 	}
 	if err := unmarshalStrict(b, &raw); err != nil {
-		// Se CONSERVA el archivo: el fallo se reporta en cada arranque; el
-		// estado se reconstruye desde los cursores (el "último valor gana"
-		// de H1 hace el re-parse seguro).
-		return false, fmt.Errorf("aggregate: estado de dedup %s corrupto (se reconstruye desde los cursores): %w", d.legacy, err)
+		// The file is PRESERVED: the failure is reported on every startup;
+		// the state is reconstructed from the cursors (H1's "last value wins"
+		// makes reparsing safe).
+		return false, fmt.Errorf("aggregate: corrupt dedup state %s (it is reconstructed from the cursors): %w", d.legacy, err)
 	}
 	switch raw.Version {
 	case 2:
 	case 1:
-		// Legado inservible (claves rel): retirar el archivo y avisar.
+		// Unusable legacy state (relative keys): retire the file and warn.
 		if rmErr := os.Remove(d.legacy); rmErr != nil && !os.IsNotExist(rmErr) {
-			return true, fmt.Errorf("aggregate: retirando estado de dedup v1 %s: %w", d.legacy, rmErr)
+			return true, fmt.Errorf("aggregate: retiring v1 dedup state %s: %w", d.legacy, rmErr)
 		}
 		return true, nil
 	default:
 		if rmErr := os.Remove(d.legacy); rmErr != nil && !os.IsNotExist(rmErr) {
-			return false, fmt.Errorf("aggregate: retirando estado de dedup %s con versión %d desconocida: %w", d.legacy, raw.Version, rmErr)
+			return false, fmt.Errorf("aggregate: retiring dedup state %s with unknown version %d: %w", d.legacy, raw.Version, rmErr)
 		}
-		return false, fmt.Errorf("aggregate: estado de dedup %s con versión %d desconocida (se reconstruye desde los cursores)", d.legacy, raw.Version)
+		return false, fmt.Errorf("aggregate: dedup state %s has unknown version %d (it is reconstructed from the cursors)", d.legacy, raw.Version)
 	}
-	// El archivo legado puede quedar huérfano si una migración previa ya
-	// importó sus datos (el borrado falló): dedup_sources poblado → retirar
-	// SIN re-importar (desde v1.5 el buffer es la única verdad).
-	if n, cerr := d.s.CountDedupSources(context.Background()); cerr == nil && n > 0 {
+	// The legacy file may be orphaned if an earlier migration already
+	// imported its data (the delete failed): dedup_sources is populated →
+	// retire it WITHOUT reimporting (since v1.5 the buffer is the only truth).
+	if n, closeErr := d.s.CountDedupSources(context.Background()); closeErr == nil && n > 0 {
 		if rmErr := os.Remove(d.legacy); rmErr != nil && !os.IsNotExist(rmErr) {
-			return false, fmt.Errorf("aggregate: retirando estado de dedup ya migrado %s: %w", d.legacy, rmErr)
+			return false, fmt.Errorf("aggregate: retiring already migrated dedup state %s: %w", d.legacy, rmErr)
 		}
 		return false, nil
 	}
-	// Migración ATÓMICA: TODAS las fuentes del JSON en UNA tx del buffer
-	// (sin perder entradas de estado a mitad — req del encargo).
+	// ATOMIC migration: ALL sources in the JSON go into ONE buffer transaction
+	// (without losing state entries halfway — the task's requirement).
 	now := time.Now().UnixMilli()
 	lots := make([]store.DedupLot, 0, len(raw.Sources))
-	for fuente, src := range raw.Sources {
+	for source, src := range raw.Sources {
 		st := src.State.toState()
-		upserts, nextOrd := rowsDeImport(st, src.Order)
+		upserts, nextOrd := importRows(st, src.Order)
 		lots = append(lots, store.DedupLot{
 			Meta: store.DedupSourceRow{
-				Fuente: fuente, FirstSeenMS: st.FirstSeenMS, LastSeenMS: st.LastSeenMS,
+				Source: source, FirstSeenMS: st.FirstSeenMS, LastSeenMS: st.LastSeenMS,
 				LastTimestamp: st.LastTimestamp, Model: st.Model, Version: st.Version,
-				SessionID: st.SessionID, SpawnedAgents: spawnedDe(st),
+				SessionID: st.SessionID, SpawnedAgents: spawnedFrom(st),
 				ToolCalls: int64(st.ToolCalls), NextOrd: nextOrd, UpdatedAt: now,
 			},
 			Upserts: upserts,
 		})
 	}
 	if err := d.s.ImportDedupSources(lots); err != nil {
-		// El archivo se conserva: la próxima corrida reintenta (el import es
-		// una tx atómica — nada quedó a mitad).
-		return false, fmt.Errorf("aggregate: migrando el estado de dedup %s al buffer: %w", d.legacy, err)
+		// The file is preserved: the next run retries (the import is an
+		// atomic transaction — nothing was left half-written).
+		return false, fmt.Errorf("aggregate: migrating dedup state %s to the buffer: %w", d.legacy, err)
 	}
 	if rmErr := os.Remove(d.legacy); rmErr != nil && !os.IsNotExist(rmErr) {
-		// La migración YA importó (tx atómica): el archivo residual se
-		// retira en el próximo arranque (Load detecta dedup_sources poblado).
-		return false, fmt.Errorf("aggregate: retirando el estado de dedup migrado %s: %w", d.legacy, rmErr)
+		// The migration ALREADY imported (atomic transaction): the residual
+		// file is retired on the next startup (Load detects populated
+		// dedup_sources).
+		return false, fmt.Errorf("aggregate: retiring migrated dedup state %s: %w", d.legacy, rmErr)
 	}
 	return false, nil
 }
 
-// State devuelve el estado persistido de una fuente (para los opts del
-// parser) y el CWD recordado. Carga POR DEMANDA desde las filas del buffer
-// (O(estado activo)): la primera vez que el ciclo toca la fuente; luego
-// sirve de cache. Error de SQL → fail-open (estado nil: el parser lo
-// reconstruye desde el cursor — el "último valor gana" de H1, mismo
-// comportamiento que el JSON corrupto); el error queda en lastErr.
-func (d *DedupStateStore) State(fuente string) (*parse.JSONLSourceState, string) {
-	if st, ok := d.states[fuente]; ok {
-		return st, d.cwds[fuente]
+// State returns a source's persisted state (for the parser's options) and the
+// remembered CWD. It loads ON DEMAND from the buffer's rows (O(active state)):
+// the first time the cycle touches the source; then it serves from the cache.
+// SQL error → fail-open (nil state: the parser reconstructs it from the
+// cursor — H1's "last value wins", the same behavior as a corrupt JSON file);
+// the error remains in lastErr.
+func (d *DedupStateStore) State(source string) (*parse.JSONLSourceState, string) {
+	if st, ok := d.states[source]; ok {
+		return st, d.cwds[source]
 	}
-	if !d.loaded[fuente] {
-		d.cargar(fuente)
+	if !d.loaded[source] {
+		d.load(source)
 	}
-	return d.states[fuente], d.cwds[fuente]
+	return d.states[source], d.cwds[source]
 }
 
-// cargar trae UNA fuente del almacén a la cache (meta + filas ordenadas por
-// ord = el FIFO reconstruido). El CWD jamás viaja (§6.2): tras reinicio lo
-// restaura la próxima línea con cwd (el parser lo re-funde, "último valor
-// gana").
-func (d *DedupStateStore) cargar(fuente string) {
-	d.loaded[fuente] = true
-	meta, rows, ok, err := d.s.LoadDedupSource(fuente)
+// load brings ONE source from the store into the cache (metadata + rows
+// ordered by ord = the reconstructed FIFO). The CWD NEVER travels (§6.2):
+// after a restart, the next line with a cwd restores it (the parser merges it,
+// "last value wins").
+func (d *DedupStateStore) load(source string) {
+	d.loaded[source] = true
+	meta, rows, ok, err := d.s.LoadDedupSource(source)
 	if err != nil {
 		if d.lastErr == nil {
-			d.lastErr = fmt.Errorf("aggregate: cargando el estado de dedup de la fuente: %w", err)
+			d.lastErr = fmt.Errorf("aggregate: loading dedup state for the source: %w", err)
 		}
-		return // fail-open: sin estado → reconstrucción desde el cursor
+		return // fail-open: no state → reconstruction from the cursor
 	}
 	if !ok {
-		return // primera pasada: nada persistido
+		return // first pass: nothing persisted
 	}
 	st := &parse.JSONLSourceState{
-		Fuente: fuente, Usage: map[string]parse.JSONLUsage{},
+		Fuente: source, Usage: map[string]parse.JSONLUsage{},
 		FirstSeenMS: meta.FirstSeenMS, LastSeenMS: meta.LastSeenMS,
 		LastTimestamp: meta.LastTimestamp, Model: meta.Model,
 		Version: meta.Version, SessionID: meta.SessionID,
@@ -318,132 +322,133 @@ func (d *DedupStateStore) cargar(fuente string) {
 	for _, a := range meta.SpawnedAgents {
 		st.SpawnedAgents[a] = struct{}{}
 	}
-	orden := make([]string, 0, len(rows))
+	order := make([]string, 0, len(rows))
 	for _, r := range rows {
 		st.Usage[r.ID] = parse.JSONLUsage{
 			InputTokens: r.InputTokens, OutputTokens: r.OutputTokens,
 			CacheReadTokens: r.CacheRead, CacheCreationTokens: r.CacheCreation,
 		}
-		orden = append(orden, r.ID)
+		order = append(order, r.ID)
 	}
-	// El orden reconstruido del SELECT (ord ASC) debe estar EN LA CACHE antes
-	// de re-acotar: consolidate evicta por el FRENTE del FIFO y reconstruye
-	// d.order; asignarlo después dejaría en el orden ids ya evictados.
-	d.order[fuente] = orden
+	// The reconstructed SELECT order (ord ASC) must be in the CACHE before
+	// recapping: consolidate evicts from the FIFO FRONT and rebuilds
+	// d.order; assigning it afterward would leave already evicted ids in the
+	// order.
+	d.order[source] = order
 	if d.cap > 0 && len(st.Usage) > d.cap {
-		// Defensa en profundidad (una fuente legado/dañada puede exceder el
-		// cap): re-acotar ANTES de exponerla (totales exactos) y encolar el
-		// lote de la consolidación (el SQL no se entera sin él).
+		// Defense in depth (a legacy/corrupt source may exceed the cap):
+		// recap BEFORE exposing it (exact totals) and queue the consolidation
+		// batch (SQL does not know about it without the batch).
 		//
-		// La secuencia FIFO parte del next_ord PERSISTIDO (meta.NextOrd):
-		// Load no rellena d.nextOrd, así que el lote de la consolidación
-		// recibe meta.NextOrd (no un mapa vacío) y lo adelanta en su Meta:
-		// el consolidado nace al FINAL del FIFO con ord=next_ord, no en
-		// ord=0 reutilizando los ords existentes.
-		evictados := d.consolidate(fuente, st)
-		lote := lotDeConsolidacion(fuente, st, evictados, meta)
-		d.directLots = append(d.directLots, lote)
-		meta.NextOrd = lote.Meta.NextOrd
+		// The FIFO sequence starts from the PERSISTED next_ord
+		// (meta.NextOrd): Load does not populate d.nextOrd, so the
+		// consolidation batch receives meta.NextOrd (not an empty map) and
+		// advances it in its Meta: the consolidated entry is born at the END
+		// of the FIFO with ord=next_ord, not at ord=0 by reusing existing
+		// ords.
+		evicted := d.consolidate(source, st)
+		lot := consolidationLot(source, st, evicted, meta)
+		d.directLots = append(d.directLots, lot)
+		meta.NextOrd = lot.Meta.NextOrd
 	}
-	d.states[fuente] = st
-	d.nextOrd[fuente] = meta.NextOrd
-	d.updatedAt[fuente] = meta.UpdatedAt
+	d.states[source] = st
+	d.nextOrd[source] = meta.NextOrd
+	d.updatedAt[source] = meta.UpdatedAt
 	d.entries += len(st.Usage)
 }
 
-// Ingest absorbe el resultado de una pasada del parser JSONL: el estado
-// devuelto ya viene fusionado con el previo por el parser ("último valor
-// gana", H1); aquí se registra el orden de inserción de ids nuevos, los
-// ids TOCADOS (valor cambiado en esta pasada) van al final del FIFO (la
-// ventana caliente cubre el turno abierto de la última pasada), se aplica
-// el cap por fuente con consolidación y el cap GLOBAL a escala Store.
-// cwdCache inyecta el CWD recordado en memoria si el estado fusionado no
-// lo trae. Las claves de res.States deben ser fuente-seguras (las mismas
-// de cursors — el daemon hace el rekey desde la clave rel del parser).
+// Ingest absorbs the result of a JSONL parser pass: the returned state has
+// already been merged with the previous one by the parser ("last value wins",
+// H1); here the insertion order of new ids is recorded, ids TOUCHED (value
+// changed in this pass) go to the end of the FIFO (the hot window covers the
+// open turn from the latest pass), the per-source cap with consolidation is
+// applied, and the GLOBAL cap is applied at Store scale.
+// cwdCache injects the CWD remembered in memory if the merged state does not
+// carry it. res.States keys must be safe sources (the same keys as cursors —
+// the daemon rekeys from the parser's relative key).
 //
-// La escritura al almacén es POR LOTES dentro del ciclo (un Ingest = un
-// target): ver el bloque Durabilidad del paquete.
-func (d *DedupStateStore) Ingest(res *parse.JSONLScanResult, cwdCache func(fuente string) string) {
+// Writing to the store happens IN BATCHES within the cycle (one Ingest = one
+// target): see the package's Durability section.
+func (d *DedupStateStore) Ingest(res *parse.JSONLScanResult, cwdCache func(source string) string) {
 	if res == nil {
 		return
 	}
-	for fuente, st := range res.States {
+	for source, st := range res.States {
 		if st == nil {
 			continue
 		}
 		if st.CWD == "" && cwdCache != nil {
-			if cwd := cwdCache(fuente); cwd != "" {
+			if cwd := cwdCache(source); cwd != "" {
 				st.CWD = cwd
 			}
 		}
 		if st.CWD != "" {
-			d.cwds[fuente] = st.CWD
+			d.cwds[source] = st.CWD
 		}
-		// Invariante de la dif: el prior debe ser fiel al persistido.
-		if !d.loaded[fuente] {
-			d.cargar(fuente)
+		// Diff invariant: the prior must faithfully match what was persisted.
+		if !d.loaded[source] {
+			d.load(source)
 		}
-		prior := d.states[fuente]
-		priorOrden := map[string]struct{}{}
-		for _, id := range d.order[fuente] {
-			priorOrden[id] = struct{}{}
+		prior := d.states[source]
+		priorOrder := map[string]struct{}{}
+		for _, id := range d.order[source] {
+			priorOrder[id] = struct{}{}
 		}
-		var nuevos []string
+		var newIDs []string
 		for id := range st.Usage {
-			if _, ok := priorOrden[id]; !ok {
-				nuevos = append(nuevos, id)
+			if _, ok := priorOrder[id]; !ok {
+				newIDs = append(newIDs, id)
 			}
 		}
-		// Determinismo: el orden de llegada real no es observable desde
-		// fuera del parser; el orden alfabético de los NUEVOS ids es
-		// estable entre pasadas (cualquier orden de evicción conserva los
-		// totales EXACTOS por la consolidación — la FIFO es una heurística
-		// de "más viejo primero").
-		sort.Strings(nuevos)
-		d.order[fuente] = append(d.order[fuente], nuevos...)
+		// Determinism: the actual arrival order is not observable from
+		// outside the parser; alphabetical order for NEW ids is stable
+		// between passes (any eviction order preserves the EXACT totals
+		// through consolidation — FIFO is an "oldest first" heuristic).
+		sort.Strings(newIDs)
+		d.order[source] = append(d.order[source], newIDs...)
 		if prior != nil {
 			for id, u := range st.Usage {
 				if pu, ok := prior.Usage[id]; ok && pu != u {
-					d.removeOrder(fuente, id)
-					d.order[fuente] = append(d.order[fuente], id)
+					d.removeOrder(source, id)
+					d.order[source] = append(d.order[source], id)
 				}
 			}
 		}
-		d.states[fuente] = st
+		d.states[source] = st
 		d.entries += len(st.Usage)
 		if prior != nil {
 			d.entries -= len(prior.Usage)
 		}
 		if d.cap > 0 {
-			antes := len(st.Usage)
-			d.consolidate(fuente, st) // los deletes los calcula la dif del flush
-			// El neto NO es len(evictados): la entrada consolidada se
-			// suma (744 evictados → 257 vivas = −743).
-			d.entries -= antes - len(st.Usage)
+			before := len(st.Usage)
+			d.consolidate(source, st) // the flush's diff computes the deletes
+			// The NET change is not len(evicted): the consolidated entry is
+			// added (744 evicted → 257 live = −743).
+			d.entries -= before - len(st.Usage)
 		}
-		if _, pendiente := d.pendingPrior[fuente]; !pendiente {
-			// Punto de referencia de la dif: el estado previo a ESTA
-			// pasada. Si ya había una dif pendiente (flush fallido), se
-			// CONSERVA la más vieja: es la que coincide con el SQL (la tx
-			// es atómica — nada quedó a mitad).
-			d.pendingPrior[fuente] = prior
+		if _, pending := d.pendingPrior[source]; !pending {
+			// The diff's reference point: the state before THIS pass. If a
+			// diff was already pending (flush failed), the OLDEST is
+			// PRESERVED: it is the one that matches SQL (the transaction is
+			// atomic — nothing was left half-written).
+			d.pendingPrior[source] = prior
 		}
-		// El estado devuelto al parser queda SIN cwd en el almacén: el
-		// objeto en memoria del ciclo puede conservarlo (viaja solo por
-		// redact); el ALMACÉN lo omite (metaDeEstado).
+		// The state returned to the parser has no cwd in the store: the
+		// cycle's in-memory object may retain it (it travels only through
+		// redaction); the STORE omits it (metaForState).
 	}
-	// El cap global SOLO corre cuando el flush escribió algo: el conteo de
-	// filas es una consulta sobre la tabla COMPLETA (millones de filas a
-	// escala §9.4) y repetirla en cada ciclo sin cambios era el coste
-	// dominante del daemon bajo una tormenta de eventos (4.5 ciclos/s ×
-	// un COUNT de 2 M de filas). Sin cambios, el total no cambió: el cap
-	// sigue como quedó tras el último enforcement.
+	// The GLOBAL cap runs only after the flush wrote something: counting the
+	// rows queries the COMPLETE table (millions of rows at §9.4 scale), and
+	// repeating it every cycle without changes was the daemon's dominant cost
+	// during an event storm (4.5 cycles/s × a COUNT over 2 M rows). Without
+	// changes, the total did not change: the cap remains as it was after the
+	// last enforcement.
 	hadPending := len(d.pendingPrior) > 0 || len(d.directLots) > 0
 	if err := d.flush(); err != nil {
-		// flush fallido: la dif queda en cola (prior conservado) y el cap
-		// global NO corre este Ingest (corre con el SQL en paz — la memoria
-		// sigue acotada por el cap por fuente; el global se re-aplica en el
-		// próximo Ingest exitoso).
+		// Failed flush: the diff remains queued (prior preserved) and the
+		// GLOBAL cap does not run during this Ingest (it runs with healthy
+		// SQL — memory remains bounded by the per-source cap; the global cap
+		// is reapplied on the next successful Ingest).
 		return
 	}
 	if !hadPending {
@@ -451,75 +456,76 @@ func (d *DedupStateStore) Ingest(res *parse.JSONLScanResult, cwdCache func(fuent
 	}
 	d.enforceTotalCap()
 	if err := d.flush(); err != nil {
-		_ = err // consolidaciones del cap global en cola; lastErr ya lo dice
+		_ = err // global-cap consolidations are queued; lastErr already says so
 	}
 }
 
-// flush escribe al almacén las difs pendientes (upserts de ids
-// nuevos/cambiados con su ord de la secuencia FIFO, deletes de evictados y
-// la fila-meta con next_ord) y los lotes directos (consolidaciones a la
-// carga). UNA transacción por llamada (un lote del ciclo). El CWD jamás
-// viaja (§6.2). En error, las difs quedan en cola (el prior conservado es
-// el que coincide con el SQL — ver Ingest).
+// flush writes pending diffs to the store (upserts of new/changed ids with
+// their FIFO sequence ord, deletes of evicted ids, and the metadata row with
+// next_ord) and direct batches (load-time consolidations). ONE transaction
+// per call (one cycle batch). The CWD NEVER travels (§6.2). On error, the
+// diffs remain queued (the preserved prior is the one that matches SQL — see
+// Ingest).
 func (d *DedupStateStore) flush() error {
 	if len(d.pendingPrior) == 0 && len(d.directLots) == 0 {
 		return d.lastErr
 	}
 	now := time.Now().UnixMilli()
-	lotes := d.directLots
+	lots := d.directLots
 	d.directLots = nil
-	for fuente, prior := range d.pendingPrior {
-		st := d.states[fuente]
+	for source, prior := range d.pendingPrior {
+		st := d.states[source]
 		if st == nil {
-			continue // Forget durante el ciclo: el borrado ya se ejecutó
+			continue // Forget during the cycle: the delete already ran
 		}
-		// Upserts: ids del FIFO (nuevos o con valor cambiado — último valor
-		// gana, H1). El ord se asigna en la POSICIÓN real del FIFO (los
-		// nuevos/tocados están al final del orden; los intactos conservan
-		// el ord persistido — su posición relativa no cambió). Sin prior
-		// (primera pasada): TODO el estado es upsert.
-		ord := d.nextOrd[fuente]
+		// Upserts: FIFO ids (new or changed — last value wins, H1). The ord
+		// is assigned at the id's ACTUAL FIFO position (new/touched ids are
+		// at the end of the order; unchanged ids retain their persisted ord
+		// — their relative position did not change). Without a prior (first
+		// pass): the ENTIRE state is upserted.
+		ord := d.nextOrd[source]
 		var upserts []store.DedupUsageRow
-		for _, id := range d.order[fuente] {
+		for _, id := range d.order[source] {
 			u, ok := st.Usage[id]
 			if !ok {
-				continue // evictado/reset: su fila va en deletes, no aquí
+				continue // evicted/reset: its row goes in deletes, not here
 			}
 			if prior != nil {
 				if pu, ok := prior.Usage[id]; ok && pu == u {
-					continue // sin cambio: la fila ya está (dif incremental)
+					continue // unchanged: the row already exists (incremental diff)
 				}
 			}
 			upserts = append(upserts, store.DedupUsageRow{
-				Fuente: fuente, ID: id,
+				Source: source, ID: id,
 				InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 				CacheRead: u.CacheReadTokens, CacheCreation: u.CacheCreationTokens,
 				Ord: ord,
 			})
 			ord++
 		}
-		// Remanente sin orden (anómalo): asignar ord determinista al final.
-		var sueltos []string
+		// Remainder without an order (anomalous): assign a deterministic ord
+		// at the end.
+		var untracked []string
 		for id := range st.Usage {
-			if !contiene(d.order[fuente], id) {
-				sueltos = append(sueltos, id)
+			if !listContains(d.order[source], id) {
+				untracked = append(untracked, id)
 			}
 		}
-		sort.Strings(sueltos)
-		for _, id := range sueltos {
+		sort.Strings(untracked)
+		for _, id := range untracked {
 			u := st.Usage[id]
 			upserts = append(upserts, store.DedupUsageRow{
-				Fuente: fuente, ID: id,
+				Source: source, ID: id,
 				InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 				CacheRead: u.CacheReadTokens, CacheCreation: u.CacheCreationTokens,
 				Ord: ord,
 			})
 			ord++
-			d.order[fuente] = append(d.order[fuente], id)
+			d.order[source] = append(d.order[source], id)
 		}
-		d.nextOrd[fuente] = ord
-		// Deletes: ids del prior que ya no están (evictados del cap /
-		// reset del estado — H1). Borrar una fila inexistente es inerte.
+		d.nextOrd[source] = ord
+		// Deletes: ids in the prior that are now absent (cap evictions/state
+		// reset — H1). Deleting a nonexistent row is inert.
 		var deletes []string
 		if prior != nil {
 			for id := range prior.Usage {
@@ -529,36 +535,36 @@ func (d *DedupStateStore) flush() error {
 			}
 			sort.Strings(deletes)
 		}
-		lotes = append(lotes, store.DedupLot{
-			Meta:    metaDeEstado(fuente, st, d.nextOrd[fuente], now),
+		lots = append(lots, store.DedupLot{
+			Meta:    metaForState(source, st, d.nextOrd[source], now),
 			Upserts: upserts,
 			Deletes: deletes,
 		})
-		d.updatedAt[fuente] = now
+		d.updatedAt[source] = now
 	}
-	if err := d.s.WriteDedupSources(lotes); err != nil {
-		// Difs en cola: el prior conservado sigue siendo el del SQL.
+	if err := d.s.WriteDedupSources(lots); err != nil {
+		// Diffs remain queued: the preserved prior still matches SQL.
 		if d.lastErr == nil {
-			d.lastErr = fmt.Errorf("aggregate: escribiendo el estado de dedup por filas: %w", err)
+			d.lastErr = fmt.Errorf("aggregate: writing the row-based dedup state: %w", err)
 		}
 		return err
 	}
-	for fuente := range d.pendingPrior {
-		delete(d.pendingPrior, fuente)
+	for source := range d.pendingPrior {
+		delete(d.pendingPrior, source)
 	}
 	return d.lastErr
 }
 
-// enforceTotalCap aplica el cap GLOBAL a escala Store (ver la DECISIÓN del
-// paquete): mientras el total de filas del almacén exceda totalCap,
-// consolida las fuentes menos recientemente activas hasta su ventana
-// caliente. Si todas quedan en el floor y el total aún excede, el floor
-// baja a la mitad por barrido; en el límite el total queda acotado por el
-// nº de fuentes (1 entrada consolidada por fuente). Sin cap (totalCap ≤ 0):
-// no-op. El total viene del SQL (verdad tras el flush); las fuentes EN
-// CACHE se consolidan en memoria + lote (flush), las SOLO-EN-SQL por SQL
-// (su propia tx — la consolidación es idempotente: un crash la deja sobre
-// el cap y el próximo Ingest la re-aplica).
+// enforceTotalCap applies the GLOBAL cap at Store scale (see the package's
+// DECISION): while the store's total row count exceeds totalCap, consolidate
+// the least recently active sources down to their hot window. If all sources
+// are at the floor and the total still exceeds it, the floor is halved by
+// sweep; at the limit the total is bounded by the number of sources (one
+// consolidated entry per source). Without a cap (totalCap ≤ 0): no-op. The
+// total comes from SQL (the truth after the flush); CACHED sources are
+// consolidated in memory + a batch (flush), while SQL-ONLY sources are
+// consolidated by SQL (their own transaction — consolidation is idempotent:
+// a crash leaves it over the cap and the next Ingest reapplies it).
 func (d *DedupStateStore) enforceTotalCap() {
 	if d.totalCap <= 0 {
 		return
@@ -567,7 +573,7 @@ func (d *DedupStateStore) enforceTotalCap() {
 	total, err := d.s.CountDedupRows(ctx)
 	if err != nil {
 		if d.lastErr == nil {
-			d.lastErr = fmt.Errorf("aggregate: conteo del cap global de dedup: %w", err)
+			d.lastErr = fmt.Errorf("aggregate: counting the global dedup cap: %w", err)
 		}
 		return
 	}
@@ -577,7 +583,7 @@ func (d *DedupStateStore) enforceTotalCap() {
 	stats, err := d.s.DedupSourcesByActivity(ctx)
 	if err != nil {
 		if d.lastErr == nil {
-			d.lastErr = fmt.Errorf("aggregate: fuentes del cap global de dedup: %w", err)
+			d.lastErr = fmt.Errorf("aggregate: obtaining sources for the global dedup cap: %w", err)
 		}
 		return
 	}
@@ -585,38 +591,38 @@ func (d *DedupStateStore) enforceTotalCap() {
 		if total <= int64(d.totalCap) {
 			return
 		}
-		minimo := max(floor, 2)
+		minimum := max(floor, 2)
 		progressed := false
 		for _, stat := range stats {
 			if total <= int64(d.totalCap) {
 				return
 			}
-			if int(stat.Rows) <= minimo {
+			if int(stat.Rows) <= minimum {
 				continue
 			}
-			if st, ok := d.states[stat.Fuente]; ok {
-				// EN CACHE: consolidar en memoria y escribir el lote (el
-				// flush lo lleva en la MISMA tx del resto de consolidaciones
-				// de este barrido). La cache se queda (el orden de actividad
-				// la vuelve a necesitar en el próximo ciclo).
-				antes := len(st.Usage)
-				evictados := d.consolidateHasta(stat.Fuente, st, minimo)
-				if len(evictados) > 0 {
-					neto := antes - len(st.Usage)
-					d.entries -= neto
-					total -= int64(neto)
-					d.directLots = append(d.directLots, lotDeConsolidacion(
-						stat.Fuente, st, evictados, metaDeConsolidacion(d, stat.Fuente, st)))
+			if st, ok := d.states[stat.Source]; ok {
+				// CACHED: consolidate in memory and write the batch (the
+				// flush carries it in the SAME transaction as the other
+				// consolidations in this sweep). The cache remains (the
+				// activity order needs it on the next cycle).
+				before := len(st.Usage)
+				evicted := d.consolidateTo(stat.Source, st, minimum)
+				if len(evicted) > 0 {
+					net := before - len(st.Usage)
+					d.entries -= net
+					total -= int64(net)
+					d.directLots = append(d.directLots, consolidationLot(
+						stat.Source, st, evicted, consolidationMeta(d, stat.Source, st)))
 					progressed = true
 				}
 				continue
 			}
-			// SOLO en el SQL (fuente dormida no cargada): consolidación por
-			// SQL — el detalle dormido nunca sube a memoria.
-			ev, cerr := d.s.ConsolidateDedupSource(ctx, stat.Fuente, minimo)
-			if cerr != nil {
+			// SQL ONLY (an unloaded dormant source): consolidate through SQL
+			// — dormant detail never enters memory.
+			ev, closeErr := d.s.ConsolidateDedupSource(ctx, stat.Source, minimum)
+			if closeErr != nil {
 				if d.lastErr == nil {
-					d.lastErr = fmt.Errorf("aggregate: consolidando fuente dormida del cap global: %w", cerr)
+					d.lastErr = fmt.Errorf("aggregate: consolidating a dormant source for the global cap: %w", closeErr)
 				}
 				return
 			}
@@ -631,60 +637,61 @@ func (d *DedupStateStore) enforceTotalCap() {
 	}
 }
 
-// Forget elimina el estado de una fuente (cursor reiniciado / fuente
-// eliminada): su acumulado ya vive en las samples persistidas. Descarta
-// también los lotes de consolidación que `cargar` encoló para la fuente: si
-// el file-id cambia en el MISMO ciclo, el flush siguiente escribiría el
-// __consolidated__ del archivo VIEJO + su meta en la misma tx que la dif
-// fresca; como prior == nil no habría deletes y el acumulado viejo
-// sobreviviría en el archivo nuevo. Filtrar aquí (antes del DELETE) es lo
-// más simple: no añade una tx extra y deja el almacén como si la fuente
-// jamás se hubiera encolado.
-func (d *DedupStateStore) Forget(fuente string) {
-	if st, ok := d.states[fuente]; ok {
+// Forget deletes a source's state (cursor reset / source removed): its
+// cumulative value already lives in the persisted samples. It also discards
+// the consolidation batches that `load` queued for the source: if the
+// file-id changes in the SAME cycle, the next flush would write the OLD
+// file's __consolidated__ + its metadata in the same transaction as the fresh
+// diff; because prior == nil there would be no deletes and the old cumulative
+// value would survive in the new file. Filtering here (before the DELETE) is
+// the simplest approach: it adds no extra transaction and leaves the store
+// as if the source had never been queued.
+func (d *DedupStateStore) Forget(source string) {
+	if st, ok := d.states[source]; ok {
 		d.entries -= len(st.Usage)
 	}
-	delete(d.states, fuente)
-	delete(d.loaded, fuente)
-	delete(d.order, fuente)
-	delete(d.nextOrd, fuente)
-	delete(d.updatedAt, fuente)
-	delete(d.pendingPrior, fuente)
-	delete(d.cwds, fuente)
+	delete(d.states, source)
+	delete(d.loaded, source)
+	delete(d.order, source)
+	delete(d.nextOrd, source)
+	delete(d.updatedAt, source)
+	delete(d.pendingPrior, source)
+	delete(d.cwds, source)
 	if len(d.directLots) > 0 {
-		quedan := d.directLots[:0]
-		for _, lote := range d.directLots {
-			if lote.Meta.Fuente != fuente {
-				quedan = append(quedan, lote)
+		remaining := d.directLots[:0]
+		for _, lot := range d.directLots {
+			if lot.Meta.Source != source {
+				remaining = append(remaining, lot)
 			}
 		}
-		d.directLots = quedan
+		d.directLots = remaining
 	}
 	if d.s != nil {
-		if err := d.s.DeleteDedupSource(fuente); err != nil && d.lastErr == nil {
-			d.lastErr = fmt.Errorf("aggregate: olvidando la fuente del almacén de dedup: %w", err)
+		if err := d.s.DeleteDedupSource(source); err != nil && d.lastErr == nil {
+			d.lastErr = fmt.Errorf("aggregate: forgetting the source in the dedup store: %w", err)
 		}
 	}
 }
 
-// Len informa cuántas fuentes tiene el almacén (diagnóstico/doctor):
-// las del SQL — la verdad completa, no solo la cache.
+// Len reports how many sources the store has (diagnostics/doctor): the SQL
+// sources — the complete truth, not only the cache.
 func (d *DedupStateStore) Len() int {
 	n, err := d.s.CountDedupSources(context.Background())
 	if err != nil {
 		if d.lastErr == nil {
-			d.lastErr = fmt.Errorf("aggregate: conteo de fuentes de dedup: %w", err)
+			d.lastErr = fmt.Errorf("aggregate: counting dedup sources: %w", err)
 		}
 		return len(d.states)
 	}
 	return n
 }
 
-// Save persiste el estado pendiente (las difs quedan escritas por lote en
-// cada Ingest; aquí solo el residual — p. ej. una consolidación a la carga
-// tras un flush fallido) y devuelve el primer error acumulado del ciclo.
-// El nombre se conserva por compatibilidad del pipeline (el Save streaming
-// del JSON que reemplaza ya no materializa nada: no hay árbol que serializar).
+// Save persists pending state (the diffs are written in batches during each
+// Ingest; here only the residual remains — e.g. a load-time consolidation
+// after a failed flush) and returns the first error accumulated during the
+// cycle. The name is retained for pipeline compatibility (the streaming Save
+// for the JSON it replaces no longer materializes anything: there is no tree
+// to serialize).
 func (d *DedupStateStore) Save() error {
 	if err := d.flush(); err != nil {
 		return err
@@ -695,39 +702,40 @@ func (d *DedupStateStore) Save() error {
 }
 
 // ---------------------------------------------------------------------------
-// Consolidación FIFO (los caps) — la política EXACTA de v1.5, solo que ahora
-// cada evicción devuelve los ids para el lote de escritura incremental.
+// FIFO consolidation (the caps) — the EXACT v1.5 policy, except each eviction
+// now returns the ids for the incremental write batch.
 
-// consolidate aplica el cap POR FUENTE: mientras len(Usage) > cap, evicta la
-// mitad más vieja (frente del FIFO) sumándola en ConsolidatedKey. Si el
-// orden no cubre todas las entradas (caso anómalo: state fusionado con ids
-// fuera del orden), el remanente se evicta por orden lexicográfico — el cap
-// SIEMPRE se cumple y los totales siguen exactos (la consolidación es
-// asociativa). Devuelve los ids evictados (para el lote de escritura); tras
-// la evicción el mapa y el orden se RECONSTRUYEN (rebuildUsage: delete no
-// devuelve los buckets).
-func (d *DedupStateStore) consolidate(fuente string, st *parse.JSONLSourceState) []string {
-	antes := len(st.Usage)
-	var evictados []string
+// consolidate applies the PER-SOURCE cap: while len(Usage) > cap, evict the
+// oldest half (the FIFO front) by summing it into ConsolidatedKey. If the
+// order does not cover every entry (anomalous case: merged state with ids
+// outside the order), the remainder is evicted in lexicographic order — the
+// cap is ALWAYS satisfied and the totals remain exact (consolidation is
+// associative). It returns the evicted ids (for the write batch); after
+// eviction, the map and order are RECONSTRUCTED (rebuildUsage: delete does not
+// return the buckets).
+func (d *DedupStateStore) consolidate(source string, st *parse.JSONLSourceState) []string {
+	before := len(st.Usage)
+	var evicted []string
 	for len(st.Usage) > d.cap {
-		evict := len(st.Usage) - d.cap/2
-		if evict > len(d.order[fuente]) {
-			evict = len(d.order[fuente])
+		evictCount := len(st.Usage) - d.cap/2
+		if evictCount > len(d.order[source]) {
+			evictCount = len(d.order[source])
 		}
-		if evict <= 0 && len(d.order[fuente]) > 0 {
+		if evictCount <= 0 && len(d.order[source]) > 0 {
 			break
 		}
 		var sum parse.JSONLUsage
-		if len(d.order[fuente]) > 0 {
-			ids := d.order[fuente][:evict]
+		if len(d.order[source]) > 0 {
+			ids := d.order[source][:evictCount]
 			for _, id := range ids {
 				sum = sum.Add(st.Usage[id])
 				delete(st.Usage, id)
-				evictados = append(evictados, id)
+				evicted = append(evicted, id)
 			}
-			d.order[fuente] = d.order[fuente][evict:]
+			d.order[source] = d.order[source][evictCount:]
 		} else {
-			// Remanente sin orden (anómalo): evict determinista por clave.
+			// Remainder without an order (anomalous): deterministic eviction
+			// by key.
 			keys := make([]string, 0, len(st.Usage))
 			for id := range st.Usage {
 				if id != ConsolidatedKey {
@@ -741,47 +749,48 @@ func (d *DedupStateStore) consolidate(fuente string, st *parse.JSONLSourceState)
 				}
 				sum = sum.Add(st.Usage[id])
 				delete(st.Usage, id)
-				evictados = append(evictados, id)
-				d.removeOrder(fuente, id)
+				evicted = append(evicted, id)
+				d.removeOrder(source, id)
 			}
 		}
 		st.Usage[ConsolidatedKey] = st.Usage[ConsolidatedKey].Add(sum)
 	}
-	if evictadas := antes - len(st.Usage); evictadas > 0 {
+	if evictedCount := before - len(st.Usage); evictedCount > 0 {
 		rebuildUsage(st)
-		d.order[fuente] = rebuildOrder(d.order[fuente])
-		return evictados
+		d.order[source] = rebuildOrder(d.order[source])
+		return evicted
 	}
 	return nil
 }
 
-// consolidateHasta consolida UNA fuente hasta un objetivo EXACTO de
-// entradas (una única evicción por el frente del FIFO; los remanentes sin
-// orden se evictan por clave). La usa el cap GLOBAL — el cap por fuente
-// conserva consolidate y su comportamiento testado. Devuelve los ids
-// evictados (0-elementos si ya estaba bajo el objetivo).
-func (d *DedupStateStore) consolidateHasta(fuente string, st *parse.JSONLSourceState, objetivo int) []string {
-	antes := len(st.Usage)
-	if antes <= objetivo {
+// consolidateTo consolidates ONE source down to an EXACT target number of
+// entries (one eviction from the FIFO front; remainders without an order are
+// evicted by key). The GLOBAL cap uses it — the per-source cap retains
+// consolidate and its tested behavior. It returns the evicted ids (an empty
+// slice when already below the target).
+func (d *DedupStateStore) consolidateTo(source string, st *parse.JSONLSourceState, target int) []string {
+	before := len(st.Usage)
+	if before <= target {
 		return nil
 	}
-	var evictados []string
+	var evicted []string
 	var sum parse.JSONLUsage
-	if len(d.order[fuente]) > 0 {
-		evict := antes - objetivo
-		if evict > len(d.order[fuente]) {
-			evict = len(d.order[fuente])
+	if len(d.order[source]) > 0 {
+		evictCount := before - target
+		if evictCount > len(d.order[source]) {
+			evictCount = len(d.order[source])
 		}
-		ids := d.order[fuente][:evict]
+		ids := d.order[source][:evictCount]
 		for _, id := range ids {
 			sum = sum.Add(st.Usage[id])
 			delete(st.Usage, id)
-			evictados = append(evictados, id)
+			evicted = append(evicted, id)
 		}
-		d.order[fuente] = d.order[fuente][evict:]
+		d.order[source] = d.order[source][evictCount:]
 	}
-	// Remanente sin orden (anómalo): evict determinista por clave hasta el
-	// objetivo (el cap SIEMPRE se cumple; la consolidación es asociativa).
+	// Remainder without an order (anomalous): deterministic eviction by key
+	// down to the target (the cap is ALWAYS satisfied; consolidation is
+	// associative).
 	keys := make([]string, 0, len(st.Usage))
 	for id := range st.Usage {
 		if id != ConsolidatedKey {
@@ -790,45 +799,45 @@ func (d *DedupStateStore) consolidateHasta(fuente string, st *parse.JSONLSourceS
 	}
 	sort.Strings(keys)
 	for _, id := range keys {
-		if len(st.Usage) <= objetivo {
+		if len(st.Usage) <= target {
 			break
 		}
 		sum = sum.Add(st.Usage[id])
 		delete(st.Usage, id)
-		evictados = append(evictados, id)
-		d.removeOrder(fuente, id)
+		evicted = append(evicted, id)
+		d.removeOrder(source, id)
 	}
 	st.Usage[ConsolidatedKey] = st.Usage[ConsolidatedKey].Add(sum)
 	rebuildUsage(st)
-	d.order[fuente] = rebuildOrder(d.order[fuente])
-	return evictados
+	d.order[source] = rebuildOrder(d.order[source])
+	return evicted
 }
 
-// dedupHotFloor: ventana caliente mínima que el cap GLOBAL conserva por
-// fuente (los ids MÁS RECIENTES del FIFO). Justificación: las líneas
-// llegan en orden de archivo y la pasada se detiene al final de la última
-// línea completa — el ÚNICO id que puede reaparecer en la pasada siguiente
-// (turno repartido entre pasadas, H1) vive en la cola del orden. 64 cubre
-// con holgura turnos muy largos e ids tocados repetidos; bajo presión del
-// cap el floor baja a la mitad por barrido (enforceTotalCap) hasta el
-// mínimo operativo (2: __consolidated__ + 1 caliente).
+// dedupHotFloor is the minimum hot window that the GLOBAL cap preserves per
+// source (the MOST RECENT FIFO ids). Rationale: lines arrive in file order
+// and the pass stops at the end of the last complete line — the ONLY id that
+// can reappear in the next pass (a turn split across passes, H1) lives at
+// the tail of the order. 64 comfortably covers very long turns and repeatedly
+// touched ids; under cap pressure the floor is halved by sweep
+// (enforceTotalCap) down to the operational minimum (2: __consolidated__ +
+// one hot entry).
 const dedupHotFloor = 64
 
-// rebuildUsage RECONSTRUYE el mapa de usage al tamaño real del contenido:
-// la evicción (delete) no devuelve la memoria de los buckets — el array de
-// buckets conserva la capacidad histórica del mapa (cota 3 de la DECISIÓN
-// del paquete: el factor dominante del residente a escala §9.4).
+// rebuildUsage RECONSTRUCTS the usage map at the actual content size:
+// eviction (delete) does not return the bucket memory — the bucket array
+// retains the map's historical capacity (cap 3 of the package's DECISION:
+// the dominant resident-memory factor at §9.4 scale).
 func rebuildUsage(st *parse.JSONLSourceState) {
-	uso := make(map[string]parse.JSONLUsage, len(st.Usage))
+	usage := make(map[string]parse.JSONLUsage, len(st.Usage))
 	for k, v := range st.Usage {
-		uso[k] = v
+		usage[k] = v
 	}
-	st.Usage = uso
+	st.Usage = usage
 }
 
-// rebuildOrder recorta el backing array del orden tras un evict por el
-// frente (mismo razonamiento que rebuildUsage; los appends posteriores
-// reasignan solos cuando el array recortado se agota).
+// rebuildOrder trims the order's backing array after a front eviction (the
+// same reasoning as rebuildUsage; later appends reallocate by themselves when
+// the trimmed array is exhausted).
 func rebuildOrder(order []string) []string {
 	if len(order) == cap(order) || cap(order)-len(order) < len(order)/4 {
 		return order
@@ -838,65 +847,66 @@ func rebuildOrder(order []string) []string {
 	return out
 }
 
-// removeOrder elimina un id del orden (fallback sin orden).
-func (d *DedupStateStore) removeOrder(fuente, id string) {
-	list := d.order[fuente]
+// removeOrder removes an id from the order (fallback for an entry without an
+// order).
+func (d *DedupStateStore) removeOrder(source, id string) {
+	list := d.order[source]
 	for i, k := range list {
 		if k == id {
-			d.order[fuente] = append(list[:i:i], list[i+1:]...)
+			d.order[source] = append(list[:i:i], list[i+1:]...)
 			return
 		}
 	}
 }
 
 // ---------------------------------------------------------------------------
-// Conversión estado ↔ filas del almacén (§5 v1.5). El CWD JAMÁS viaja (§6.2).
+// State ↔ store-row conversion (§5 v1.5). The CWD NEVER travels (§6.2).
 
-// metaDeEstado construye la fila-meta de una fuente TOCADA (updated_at
-// fresco — es un toque real del ciclo).
-func metaDeEstado(fuente string, st *parse.JSONLSourceState, nextOrd, now int64) store.DedupSourceRow {
+// metaForState constructs the metadata row for a TOUCHED source (fresh
+// updated_at — a real cycle touch).
+func metaForState(source string, st *parse.JSONLSourceState, nextOrd, now int64) store.DedupSourceRow {
 	return store.DedupSourceRow{
-		Fuente: fuente, FirstSeenMS: st.FirstSeenMS, LastSeenMS: st.LastSeenMS,
+		Source: source, FirstSeenMS: st.FirstSeenMS, LastSeenMS: st.LastSeenMS,
 		LastTimestamp: st.LastTimestamp, Model: st.Model, Version: st.Version,
-		SessionID: st.SessionID, SpawnedAgents: spawnedDe(st),
+		SessionID: st.SessionID, SpawnedAgents: spawnedFrom(st),
 		ToolCalls: int64(st.ToolCalls), NextOrd: nextOrd, UpdatedAt: now,
 	}
 }
 
-// metaDeConsolidacion construye la fila-meta de una CONSOLIDACIÓN (la
-// fuente NO fue tocada por el ciclo: updated_at se CONSERVA — la
-// consolidación no altera el orden de actividad del cap global).
-func metaDeConsolidacion(d *DedupStateStore, fuente string, st *parse.JSONLSourceState) store.DedupSourceRow {
+// consolidationMeta constructs the metadata row for a CONSOLIDATION (the
+// source was NOT touched by the cycle: updated_at is PRESERVED — consolidation
+// does not alter the global cap's activity order).
+func consolidationMeta(d *DedupStateStore, source string, st *parse.JSONLSourceState) store.DedupSourceRow {
 	return store.DedupSourceRow{
-		Fuente: fuente, FirstSeenMS: st.FirstSeenMS, LastSeenMS: st.LastSeenMS,
+		Source: source, FirstSeenMS: st.FirstSeenMS, LastSeenMS: st.LastSeenMS,
 		LastTimestamp: st.LastTimestamp, Model: st.Model, Version: st.Version,
-		SessionID: st.SessionID, SpawnedAgents: spawnedDe(st),
-		ToolCalls: int64(st.ToolCalls), NextOrd: d.nextOrd[fuente],
-		UpdatedAt: d.updatedAt[fuente],
+		SessionID: st.SessionID, SpawnedAgents: spawnedFrom(st),
+		ToolCalls: int64(st.ToolCalls), NextOrd: d.nextOrd[source],
+		UpdatedAt: d.updatedAt[source],
 	}
 }
 
-// lotDeConsolidacion construye el lote SIN dif de una consolidación:
-// deletes de los ids evictados + upsert del consolidado con un ord FRESH
-// (sale al final del FIFO, igual que el camino en memoria: tocado va a la
-// cola) + meta con next_ord adelantado.
-func lotDeConsolidacion(fuente string, st *parse.JSONLSourceState, evictados []string, meta store.DedupSourceRow) store.DedupLot {
+// consolidationLot constructs the batch WITHOUT a diff for a consolidation:
+// deletes for the evicted ids + upsert of the consolidated entry with a FRESH
+// ord (it goes to the end of the FIFO, like the in-memory path: a touched id
+// goes to the tail) + metadata with next_ord advanced.
+func consolidationLot(source string, st *parse.JSONLSourceState, evicted []string, meta store.DedupSourceRow) store.DedupLot {
 	ord := meta.NextOrd
 	meta.NextOrd = ord + 1
 	var upserts []store.DedupUsageRow
 	if u, ok := st.Usage[ConsolidatedKey]; ok {
 		upserts = append(upserts, store.DedupUsageRow{
-			Fuente: fuente, ID: ConsolidatedKey,
+			Source: source, ID: ConsolidatedKey,
 			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 			CacheRead: u.CacheReadTokens, CacheCreation: u.CacheCreationTokens,
 			Ord: ord,
 		})
 	}
-	return store.DedupLot{Meta: meta, Upserts: upserts, Deletes: evictados}
+	return store.DedupLot{Meta: meta, Upserts: upserts, Deletes: evicted}
 }
 
-// spawnedDe lista los agentIds sembrados (ordenados, determinista).
-func spawnedDe(st *parse.JSONLSourceState) []string {
+// spawnedFrom lists the seeded agentIds (sorted and deterministic).
+func spawnedFrom(st *parse.JSONLSourceState) []string {
 	if len(st.SpawnedAgents) == 0 {
 		return nil
 	}
@@ -908,45 +918,45 @@ func spawnedDe(st *parse.JSONLSourceState) []string {
 	return out
 }
 
-// rowsDeImport convierte un estado del JSON legado en filas del almacén:
-// el ord sale del orden FIFO persistido; los remanentes sin orden van al
-// final (alfabético, determinista). Devuelve también el next_ord resultante.
-func rowsDeImport(st *parse.JSONLSourceState, orden []string) ([]store.DedupUsageRow, int64) {
-	vistos := map[string]bool{}
+// importRows converts a legacy JSON state into store rows: the ord comes from
+// the persisted FIFO order; remainders without an order go last
+// (alphabetical and deterministic). It also returns the resulting next_ord.
+func importRows(st *parse.JSONLSourceState, order []string) ([]store.DedupUsageRow, int64) {
+	seen := map[string]bool{}
 	var out []store.DedupUsageRow
 	var ord int64
-	filaDe := func(id string) store.DedupUsageRow {
+	rowFor := func(id string) store.DedupUsageRow {
 		u := st.Usage[id]
 		return store.DedupUsageRow{
-			Fuente: st.Fuente, ID: id,
+			Source: st.Fuente, ID: id,
 			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 			CacheRead: u.CacheReadTokens, CacheCreation: u.CacheCreationTokens,
 			Ord: ord,
 		}
 	}
-	for _, id := range orden {
+	for _, id := range order {
 		if _, ok := st.Usage[id]; !ok {
-			continue // id del orden sin fila (JSON dañado a medias): inerte
+			continue // order id without a row (partially corrupt JSON): inert
 		}
-		out = append(out, filaDe(id))
-		vistos[id] = true
+		out = append(out, rowFor(id))
+		seen[id] = true
 		ord++
 	}
-	var sueltos []string
+	var untracked []string
 	for id := range st.Usage {
-		if !vistos[id] {
-			sueltos = append(sueltos, id)
+		if !seen[id] {
+			untracked = append(untracked, id)
 		}
 	}
-	sort.Strings(sueltos)
-	for _, id := range sueltos {
-		out = append(out, filaDe(id))
+	sort.Strings(untracked)
+	for _, id := range untracked {
+		out = append(out, rowFor(id))
 		ord++
 	}
 	return out, ord
 }
 
-func contiene(list []string, id string) bool {
+func listContains(list []string, id string) bool {
 	for _, k := range list {
 		if k == id {
 			return true
@@ -955,6 +965,6 @@ func contiene(list []string, id string) bool {
 	return false
 }
 
-// CapBytesPromedio no aplica: el cap es por ENTRADAS (turnos), no bytes —
-// ver config aggregate.dedup_state_cap (por fuente) y
-// aggregate.dedup_state_total_cap (global a escala Store).
+// The average byte cap does not apply: the cap counts ENTRIES (turns), not
+// bytes — see config aggregate.dedup_state_cap (per source) and
+// aggregate.dedup_state_total_cap (global at Store scale).

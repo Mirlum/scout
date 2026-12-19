@@ -17,7 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestLiveRestauraModoConsolaWindows(t *testing.T) {
+func TestLiveRestoresWindowsConsoleMode(t *testing.T) {
 	// La consola REAL (CONOUT$): go test la tiene cuando corre en un
 	// terminal; bajo un pipe de CI se salta (la secuencia de escapes ya
 	// está cubierta portable y por CI de mac/linux).
@@ -39,12 +39,12 @@ func TestLiveRestauraModoConsolaWindows(t *testing.T) {
 
 	// El camino del --live: guardar → (la sesión en pantalla alterna) →
 	// restaurar con la MISMA función que usa liveScreen.restore tras Ctrl+C.
-	modo, ok := saveConsoleMode(f)
+	mode, ok := saveConsoleMode(f)
 	if !ok {
 		t.Fatal("saveConsoleMode no observó el modo de una consola válida")
 	}
-	if modo != m0 {
-		t.Fatalf("el modo guardado %d no coincide con el real %d", modo, m0)
+	if mode != m0 {
+		t.Fatalf("el modo guardado %d no coincide con el real %d", mode, m0)
 	}
 
 	// Alterar el modo (como lo haría la sesión VT del --live) y devolverlo.

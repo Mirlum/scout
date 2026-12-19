@@ -1,11 +1,11 @@
 //go:build !windows
 
-// Supervisión en POSIX (Encargo 6, req 4): `service status` consulta el
-// mecanismo que `install` ya escribe — Linux: la unidad systemd --user con
-// Restart=on-failure (+ RestartSec); macOS: el LaunchAgent con KeepAlive
-// (SuccessfulExit=false: se relanza solo si el daemon terminó ≠ 0). Otros OS:
-// sondeo no soportado, honesto. La EJECUCIÓN real de systemctl/launchctl
-// queda [A VERIFICAR por CI]; los archivos SÍ se leen aquí.
+// Supervision on POSIX (Task 6, req 4): `service status` queries the
+// mechanism `install` already writes — Linux: the systemd --user unit with
+// Restart=on-failure (+ RestartSec); macOS: the LaunchAgent with KeepAlive
+// (SuccessfulExit=false: relaunches only if the daemon exited ≠ 0). Other OS:
+// probing not supported, honest. The real EXECUTION of systemctl/launchctl
+// remains [TO BE VERIFIED by CI]; the files ARE read here.
 package cli
 
 import (
@@ -23,14 +23,14 @@ func supervisionProbe(taskName string) SupervisionInfo {
 	case "darwin":
 		return probeLaunchAgent()
 	default:
-		return SupervisionInfo{Err: "supervisión no soportada en este OS (" + runtime.GOOS + ")"}
+		return SupervisionInfo{Err: "supervision not supported on this OS (" + runtime.GOOS + ")"}
 	}
 }
 
-// probeSystemdUnit lee la unidad que installLinux escribe (unitPath, sin
-// systemctl): Installed = el archivo existe; Restart = declara
-// Restart=on-failure. El estado enabled lo consulta systemctl SI está
-// disponible (mejor esfuerzo: un fallo no cambia el veredicto).
+// probeSystemdUnit reads the unit installLinux writes (unitPath, without
+// systemctl): Installed = the file exists; Restart = it declares
+// Restart=on-failure. The enabled state is queried with systemctl IF it is
+// available (best effort: a failure does not change the verdict).
 func probeSystemdUnit() SupervisionInfo {
 	unit, err := unitPath()
 	if err != nil {
@@ -38,29 +38,29 @@ func probeSystemdUnit() SupervisionInfo {
 	}
 	b, rerr := os.ReadFile(unit)
 	if rerr != nil {
-		return SupervisionInfo{Sondeada: true, Detail: "sin unidad systemd --user en " + unit + ": sin arranque automático ni reinicio (corre `scout install`)"}
+		return SupervisionInfo{Probed: true, Detail: "no systemd --user unit in " + unit + ": no autostart nor restart (run `scout install`)"}
 	}
 	content := string(b)
 	if !unitHasRestartOnFailure(content) {
-		return SupervisionInfo{Sondeada: true, Installed: true, Detail: "unidad " + unit + " SIN Restart=on-failure: reinstala con `scout install` para que el daemon se relanze solo"}
+		return SupervisionInfo{Probed: true, Installed: true, Detail: "unit " + unit + " WITHOUT Restart=on-failure: reinstall with `scout install` so the daemon relaunches itself"}
 	}
-	detail := "unidad " + unit + " con Restart=on-failure"
+	detail := "unit " + unit + " with Restart=on-failure"
 	if sec := unitRestartSec(content); sec != "" {
-		detail += " (RestartSec=" + sec + ": si el daemon muere, systemd lo relanza)"
+		detail += " (RestartSec=" + sec + ": if the daemon dies, systemd relaunches it)"
 	} else {
-		detail += " (si el daemon muere, systemd lo relanza)"
+		detail += " (if the daemon dies, systemd relaunches it)"
 	}
 	if out, eerr := execSystemctlIsEnabled(); eerr == nil {
 		state := strings.TrimSpace(out)
 		if state != "" && state != "enabled" {
-			detail += " — estado: " + state
+			detail += " — state: " + state
 		}
 	}
-	return SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: detail}
+	return SupervisionInfo{Probed: true, Installed: true, Restart: true, Detail: detail}
 }
 
-// unitHasRestartOnFailure: ¿la [Service] declara Restart=on-failure? (match
-// por línea, tolerante a espacios).
+// unitHasRestartOnFailure: does the [Service] declare Restart=on-failure? (line
+// match, whitespace tolerant).
 func unitHasRestartOnFailure(content string) bool {
 	for _, l := range strings.Split(content, "\n") {
 		f := strings.TrimSpace(l)
@@ -71,7 +71,7 @@ func unitHasRestartOnFailure(content string) bool {
 	return false
 }
 
-// unitRestartSec extrae RestartSec de la unidad ("" si falta).
+// unitRestartSec extracts RestartSec from the unit ("" if missing).
 func unitRestartSec(content string) string {
 	for _, l := range strings.Split(content, "\n") {
 		f := strings.TrimSpace(l)
@@ -84,33 +84,33 @@ func unitRestartSec(content string) string {
 	return ""
 }
 
-// execSystemctlIsEnabled consulta el estado enabled de la unidad (mejor
-// esfuerzo: un fallo de systemctl no cambia el veredicto del archivo).
+// execSystemctlIsEnabled queries the unit's enabled state (best
+// effort: a systemctl failure does not change the file's verdict).
 func execSystemctlIsEnabled() (string, error) {
 	out, err := exec.Command("systemctl", "--user", "is-enabled", "scout").CombinedOutput()
 	return string(out), err
 }
 
-// probeLaunchAgent lee el plist que installDarwin escribe (plistPath): con
-// KeepAlive y la semántica de reinicio al fallar (SuccessfulExit=false).
+// probeLaunchAgent reads the plist installDarwin writes (plistPath): with
+// KeepAlive and restart-on-failure semantics (SuccessfulExit=false).
 func probeLaunchAgent() SupervisionInfo {
 	plist, err := plistPath()
 	if err != nil {
 		return SupervisionInfo{Err: err.Error()}
 	}
 	if _, rerr := os.Stat(plist); rerr != nil {
-		return SupervisionInfo{Sondeada: true, Detail: "sin LaunchAgent en " + filepath.Dir(plist) + ": sin arranque automático ni reinicio (corre `scout install`)"}
+		return SupervisionInfo{Probed: true, Detail: "no LaunchAgent in " + filepath.Dir(plist) + ": no autostart nor restart (run `scout install`)"}
 	}
 	b, rerr := os.ReadFile(plist)
 	if rerr != nil {
-		return SupervisionInfo{Installed: true, Detail: "plist " + plist + " presente (no legible: " + rerr.Error() + ")"}
+		return SupervisionInfo{Installed: true, Detail: "plist " + plist + " present (unreadable: " + rerr.Error() + ")"}
 	}
 	content := string(b)
 	if !strings.Contains(content, "<key>KeepAlive</key>") {
-		return SupervisionInfo{Sondeada: true, Installed: true, Detail: "plist " + plist + " SIN KeepAlive: reinstala con `scout install` para que el daemon se relanze solo"}
+		return SupervisionInfo{Probed: true, Installed: true, Detail: "plist " + plist + " WITHOUT KeepAlive: reinstall with `scout install` so the daemon relaunches itself"}
 	}
 	if !strings.Contains(content, "<key>SuccessfulExit</key><false/>") {
-		return SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: "plist " + plist + " con KeepAlive total (repite también salidas limpias) — reinstala con `scout install` para la semántica de reinicio al fallar"}
+		return SupervisionInfo{Probed: true, Installed: true, Restart: true, Detail: "plist " + plist + " with total KeepAlive (also repeats clean exits) — reinstall with `scout install` for the restart-on-failure semantics"}
 	}
-	return SupervisionInfo{Sondeada: true, Installed: true, Restart: true, Detail: "plist " + plist + " con KeepAlive (SuccessfulExit=false: si el daemon muere, launchd lo relanza)"}
+	return SupervisionInfo{Probed: true, Installed: true, Restart: true, Detail: "plist " + plist + " with KeepAlive (SuccessfulExit=false: if the daemon dies, launchd relaunches it)"}
 }

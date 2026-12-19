@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// TestFileIDPorPlataforma: el file-id/inodo de cursors.inode (§5, H5/R13) es
-// estable y no vacío en POSIX (inodo) y en Windows (file-id NTFS vía
-// GetFileInformationByHandle — [A VERIFICAR] del paso 3, cerrado en el paso 4
-// con verificación local en el host Windows; CI re-verifica por plataforma).
+// TestFileIDPorPlataforma: the cursors.inode file-id/inode (§5, H5/R13) is
+// stable and non-empty on POSIX (inode) and Windows (NTFS file-id via
+// GetFileInformationByHandle — [TO VERIFY] from step 3, closed in step 4
+// with local verification on the Windows host; CI re-verifies per platform).
 func TestFileIDPorPlataforma(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl")
@@ -19,22 +19,22 @@ func TestFileIDPorPlataforma(t *testing.T) {
 	}
 	id1 := jsonlFileID(p)
 	if id1 == "" {
-		t.Fatalf("file-id vacío en %s (el inodo/file-id debe estar disponible)", runtime.GOOS)
+		t.Fatalf("empty file-id on %s (the inode/file-id must be available)", runtime.GOOS)
 	}
 	id2 := jsonlFileID(p)
 	if id1 != id2 {
-		t.Fatalf("file-id inestable: %q vs %q", id1, id2)
+		t.Fatalf("unstable file-id: %q vs %q", id1, id2)
 	}
-	// Dos archivos distintos → ids distintos (identifica el archivo).
+	// Two different files → different ids (identifies the file).
 	p2 := filepath.Join(dir, "b2c3d4e5-f6a7-4b2c-9d3e-4f5a6b7c8d9e.jsonl")
 	if err := os.WriteFile(p2, []byte("{\"type\":\"user\"}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if id1 == jsonlFileID(p2) {
-		t.Fatalf("dos archivos comparten file-id %q (colisión)", id1)
+		t.Fatalf("two files share file-id %q (collision)", id1)
 	}
-	// Inexistente → "" (best-effort; el cursor por offset sigue válido).
+	// Nonexistent → "" (best-effort; the offset cursor remains valid).
 	if id := jsonlFileID(filepath.Join(dir, "no-existe.jsonl")); id != "" {
-		t.Fatalf("archivo inexistente produjo file-id %q", id)
+		t.Fatalf("nonexistent file produced file-id %q", id)
 	}
 }

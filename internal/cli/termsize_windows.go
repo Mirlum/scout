@@ -2,11 +2,11 @@
 
 package cli
 
-// Tamaño de la consola (Encargo 8, req 2): GetConsoleScreenBufferInfo de
-// x/sys/windows — dependencia YA transitiva del proyecto (color_windows.go,
-// live_screen_windows.go); el ancho/alto que cuenta es el de la VENTANA
-// visible (srWindow), no el del búfer de pantalla completo (el frame se
-// pinta contra lo que el usuario ve).
+// Console size (Task 8, req 2): GetConsoleScreenBufferInfo from
+// x/sys/windows — a dependency ALREADY transitive to the project (color_windows.go,
+// live_screen_windows.go); the width/height that counts is that of the VISIBLE
+// WINDOW (srWindow), not the full screen buffer's (the frame is
+// painted against what the user sees).
 
 import (
 	"os"
@@ -14,10 +14,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// terminalSize devuelve (ancho, alto) de la ventana visible de la consola.
-// ok = false si el handle no es consola (stdout redirigido) o la llamada
-// falla — el caller aplica sus defaults (120×24 del encargo).
-func terminalSize(f *os.File) (ancho, alto int, ok bool) {
+// terminalSize returns (width, height) of the visible window of the console.
+// ok = false if the handle is not a console (stdout redirected) or the call
+// fails — the caller applies its defaults (120×24 from the task).
+func terminalSize(f *os.File) (width, height int, ok bool) {
 	var csbi windows.ConsoleScreenBufferInfo
 	if err := windows.GetConsoleScreenBufferInfo(windows.Handle(f.Fd()), &csbi); err != nil {
 		return 0, 0, false

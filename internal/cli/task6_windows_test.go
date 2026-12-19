@@ -46,7 +46,7 @@ func TestParseRestartOnFailureXML(t *testing.T) {
 // TestSupervisionProbeSobreTareaDeTest: tras aplicar la vía XML de install
 // (patchSupervisionXML + re-registro schtasks /XML) a la tarea de test, el
 // sondeo de `service status` reporta instalada + reinicio.
-func TestSupervisionProbeSobreTareaDeTest(t *testing.T) {
+func TestSupervisionProbeOnTestTask(t *testing.T) {
 	if testing.Short() {
 		t.Skip("usa la tarea programada real del Programador: corto")
 	}
@@ -62,7 +62,7 @@ func TestSupervisionProbeSobreTareaDeTest(t *testing.T) {
 	if !sup.Installed || !sup.Restart {
 		t.Fatalf("supervisionProbe sobre la tarea de test = %+v (want Installed+Restart)", sup)
 	}
-	if !strings.Contains(sup.Detail, "reinicio automático") {
+	if !strings.Contains(sup.Detail, "automatic restart") {
 		t.Fatalf("detail sin el comportamiento: %+v", sup)
 	}
 	// La definición quedó con el repaso y SIN tope de 72 h (parche aplicado).
@@ -81,7 +81,7 @@ func TestSupervisionProbeSobreTareaDeTest(t *testing.T) {
 // fixtureXMLTarea es la definición XML de la tarea de install (el LogonTrigger
 // es el de la tarea real). mip es el valor de MultipleInstancesPolicy que
 // trae preexistente (IgnoreNew tras install, Parallel en un XML ajeno).
-func fixtureXMLTarea(mip string) string {
+func fixtureXMLTask(mip string) string {
 	return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Principals>
@@ -131,7 +131,7 @@ func fixtureXMLTarea(mip string) string {
 // tarea aplica TODAS las piezas de supervisión, es idempotente y funciona
 // sobre un LogonTrigger (el de la tarea real de install).
 func TestPatchSupervisionXML(t *testing.T) {
-	fixture := fixtureXMLTarea("IgnoreNew")
+	fixture := fixtureXMLTask("IgnoreNew")
 	got := patchSupervisionXML(fixture)
 	for _, want := range []string{
 		"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
@@ -160,7 +160,7 @@ func TestPatchSupervisionXML(t *testing.T) {
 // rompe C2) se fuerza a IgnoreNew, par del reemplazo de ExecutionTimeLimit.
 // Idempotente también sobre el resultado.
 func TestPatchSupervisionXMLParallel(t *testing.T) {
-	fixture := fixtureXMLTarea("Parallel")
+	fixture := fixtureXMLTask("Parallel")
 	got := patchSupervisionXML(fixture)
 	if strings.Contains(got, "Parallel") {
 		t.Fatalf("MultipleInstancesPolicy Parallel quedó (rompe C2 — el repaso crearía segundas instancias):\n%s", got)
@@ -173,18 +173,18 @@ func TestPatchSupervisionXMLParallel(t *testing.T) {
 		t.Fatalf("patchSupervisionXML NO es idempotente sobre el XML Parallel→IgnoreNew:\n--- 2ª pasada ---\n%s", got2)
 	}
 	// Y un XML SIN el elemento sigue insertándolo (camino original).
-	fixtureSin := strings.Replace(fixtureXMLTarea("IgnoreNew"),
+	fixtureWithout := strings.Replace(fixtureXMLTask("IgnoreNew"),
 		"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    ", "", 1)
-	gotSin := patchSupervisionXML(fixtureSin)
-	if !strings.Contains(gotSin, "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>") {
-		t.Fatalf("el parche no insertó MultipleInstancesPolicy en un XML sin el elemento:\n%s", gotSin)
+	gotWithout := patchSupervisionXML(fixtureWithout)
+	if !strings.Contains(gotWithout, "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>") {
+		t.Fatalf("el parche no insertó MultipleInstancesPolicy en un XML sin el elemento:\n%s", gotWithout)
 	}
 }
 
 // TestCicloReinicioTareaWindows (aceptación Encargo 6): la tarea de test con
 // la supervisión REAL que install aplica (applySupervisionXML: repaso por
 // repetición + RestartOnFailure) REINICIA el proceso muerto.
-func TestCicloReinicioTareaWindows(t *testing.T) {
+func TestTaskRestartCycleWindows(t *testing.T) {
 	if testing.Short() {
 		t.Skip("espera el repaso de repetición real (≥ 1 min del Programador): corto")
 	}
@@ -223,11 +223,11 @@ func TestCicloReinicioTareaWindows(t *testing.T) {
 	if out, err2 := exec.Command("schtasks", "/Run", "/TN", taskName).CombinedOutput(); err2 != nil {
 		t.Fatalf("schtasks /Run: %v: %s", err2, truncate(string(out), 200))
 	}
-	pid1 := esperarSleeperPID(t, pidfile, 30*time.Second, 0)
+	pid1 := waitForSleeperPID(t, pidfile, 30*time.Second, 0)
 	if pid1 <= 0 {
 		t.Fatal("la tarea no arrancó el sleeper (sin PID en el pidfile)")
 	}
-	exe1 := exeDelSleeper(t, pidfile, pid1)
+	exe1 := sleeperExe(t, pidfile, pid1)
 	t.Logf("sleeper arrancado: pid=%d exe=%s", pid1, exe1)
 
 	// MUERTE ABRUPTA (equivalente a kill -9): taskkill /F.
@@ -241,21 +241,21 @@ func TestCicloReinicioTareaWindows(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Minute)
 	var pid2 int
 	for time.Now().Before(deadline) {
-		pid2 = ultimoSleeperPID(t, pidfile)
+		pid2 = latestSleeperPID(t, pidfile)
 		if pid2 > 0 && pid2 != pid1 {
 			break
 		}
 		time.Sleep(2 * time.Second)
 	}
 	if pid2 <= 0 || pid2 == pid1 {
-		t.Fatalf("la supervisión NO relanzó el sleeper en 3 min (pid1=%d, pidfile=%q — tarea %q)", pid1, leeArchivo(t, pidfile), taskName)
+		t.Fatalf("la supervisión NO relanzó el sleeper en 3 min (pid1=%d, pidfile=%q — tarea %q)", pid1, readFile(t, pidfile), taskName)
 	}
-	exe2 := exeDelSleeper(t, pidfile, pid2)
+	exe2 := sleeperExe(t, pidfile, pid2)
 	if exe2 != exe1 {
 		t.Fatalf("el relanzado corre OTRO exe: pid1 exe=%s pid2 exe=%s", exe1, exe2)
 	}
 	// Vivo de verdad (no un PID huérfano del pidfile).
-	if vivo, _ := gopsprocess.PidExists(int32(pid2)); !vivo {
+	if alive, _ := gopsprocess.PidExists(int32(pid2)); !alive {
 		t.Fatalf("pid2=%d no está vivo", pid2)
 	}
 	t.Logf("REINICIO VERIFICADO: pid %d (muerto) → pid %d del mismo exe vivo (repaso de repetición 1 min)", pid1, pid2)
@@ -345,11 +345,11 @@ func fmtInt(n int) string {
 }
 
 // esperarSleeperPID espera a que el pidfile tenga UN pid distinto de previo.
-func esperarSleeperPID(t *testing.T, pidfile string, timeout time.Duration, previo int) int {
+func waitForSleeperPID(t *testing.T, pidfile string, timeout time.Duration, previous int) int {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if p := ultimoSleeperPID(t, pidfile); p > 0 && p != previo {
+		if p := latestSleeperPID(t, pidfile); p > 0 && p != previous {
 			return p
 		}
 		time.Sleep(300 * time.Millisecond)
@@ -359,7 +359,7 @@ func esperarSleeperPID(t *testing.T, pidfile string, timeout time.Duration, prev
 
 // ultimoSleeperPID lee el ÚLTIMO "PID <n> EXE <ruta>" del pidfile (el
 // sleeper reescribe por arranque; con reinicios acumulados queda el último).
-func ultimoSleeperPID(t *testing.T, pidfile string) int {
+func latestSleeperPID(t *testing.T, pidfile string) int {
 	t.Helper()
 	b, err := os.ReadFile(pidfile)
 	if err != nil {
@@ -370,7 +370,7 @@ func ultimoSleeperPID(t *testing.T, pidfile string) int {
 		line = strings.TrimSpace(line)
 		if v, ok := strings.CutPrefix(line, "PID "); ok {
 			if n, _, _ := strings.Cut(v, " "); n != "" {
-				fmtSscanInt(&last, n)
+				fmtScanInt(&last, n)
 			}
 		}
 	}
@@ -378,7 +378,7 @@ func ultimoSleeperPID(t *testing.T, pidfile string) int {
 }
 
 // leeArchivo best-effort para el mensaje de fallo.
-func leeArchivo(t *testing.T, path string) string {
+func readFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -390,7 +390,7 @@ func leeArchivo(t *testing.T, path string) string {
 // exeDelSleeper lee el exe registrado en el pidfile para UN pid (el sleeper
 // escribe "PID <n> EXE <ruta>" en cada arranque — la verificación del
 // "mismo exe" vive en el pidfile, sin sondear al proceso).
-func exeDelSleeper(t *testing.T, pidfile string, pid int) string {
+func sleeperExe(t *testing.T, pidfile string, pid int) string {
 	t.Helper()
 	b, err := os.ReadFile(pidfile)
 	if err != nil {
@@ -405,7 +405,7 @@ func exeDelSleeper(t *testing.T, pidfile string, pid int) string {
 			continue
 		}
 		var p int
-		fmtSscanInt(&p, pTxt)
+		fmtScanInt(&p, pTxt)
 		if p == pid {
 			_, exe, ok := strings.Cut(strings.TrimSpace(rest), "EXE ")
 			if ok {
@@ -413,12 +413,12 @@ func exeDelSleeper(t *testing.T, pidfile string, pid int) string {
 			}
 		}
 	}
-	t.Fatalf("pid %d sin línea EXE en %q", pid, leeArchivo(t, pidfile))
+	t.Fatalf("pid %d sin línea EXE en %q", pid, readFile(t, pidfile))
 	return ""
 }
 
 // fmtSscanInt: Atoi sin importar strconv aquí (helper mínimo).
-func fmtSscanInt(dst *int, s string) {
+func fmtScanInt(dst *int, s string) {
 	*dst = 0
 	neg := strings.HasPrefix(s, "-")
 	s = strings.TrimPrefix(s, "-")

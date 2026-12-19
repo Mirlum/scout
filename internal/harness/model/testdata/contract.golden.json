@@ -11,7 +11,7 @@
     "UNKNOWN"
   ],
   "sample_ejemplo": {
-    "agent_id": "claude-code:\u003cfuente-segura\u003e:\u003cid-nativo\u003e",
+    "agent_id": "claude-code:\u003csafe-source\u003e:\u003cnative-id\u003e",
     "ts": 1764806400000,
     "model": "claude-sonnet-4-5",
     "estado": "OK",
@@ -23,7 +23,7 @@
       }
     }
   },
-  "severidad": "OK(0) \u003c WARNING(1) \u003c CRITICAL(2); UNKNOWN(-1) se cuenta aparte (max_estado, §5)",
+  "severidad": "OK(0) \u003c WARNING(1) \u003c CRITICAL(2); UNKNOWN(-1) is counted separately (max_estado, §5)",
   "severities": {
     "CRITICAL": 2,
     "OK": 0,

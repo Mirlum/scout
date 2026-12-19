@@ -1,6 +1,6 @@
-// Tests de la normalización de rutas para claves (Encargo 7, I5): dos
-// variantes de la MISMA ruta producen la MISMA clave hasheable; rutas
-// distintas nunca colapsan.
+// Tests for path normalization for keys (Assignment 7, I5): two
+// variants of the SAME path produce the SAME hashable key; different
+// paths never collapse.
 package winpath
 
 import (
@@ -12,9 +12,9 @@ import (
 
 func TestNormalizeVariantesMismaRuta(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		// En POSIX el caso ES significativo: solo el separador se canonicaliza.
+		// On POSIX case IS significant: only the separator is canonicalized.
 		if got, want := Normalize(`C:\Users\Casa\Documents\Terapp`), `C:/Users/Casa/Documents/Terapp`; got != want {
-			t.Fatalf("Normalize posix = %q, want %q (solo ToSlash)", got, want)
+			t.Fatalf("Normalize posix = %q, want %q (ToSlash only)", got, want)
 		}
 		return
 	}
@@ -29,34 +29,34 @@ func TestNormalizeVariantesMismaRuta(t *testing.T) {
 			t.Errorf("Normalize(%q) = %q, want %q", c[0], got, c[1])
 		}
 	}
-	// Todas las variantes convergen en LA MISMA clave de entrada.
+	// All variants converge on THE SAME input key.
 	salidas := map[string]bool{}
 	for _, c := range casos {
 		salidas[Normalize(c[0])] = true
 	}
 	if len(salidas) != 1 {
-		t.Fatalf("variantes de la misma ruta → %d claves distintas: %v", len(salidas), salidas)
+		t.Fatalf("variants of the same path → %d distinct keys: %v", len(salidas), salidas)
 	}
 }
 
 func TestNormalizeFormasCortas83(t *testing.T) {
 	if runtime.GOOS != "windows" {
-		t.Skip("8.3 es de Windows")
+		t.Skip("§8.3 is Windows-only")
 	}
-	// Componente corto real: el TEMP del runner suele tener uno; si no hay,
-	// la ruta inexistente con ~ no expande y la entrada queda estable.
+	// Actual short component: the runner's TEMP usually has one; if not,
+	// the nonexistent path with ~ does not expand and the input remains stable.
 	corto := filepath.Join(`C:\PROGRA~1`, "x")
 	largo := Normalize(corto)
 	if strings.Contains(largo, "~") {
-		// Sin expansión (no existe o 8.3 deshabilitado): el resultado sigue
-		// siendo canónico (ToSlash + case-fold) — la clave es ESTABLE.
+		// No expansion (does not exist or 8.3 is disabled): the result is still
+		// canonical (ToSlash + case-fold) — the key is STABLE.
 		if largo != "c:/progra~1/x" {
-			t.Fatalf("Normalize sin expansión = %q, want c:/progra~1/x", largo)
+			t.Fatalf("Normalize without expansion = %q, want c:/progra~1/x", largo)
 		}
 		return
 	}
 	if strings.Contains(strings.ToLower(largo), "progra~1") {
-		t.Fatalf("la forma corta sobrevivió: %q", largo)
+		t.Fatalf("the short form survived: %q", largo)
 	}
 }
 
@@ -64,7 +64,7 @@ func TestNormalizeDistintasRutasNoColapsan(t *testing.T) {
 	a := Normalize(`C:\Users\Casa\Documents\Terapp`)
 	b := Normalize(`C:\Users\Casa\Documents\Managent`)
 	if a == b {
-		t.Fatalf("rutas distintas colapsaron a la misma clave: %q", a)
+		t.Fatalf("distinct paths collapsed to the same key: %q", a)
 	}
 	if got := Normalize(""); got != "" {
 		t.Fatalf("Normalize(\"\") = %q, want \"\"", got)

@@ -49,7 +49,7 @@ func fakeUserPathStore(t *testing.T) *fakeUserPath {
 
 // TestInstallUninstallIdempotenteWindows: install ×2 (binario+PATH, sin
 // tarea) → uninstall ×2 (segunda = "nada que desinstalar", exit 0).
-func TestInstallUninstallIdempotenteWindows(t *testing.T) {
+func TestInstallUninstallIdempotentWindows(t *testing.T) {
 	isolateInstallEnv(t)
 	fakeUserPathStore(t)
 	fakeSourceBinary(t)
@@ -66,7 +66,7 @@ func TestInstallUninstallIdempotenteWindows(t *testing.T) {
 	if !fileExists(dest) {
 		t.Fatalf("el binario no quedó copiado en %s", dest)
 	}
-	if s := stepNamed(steps, "PATH de usuario"); s == nil || !strings.Contains(s.Detail, "añadida al PATH de USUARIO") {
+	if s := stepNamed(steps, "user PATH"); s == nil || !strings.Contains(s.Detail, "added to the USER PATH") {
 		t.Fatalf("PATH: %+v", s)
 	}
 
@@ -75,10 +75,10 @@ func TestInstallUninstallIdempotenteWindows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install idempotente: %v\n%s", err, renderStepsString(steps2))
 	}
-	if s := stepNamed(steps2, "binario"); s == nil || !strings.Contains(s.Detail, "sin cambios") && !strings.Contains(s.Detail, "YA ES") {
+	if s := stepNamed(steps2, "binary"); s == nil || !strings.Contains(s.Detail, "no changes") && !strings.Contains(s.Detail, "already installed") {
 		t.Fatalf("binario idempotente: %+v", s)
 	}
-	if s := stepNamed(steps2, "PATH de usuario"); s == nil || !strings.Contains(s.Detail, "ya está") {
+	if s := stepNamed(steps2, "user PATH"); s == nil || !strings.Contains(s.Detail, "already") {
 		t.Fatalf("PATH idempotente: %+v", s)
 	}
 
@@ -99,7 +99,7 @@ func TestInstallUninstallIdempotenteWindows(t *testing.T) {
 	if fileExists(filepath.Dir(dest)) {
 		t.Fatal("la carpeta scout-bin (vacía) debió borrarse")
 	}
-	if s := stepNamed(steps3, "datos"); s == nil || !strings.Contains(s.Detail, "CONSERVADOS") {
+	if s := stepNamed(steps3, "data"); s == nil || !strings.Contains(s.Detail, "KEPT") {
 		t.Fatalf("datos: %+v", s)
 	}
 	if _, serr := os.Stat(ps.Datadir); !os.IsNotExist(serr) {
@@ -112,14 +112,14 @@ func TestInstallUninstallIdempotenteWindows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uninstall idempotente debe salir 0: %v\n%s", err, renderStepsString(steps4))
 	}
-	if s := stepNamed(steps4, "instalación"); s == nil || !strings.Contains(s.Detail, "nada que desinstalar") {
+	if s := stepNamed(steps4, "install"); s == nil || !strings.Contains(s.Detail, "nothing to uninstall") {
 		t.Fatalf("mensaje idempotente: %+v", s)
 	}
 }
 
 // TestUninstallPATHSoloEsaEntrada (mutación-reversión): uninstall restaura el
 // PATH de usuario quitando SOLO el entry del binario.
-func TestUninstallPATHSoloEsaEntrada(t *testing.T) {
+func TestUninstallPATHOnlyThatEntry(t *testing.T) {
 	isolateInstallEnv(t)
 	st := fakeUserPathStore(t)
 	fakeSourceBinary(t)
@@ -148,7 +148,7 @@ func TestUninstallPATHSoloEsaEntrada(t *testing.T) {
 // TestInstallBinarioEnUsoMensajeClaro: instalar un binario DISTINTO sobre
 // scout-bin/scout.exe en ejecución (simulado con el exe del propio
 // test corriendo desde ahí) → error claro §1.4.
-func TestInstallBinarioEnUsoMensajeClaro(t *testing.T) {
+func TestInstallBinaryInUseClearMessage(t *testing.T) {
 	isolateInstallEnv(t)
 	fakeUserPathStore(t)
 	taskName := testTaskName(t)
@@ -167,7 +167,7 @@ func TestInstallBinarioEnUsoMensajeClaro(t *testing.T) {
 	if err != nil {
 		t.Fatalf("correr install DESDE el binario instalado debe ser idempotente (§1.4), got: %v", err)
 	}
-	if s := stepNamed(steps, "binario"); s == nil || !strings.Contains(s.Detail, "YA ES") {
+	if s := stepNamed(steps, "binary"); s == nil || !strings.Contains(s.Detail, "nothing to copy") {
 		t.Fatalf("binario ya instalado aquí: %+v", s)
 	}
 	selfExePath = prev
@@ -201,7 +201,7 @@ func cleanupTestTask(t *testing.T, taskName string) {
 // nombre ÚNICO (jamás la tarea real `scout`). schtasks /SC ONLOGON se
 // deniega a usuario estándar en algunos hosts → fallback
 // Register-ScheduledTask (sin elevación); si ambos fallan → Skip.
-func TestTareaProgramadaCicloWindows(t *testing.T) {
+func TestScheduledTaskCycleWindows(t *testing.T) {
 	isolateInstallEnv(t)
 	fakeUserPathStore(t)
 	fakeSourceBinary(t)
@@ -212,7 +212,7 @@ func TestTareaProgramadaCicloWindows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v\n%s", err, renderStepsString(steps))
 	}
-	ts := stepNamed(steps, "tarea programada")
+	ts := stepNamed(steps, "scheduled task")
 	if ts == nil {
 		t.Fatalf("sin paso de tarea:\n%s", renderStepsString(steps))
 	}
@@ -228,7 +228,7 @@ func TestTareaProgramadaCicloWindows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-install: %v", err)
 	}
-	if s := stepNamed(steps2, "tarea programada"); s == nil || s.State == CheckFAIL || !strings.Contains(s.Detail, "ya existía") {
+	if s := stepNamed(steps2, "scheduled task"); s == nil || s.State == CheckFAIL || !strings.Contains(s.Detail, "already existed") {
 		t.Fatalf("recreación idempotente: %+v", s)
 	}
 
@@ -248,7 +248,7 @@ func TestTareaProgramadaCicloWindows(t *testing.T) {
 // de test) → el daemon toma el lock (C2) → doctor del binario real →
 // uninstall detiene el daemon (validación del poseedor) y limpia todo menos
 // los datos.
-func TestInstallFlujoIntegradoWindows(t *testing.T) {
+func TestInstallIntegratedFlowWindows(t *testing.T) {
 	if testing.Short() {
 		t.Skip("flujo integrado: corto")
 	}
@@ -391,5 +391,5 @@ func TestContractVersionInstallRealPathWindows(t *testing.T) {
 			t.Fatalf("install --json: %v", err)
 		}
 	})
-	cvExige(t, "install --json (ruta real)", out)
+	cvRequires(t, "install --json (ruta real)", out)
 }

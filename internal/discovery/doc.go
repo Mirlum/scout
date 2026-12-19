@@ -1,5 +1,5 @@
-// Package discovery detecta harnesses instalados y agentes corriendo: roots de
-// manifiesto por OS (§2.0-§2.3) + muestreo lento de procesos con gopsutil como
-// corroboración (D3, D4: la liveness primaria es la actividad en disco).
+// Package discovery detects installed harnesses and running agents: manifest
+// roots per OS (§2.0-§2.3) + slow process sampling with gopsutil as
+// corroboration (D3, D4: primary liveness is on-disk activity).
 // Scaffold: stub.
 package discovery

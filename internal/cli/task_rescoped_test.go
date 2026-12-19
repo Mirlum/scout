@@ -39,12 +39,12 @@ import (
 )
 
 const (
-	kill9Slugs            = 10
-	kill9SesionesPorSlug  = 20
-	kill9Lineas           = 2000
-	kill9MuestrasTotales  = kill9Slugs * kill9SesionesPorSlug
-	kill9EsperaMaxima     = 90 * time.Second
-	kill9IntervaloPolling = 20 * time.Millisecond
+	kill9SlugCount       = 10
+	kill9SessionsPerSlug = 20
+	kill9Rows            = 2000
+	kill9TotalSamples    = kill9SlugCount * kill9SessionsPerSlug
+	kill9MaxWait         = 90 * time.Second
+	kill9PollInterval    = 20 * time.Millisecond
 )
 
 // homeKill9 resuelve el home sintético y el datadir del binario real con las
@@ -83,21 +83,21 @@ func homeKill9(t *testing.T) (home, datadir string, env []string) {
 // el primer ciclo tarde varios targets, suficientemente pequeño para que el
 // test completo (2 barridos + 1 reanudación) sea rápido. Idéntico byte a
 // byte entre corridas (mismos ids/timestamps): la comparación es válida.
-func generarArbolKill9(t *testing.T, home string) {
+func generateKill9Tree(t *testing.T, home string) {
 	t.Helper()
 	root := filepath.Join(home, ".claude", "projects")
-	for s := 0; s < kill9Slugs; s++ {
+	for s := 0; s < kill9SlugCount; s++ {
 		slug := fmt.Sprintf("-Users-dev-kill9-%02d", s)
 		dir := filepath.Join(root, slug)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for j := 0; j < kill9SesionesPorSlug; j++ {
-			n := s*kill9SesionesPorSlug + j
+		for j := 0; j < kill9SessionsPerSlug; j++ {
+			n := s*kill9SessionsPerSlug + j
 			uuid := fmt.Sprintf("%08x-0000-4000-8000-%012x", n+1, n+1)
 			cwd := fmt.Sprintf("C:/Users/dev/kill9-%02d", s)
 			var b strings.Builder
-			for k := 0; k < kill9Lineas; k++ {
+			for k := 0; k < kill9Rows; k++ {
 				ts := fmt.Sprintf("2026-12-04T%02d:%02d:%02d.000Z", (k/3600)%24, (k/60)%60, k%60)
 				if k%2 == 0 {
 					fmt.Fprintf(&b, `{"type":"assistant","sessionId":%q,"isSidechain":false,"cwd":%q,"timestamp":%q,`+
@@ -118,7 +118,7 @@ func generarArbolKill9(t *testing.T, home string) {
 	}
 }
 
-func ejecutarOnceKill9(t *testing.T, bin, datadir string, env []string) {
+func runKill9Once(t *testing.T, bin, datadir string, env []string) {
 	t.Helper()
 	cmd := exec.Command(bin, "watch", "--once")
 	cmd.Env = env
@@ -134,17 +134,17 @@ func ejecutarOnceKill9(t *testing.T, bin, datadir string, env []string) {
 // normalizados (se descarta el prefijo hasheado con la clave LOCAL del
 // datadir — dos homes tienen claves distintas, el rel es el mismo) y los
 // agregados por agente del rollup y de las muestras.
-type estadoKill9 struct {
-	Agentes         []string
+type kill9State struct {
+	Agents          []string
 	Cursors         map[string]string // rel de fuente → cursor
-	RollupPorAgente map[string][3]int64
-	UltimaTokens    map[string]int64 // tokens (acumulado de sesión) de la ÚLTIMA muestra por agente
-	MuestrasPorAg   map[string]int64
-	Muestras        int64
-	Duplicados      int64
+	RollupPerAgent  map[string][3]int64
+	LastTokens      map[string]int64 // tokens (acumulado de sesión) de la ÚLTIMA muestra por agente
+	SamplesPerAgent map[string]int64
+	Samples         int64
+	Duplicates      int64
 }
 
-func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
+func readKill9State(t *testing.T, buffer string) kill9State {
 	t.Helper()
 	// Abrir en modo writer (no readonly): tras un cierre abrupto (kill -9)
 	// SQLite puede dejar un journal huérfano que solo se recupera al abrir en
@@ -154,11 +154,11 @@ func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 		t.Fatalf("abriendo buffer %s: %v", buffer, err)
 	}
 	defer st.Close()
-	e := estadoKill9{
+	e := kill9State{
 		Cursors:         map[string]string{},
-		RollupPorAgente: map[string][3]int64{},
-		UltimaTokens:    map[string]int64{},
-		MuestrasPorAg:   map[string]int64{},
+		RollupPerAgent:  map[string][3]int64{},
+		LastTokens:      map[string]int64{},
+		SamplesPerAgent: map[string]int64{},
 	}
 
 	rows, err := st.DB().Query(`SELECT agent_id FROM agents ORDER BY agent_id`)
@@ -170,7 +170,7 @@ func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 		if err := rows.Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		e.Agentes = append(e.Agentes, id)
+		e.Agents = append(e.Agents, id)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -182,14 +182,14 @@ func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 		t.Fatal(err)
 	}
 	for rows.Next() {
-		var fuente, cursor string
-		if err := rows.Scan(&fuente, &cursor); err != nil {
+		var source, cursor string
+		if err := rows.Scan(&source, &cursor); err != nil {
 			t.Fatal(err)
 		}
 		// fuente = "<hash(slug)>/<rel>": el rel es comparable entre homes.
-		rel := fuente
-		if i := strings.IndexByte(fuente, '/'); i >= 0 {
-			rel = fuente[i+1:]
+		rel := source
+		if i := strings.IndexByte(source, '/'); i >= 0 {
+			rel = source[i+1:]
 		}
 		e.Cursors[rel] = cursor
 	}
@@ -209,7 +209,7 @@ func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 		if err := rows.Scan(&id, &v[0], &v[1], &v[2]); err != nil {
 			t.Fatal(err)
 		}
-		e.RollupPorAgente[id] = v
+		e.RollupPerAgent[id] = v
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -226,8 +226,8 @@ func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 		if err := rows.Scan(&id, &n); err != nil {
 			t.Fatal(err)
 		}
-		e.MuestrasPorAg[id] = n
-		e.Muestras += n
+		e.SamplesPerAgent[id] = n
+		e.Samples += n
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -251,7 +251,7 @@ func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 		if err := rows.Scan(&id, &tok); err != nil {
 			t.Fatal(err)
 		}
-		e.UltimaTokens[id] = tok
+		e.LastTokens[id] = tok
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -262,17 +262,17 @@ func leerEstadoKill9(t *testing.T, buffer string) estadoKill9 {
 	// repetidas, pero una fuente con DOS formas normalizadas distintas
 	// (p. ej. rekey roto) sí pasaría la PK — se comprueba el conjunto
 	// normalizado que es la vista lógica de "una fuente = un cursor".
-	vistos := map[string]bool{}
+	seen := map[string]bool{}
 	for rel := range e.Cursors {
-		if vistos[rel] {
-			e.Duplicados++
+		if seen[rel] {
+			e.Duplicates++
 		}
-		vistos[rel] = true
+		seen[rel] = true
 	}
 	return e
 }
 
-func contarFilasKill9(t *testing.T, buffer string) int {
+func countKill9Rows(t *testing.T, buffer string) int {
 	t.Helper()
 	st, err := store.Open(buffer, store.ModeReadOnly)
 	if err != nil {
@@ -296,12 +296,12 @@ func contarFilasKill9(t *testing.T, buffer string) int {
 // Con journal_mode(DELETE) + synchronous(FULL), los datos commiteados están
 // en el .db principal tras cada commit y sobreviven a cualquier cierre
 // abrupto.
-func TestKill9AMitadDeBarridoGrande(t *testing.T) {
+func TestKill9AtHalfOfLargeSweep(t *testing.T) {
 	if testing.Short() {
 		t.Skip("escribe datos directamente en el store y los reabre: corto")
 	}
 	home, datadir, _ := homeKill9(t)
-	generarArbolKill9(t, home)
+	generateKill9Tree(t, home)
 	buffer := filepath.Join(datadir, "buffer.db")
 	if err := os.MkdirAll(datadir, 0o755); err != nil {
 		t.Fatalf("creando datadir: %v", err)
@@ -314,7 +314,7 @@ func TestKill9AMitadDeBarridoGrande(t *testing.T) {
 		t.Fatalf("abriendo buffer: %v", err)
 	}
 	err = st.WithTx(context.Background(), func(tx *sql.Tx) error {
-		for i := 0; i < kill9MuestrasTotales; i++ {
+		for i := 0; i < kill9TotalSamples; i++ {
 			agentID := fmt.Sprintf("claude-code:kill9-%04d", i)
 			if _, err := tx.Exec(`INSERT INTO agents (agent_id, harness, version, project_hash, parent_agent_id, first_seen, last_seen)
 				VALUES (?, 'claude-code', NULL, NULL, NULL, ?, ?)`,
@@ -352,24 +352,24 @@ func TestKill9AMitadDeBarridoGrande(t *testing.T) {
 	if err := st2.DB().QueryRow(`SELECT count(*) FROM agents`).Scan(&agentCount); err != nil {
 		t.Fatalf("contando agentes: %v", err)
 	}
-	if agentCount != kill9MuestrasTotales {
-		t.Fatalf("agentes tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", agentCount, kill9MuestrasTotales)
+	if agentCount != kill9TotalSamples {
+		t.Fatalf("agentes tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", agentCount, kill9TotalSamples)
 	}
 
 	var sampleCount int
 	if err := st2.DB().QueryRow(`SELECT count(*) FROM samples`).Scan(&sampleCount); err != nil {
 		t.Fatalf("contando samples: %v", err)
 	}
-	if sampleCount != kill9MuestrasTotales {
-		t.Fatalf("samples tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", sampleCount, kill9MuestrasTotales)
+	if sampleCount != kill9TotalSamples {
+		t.Fatalf("samples tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", sampleCount, kill9TotalSamples)
 	}
 
 	var cursorCount int
 	if err := st2.DB().QueryRow(`SELECT count(*) FROM cursors`).Scan(&cursorCount); err != nil {
 		t.Fatalf("contando cursors: %v", err)
 	}
-	if cursorCount != kill9MuestrasTotales {
-		t.Fatalf("cursors tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", cursorCount, kill9MuestrasTotales)
+	if cursorCount != kill9TotalSamples {
+		t.Fatalf("cursors tras reabrir: %d, want %d (pérdida de datos tras cierre abrupto)", cursorCount, kill9TotalSamples)
 	}
 
 	t.Logf("kill-9 supervivencia verificada: %d agentes, %d samples, %d cursors (todos sobrevivieron)",

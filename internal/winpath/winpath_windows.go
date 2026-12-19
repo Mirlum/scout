@@ -1,8 +1,8 @@
 //go:build windows
 
-// Normalización de rutas en Windows (Encargo 7, I5): ToSlash + expansión de
-// formas cortas 8.3 (GetLongPathNameW, SOLO-LECTURA) + plegado de mayúsculas
-// (el FS de Windows es case-insensitive; dos casos son LA MISMA ruta).
+// Windows path normalization (Assignment 7, I5): ToSlash + expansion of
+// short 8.3 forms (GetLongPathNameW, READ-ONLY) + case folding
+// (the Windows FS is case-insensitive; two cases are THE SAME path).
 
 package winpath
 
@@ -27,11 +27,11 @@ func normalize(p string) string {
 	return strings.ToLower(s)
 }
 
-// longPath expande componentes 8.3 (`RUNNER~1`, `PROGRA~1`) al nombre largo
-// REAL del FS (con su mayúscula canónica). Requiere que la ruta exista; sin
-// éxito (ruta inexistente, sin ~, error) devuelve false y la entrada queda
-// tal cual — la clave sigue siendo estable (el plegado de mayúsculas aplica
-// igualmente en normalize).
+// longPath expands 8.3 components (`RUNNER~1`, `PROGRA~1`) to the actual
+// long name from the FS (with its canonical case). It requires the path to
+// exist; on failure (nonexistent path, no ~, error) it returns false and the
+// input remains unchanged — the key is still stable (case folding applies
+// in normalize too).
 func longPath(p string) (string, bool) {
 	if !strings.Contains(p, "~") {
 		return "", false

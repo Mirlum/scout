@@ -1,27 +1,27 @@
-// `scout doctor` (§7 + riesgos R8/R12, §2.5, A1/D2-G2, C1 — paso 5 §12):
-// chequeos activos con estado OK/WARN/FAIL/INFO, agrupados:
+// `scout doctor` (§7 + risks R8/R12, §2.5, A1/D2-G2, C1 — step 5 §12):
+// active checks with state OK/WARN/FAIL/INFO, grouped:
 //
-//	rutas: datadir/configdir/manifests.d resueltas por OS + escritura real.
-//	hash.key: existencia, longitud, permisos (0600/DACL, §6.2) y huella vs
-//	  meta.hash_key_id (R8: mismatch → FAIL con la explicación de pérdida de
-//	  correlación de project_hash).
-//	daemon: lock/liveness (C2) y frescura de muestras (C1) — reporta
-//	  daemon_not_running y stale también aquí.
-//	manifiestos: carga embebida + manifests.d (ADR-0007) y verificación del
-//	  shape observado vs hashes de fixtures (A1): opencode → verificado
-//	  contra host si hay datos; claude-code → schema_unverified HONESTO
-//	  (nota: se cerrará con captura real, ORD); hermes → placeholder.
-//	fuentes: para cada manifiesto, raíces resueltas: accesibilidad y los
-//	  TRES archivos .db/-wal/-shm para SQLite (D2/G2: -wal sin -shm → WARN
-//	  con la explicación del harness cerrado).
-//	procesos: disponibilidad de la corroboración (R12: si el cwd no está
-//	  disponible → WARN con lo que se pierde) y procesos vistos por harness.
-//	rlimit: RLIMIT_NOFILE en POSIX (§2.5/R3); N/A en Windows.
-//	buffer: salud (WAL, tamaño vs tope de disco §5, retención, outbox).
-//	privacy (--privacy): allowlist vigente, campos hasheados, huella y una
-//	  muestra de attrs para auditoría (§6.2).
+//	paths: datadir/configdir/manifests.d resolved per OS + real write.
+//	hash.key: existence, length, permissions (0600/DACL, §6.2) and fingerprint vs
+//	  meta.hash_key_id (R8: mismatch → FAIL with the explanation of the loss of
+//	  project_hash correlation).
+//	daemon: lock/liveness (C2) and sample freshness (C1) — reports
+//	  daemon_not_running and stale here too.
+//	manifests: embedded load + manifests.d (ADR-0007) and verification of the
+//	  observed shape vs fixture hashes (A1): opencode → verified against
+//	  host if there is data; claude-code → HONEST schema_unverified
+//	  (note: it will be closed with a real capture, ORD); hermes → placeholder.
+//	sources: for each manifest, resolved roots: accessibility and the
+//	  THREE .db/-wal/-shm files for SQLite (D2/G2: -wal without -shm → WARN
+//	  with the explanation of the closed harness).
+//	processes: availability of the corroboration (R12: if the cwd is not
+//	  available → WARN with what is lost) and processes seen per harness.
+//	rlimit: RLIMIT_NOFILE on POSIX (§2.5/R3); N/A on Windows.
+//	buffer: health (WAL, size vs disk cap §5, retention, outbox).
+//	privacy (--privacy): current allowlist, hashed fields, fingerprint and an
+//	  attrs sample for audit (§6.2).
 //
-// Exit 3 si hay FAILs (§7: "pendientes de verificación críticos").
+// Exit 3 if there are FAILs (§7: "critical verification pending items").
 package cli
 
 import (
@@ -43,7 +43,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// CheckState de los checks de doctor.
+// CheckState of doctor's checks.
 type CheckState string
 
 const (
@@ -53,7 +53,7 @@ const (
 	CheckINFO CheckState = "INFO"
 )
 
-// Check es UNA verificación de doctor (group + name la identifican).
+// Check is ONE doctor verification (group + name identify it).
 type Check struct {
 	Group  string     `json:"group"`
 	Name   string     `json:"name"`
@@ -61,7 +61,7 @@ type Check struct {
 	Detail string     `json:"detail"`
 }
 
-// DoctorOptions parametriza doctor.
+// DoctorOptions parameterizes doctor.
 type DoctorOptions struct {
 	JSON    bool
 	Privacy bool
@@ -71,7 +71,7 @@ func newDoctorCmd() *cobra.Command {
 	var opts DoctorOptions
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Chequeos activos del entorno, manifiestos, fuentes, clave de hash y buffer (§7)",
+		Short: "Active checks of the environment, manifests, sources, hash key and buffer (§7)",
 		RunE: func(c *cobra.Command, args []string) error {
 			ps, cfg, err := resolvePathsAndConfig(c)
 			if err != nil {
@@ -79,7 +79,7 @@ func newDoctorCmd() *cobra.Command {
 			}
 			opts.JSON, _ = c.Flags().GetBool("json")
 			opts.Privacy, _ = c.Flags().GetBool("privacy")
-			// Mecanismo ÚNICO de color (color.go), compartido con status.
+			// UNIQUE color mechanism (color.go), shared with status.
 			setupColorMode(c, cfg, os.Stdout)
 			checks, exit, err := runDoctor(c.Context(), ps, cfg, opts)
 			if err != nil {
@@ -92,11 +92,11 @@ func newDoctorCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&opts.Privacy, "privacy", false, "imprime allowlist vigente, campos hasheados, huella hash_key_id y una muestra de attrs (§6.2)")
+	cmd.Flags().BoolVar(&opts.Privacy, "privacy", false, "print the current allowlist, hashed fields, hash_key_id fingerprint and an attrs sample (§6.2)")
 	return cmd
 }
 
-// checkBuilder acumula checks con conteo de FAILs.
+// checkBuilder accumulates checks with a FAIL count.
 type checkBuilder struct {
 	checks []Check
 	fails  int
@@ -109,7 +109,7 @@ func (b *checkBuilder) add(group, name string, state CheckState, detail string) 
 	}
 }
 
-// runDoctor ejecuta todos los chequeos (devuelve checks y exit code).
+// runDoctor runs all the checks (returns checks and exit code).
 func runDoctor(ctx context.Context, ps paths.PathSet, cfg config.Config, opts DoctorOptions) ([]Check, int, error) {
 	b := &checkBuilder{}
 	now := time.Now()
@@ -123,15 +123,15 @@ func runDoctor(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Do
 		var err error
 		st, err = store.Open(ps.Buffer, store.ModeReadOnly)
 		if err != nil {
-			// El buffer existe pero no es abrible: FAIL con el mensaje claro
-			// del store (versión futura, permisos D2...). El resto de checks
-			// de buffer se omiten honestamente.
-			b.add("buffer", "apertura readonly (D5)", CheckFAIL, err.Error())
+			// The buffer exists but cannot be opened: FAIL with the store's clear
+			// message (future version, permissions D2...). The rest of the buffer
+			// checks are honestly skipped.
+			b.add("buffer", "readonly open (D5)", CheckFAIL, err.Error())
 			bufferExists = false
 		} else {
 			defer st.Close()
 			if meta, err = st.MetaAll(ctx); err != nil {
-				return nil, 1, fmt.Errorf("doctor: leyendo meta: %w", err)
+				return nil, 1, fmt.Errorf("doctor: reading meta: %w", err)
 			}
 		}
 	}
@@ -150,35 +150,35 @@ func runDoctor(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Do
 
 	exit := 0
 	if b.fails > 0 {
-		exit = 3 // §7: pendientes críticos / FAIL → exit 3
+		exit = 3 // §7: critical pending items / FAIL → exit 3
 	}
 	return b.checks, exit, nil
 }
 
-// ---------------------------------------------------------------- rutas
+// ---------------------------------------------------------------- paths
 
 func checkPaths(b *checkBuilder, ps paths.PathSet, cfg config.Config) {
-	g := "rutas"
-	// datadir: resuelta y ESCRIBIBLE (prueba real con un archivo temporal
-	// dentro del datadir del PROPIO scout, principio 1).
+	g := "paths"
+	// datadir: resolved and WRITABLE (real test with a temporary file
+	// inside scout's OWN datadir, principle 1).
 	if st, err := os.Stat(ps.Datadir); err != nil || !st.IsDir() {
-		b.add(g, "datadir", CheckWARN, ps.Datadir+" no existe todavía (el primer `scout watch` lo crea)")
+		b.add(g, "datadir", CheckWARN, ps.Datadir+" does not exist yet (the first `scout watch` creates it)")
 	} else if err := probeWritableFile(ps.Datadir); err != nil {
-		b.add(g, "datadir", CheckFAIL, ps.Datadir+" sin permisos de escritura: "+err.Error())
+		b.add(g, "datadir", CheckFAIL, ps.Datadir+" has no write permission: "+err.Error())
 	} else {
-		b.add(g, "datadir", CheckOK, ps.Datadir+" resuelta y escribible")
+		b.add(g, "datadir", CheckOK, ps.Datadir+" resolved and writable")
 	}
-	// configdir: su ausencia NO es error (defaults del diseño, D8).
+	// configdir: its absence is NOT an error (design defaults, D8).
 	if st, err := os.Stat(ps.ConfigDir); err != nil || !st.IsDir() {
-		b.add(g, "configdir", CheckINFO, ps.ConfigDir+" no existe — sin config: defaults del diseño (D8)")
+		b.add(g, "configdir", CheckINFO, ps.ConfigDir+" does not exist — no config: design defaults (D8)")
 	} else {
-		b.add(g, "configdir", CheckOK, ps.ConfigDir+" resuelta")
+		b.add(g, "configdir", CheckOK, ps.ConfigDir+" resolved")
 	}
 	// manifests.d (ADR-0007).
 	if st, err := os.Stat(ps.ManifestsD); err != nil || !st.IsDir() {
-		b.add(g, "manifests.d", CheckINFO, ps.ManifestsD+" no existe — solo manifiestos embebidos (ADR-0007)")
+		b.add(g, "manifests.d", CheckINFO, ps.ManifestsD+" does not exist — only embedded manifests (ADR-0007)")
 	} else {
-		b.add(g, "manifests.d", CheckOK, ps.ManifestsD+" presente (overrides activos, ADR-0007)")
+		b.add(g, "manifests.d", CheckOK, ps.ManifestsD+" present (overrides active, ADR-0007)")
 	}
 }
 
@@ -189,60 +189,60 @@ func checkHashKey(b *checkBuilder, ps paths.PathSet, meta map[string]string, buf
 	key, err := redactLoad(ps.HashKey)
 	switch {
 	case err == nil:
-		b.add(g, "existencia/longitud", CheckOK, ps.HashKey+" (32 bytes, §6.2)")
+		b.add(g, "existence/length", CheckOK, ps.HashKey+" (32 bytes, §6.2)")
 	case err == errNoKey:
-		b.add(g, "existencia/longitud", CheckWARN, ps.HashKey+" no existe todavía (el primer arranque del daemon la genera)")
+		b.add(g, "existence/length", CheckWARN, ps.HashKey+" does not exist yet (the daemon's first start generates it)")
 	case err != nil:
-		b.add(g, "existencia/longitud", CheckFAIL, err.Error())
+		b.add(g, "existence/length", CheckFAIL, err.Error())
 	default:
-		b.add(g, "existencia/longitud", CheckFAIL, "estado de clave no reconocido")
+		b.add(g, "existence/length", CheckFAIL, "unrecognized key state")
 	}
 	if err != nil {
-		return // sin clave no hay nada más que verificar aquí
+		return // no key means nothing else to check here
 	}
 	if ok, detail := keyPermsOK(ps.HashKey); ok {
-		b.add(g, "permisos", CheckOK, detail)
+		b.add(g, "permissions", CheckOK, detail)
 	} else {
-		b.add(g, "permisos", CheckWARN, detail)
+		b.add(g, "permissions", CheckWARN, detail)
 	}
-	// Huella vs meta.hash_key_id (R8): si no coincide, los project_hash
-	// existentes dejaron de correlacionar (irrecuperable por diseño: la clave
-	// nunca sale del host).
+	// Fingerprint vs meta.hash_key_id (R8): if it does not match, existing
+	// project_hash values stopped correlating (irrecoverable by design: the key
+	// never leaves the host).
 	if !bufferExists {
-		b.add(g, "huella (R8)", CheckINFO, "sin buffer: sin meta.hash_key_id contra qué comparar")
+		b.add(g, "fingerprint (R8)", CheckINFO, "no buffer: no meta.hash_key_id to compare against")
 		return
 	}
 	want := meta["hash_key_id"]
 	got := key.Fingerprint()
 	switch {
 	case want == "":
-		b.add(g, "huella (R8)", CheckWARN, "meta.hash_key_id ausente: el buffer no registra la clave que generó sus project_hash (R8)")
+		b.add(g, "fingerprint (R8)", CheckWARN, "meta.hash_key_id missing: the buffer does not record the key that generated its project_hash (R8)")
 	case want != got:
-		b.add(g, "huella (R8)", CheckFAIL, fmt.Sprintf(
-			"la huella de hash.key (%s) NO coincide con meta.hash_key_id (%s): los project_hash existentes dejaron de ser correlacionables — el mismo proyecto aparecerá como proyecto distinto y la continuidad histórica está irrecuperable por diseño (la clave nunca sale del host, R8/§6.2)",
+		b.add(g, "fingerprint (R8)", CheckFAIL, fmt.Sprintf(
+			"the fingerprint of hash.key (%s) does NOT match meta.hash_key_id (%s): existing project_hash values are no longer correlatable — the same project will appear as a different project and historical continuity is irrecoverable by design (the key never leaves the host, R8/§6.2)",
 			got, want))
 	default:
-		b.add(g, "huella (R8)", CheckOK, "huella "+got+" coincide con meta.hash_key_id (R8: correlación local intacta)")
+		b.add(g, "fingerprint (R8)", CheckOK, "fingerprint "+got+" matches meta.hash_key_id (R8: local correlation intact)")
 	}
 }
 
 // ---------------------------------------------------------------- daemon (C2/C1)
 
-// checkDaemon evalúa la salud del daemon (C2/C1) vía SaludDaemon (salud.go):
-// la MISMA lógica que consume `status` para su cabecera y su campo daemon
-// (unificación: no dos lógicas de diagnóstico).
+// checkDaemon evaluates the daemon's health (C2/C1) via DaemonHealth (health.go):
+// the SAME logic `status` consumes for its header and its daemon
+// field (unification: not two diagnosis logics).
 func checkDaemon(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store.Store, now time.Time) {
 	g := "daemon"
-	// Frescura (C1): la última muestra del buffer vs stale_after (el insumo
-	// del diagnóstico compartido).
+	// Freshness (C1): the buffer's last sample vs stale_after (the input of
+	// the shared diagnosis).
 	var newest int64
 	samples := 0
-	inventarioOK := true
+	inventoryOK := true
 	if st != nil {
 		views, err := st.LoadAgentViews(context.Background())
 		if err != nil {
-			b.add(g, "frescura (C1)", CheckWARN, "inventario no legible: "+err.Error())
-			inventarioOK = false
+			b.add(g, "freshness (C1)", CheckWARN, "inventory unreadable: "+err.Error())
+			inventoryOK = false
 		} else {
 			for _, v := range views {
 				if v.SampleTS > newest {
@@ -254,80 +254,79 @@ func checkDaemon(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 			}
 		}
 	}
-	// Encargo 6 (req 5): la supervisión se sondea UNA vez y entra en el
-	// diagnóstico compartido (check propio abajo; aquí alimenta la cabecera
-	// del daemon).
-	sup := sondearSupervision()
-	sal, err := sondearSaludDaemon(ps, cfg, now, newest, sup)
+	// Task 6 (req 5): supervision is probed ONCE and enters the shared
+	// diagnosis (its own check below; here it feeds the daemon's header).
+	sup := probeSupervision()
+	health, err := probeDaemonHealth(ps, cfg, now, newest, sup)
 	switch {
 	case err != nil:
-		b.add(g, "lock/liveness (C2)", CheckWARN, "sondeo no disponible: "+err.Error())
-	case sal.Running:
-		b.add(g, "lock/liveness (C2)", CheckOK, sal.livenessDetalle())
+		b.add(g, "lock/liveness (C2)", CheckWARN, "probe not available: "+err.Error())
+	case health.Running:
+		b.add(g, "lock/liveness (C2)", CheckOK, health.livenessDetail())
 	default:
-		b.add(g, "lock/liveness (C2)", CheckWARN, sal.livenessDetalle())
+		b.add(g, "lock/liveness (C2)", CheckWARN, health.livenessDetail())
 	}
-	// Frescura (C1) — la MISMA evaluación Stale() que status/evalEstadoInRead.
+	// Freshness (C1) — the SAME Stale() evaluation as status/evaluateStateInRead.
 	switch {
 	case st == nil:
-		b.add(g, "frescura (C1)", CheckINFO, "sin buffer: sin muestras que evaluar")
-	case !inventarioOK:
-		// ya reportado arriba (WARN del inventario)
+		b.add(g, "freshness (C1)", CheckINFO, "no buffer: no samples to evaluate")
+	case !inventoryOK:
+		// already reported above (the inventory WARN)
 	case samples == 0:
-		b.add(g, "frescura (C1)", CheckINFO, "el buffer no tiene muestras todavía (corre `scout watch --once` o el daemon)")
-	case sal.Stale():
-		b.add(g, "frescura (C1)", CheckWARN, fmt.Sprintf("la última muestra es más vieja que stale_after (%s): los estados en lectura serán UNKNOWN stale (C1) — corre el daemon para refrescar", humanDur(sal.StaleAfter)))
+		b.add(g, "freshness (C1)", CheckINFO, "the buffer has no samples yet (run `scout watch --once` or the daemon)")
+	case health.Stale():
+		b.add(g, "freshness (C1)", CheckWARN, fmt.Sprintf("the last sample is older than stale_after (%s): read states will be UNKNOWN stale (C1) — run the daemon to refresh", humanDur(health.StaleAfter)))
 	default:
-		// humanAgo ya compone "hace X" — no repetirlo aquí (salida real:
-		// "última muestra hace 4m", no "hace hace 4m").
-		b.add(g, "frescura (C1)", CheckOK, sal.frescuraDetalle())
+		// humanAgo already composes "X ago" — do not repeat it here (real output:
+		// "last sample 4m ago", not "ago ago 4m").
+		b.add(g, "freshness (C1)", CheckOK, health.freshnessDetail())
 	}
-	// Encargo 6 (req 5): check nuevo de SUPERVISIÓN — ¿hay supervisión
-	// instalada (con reinicio automático)? El estado del check depende de
-	// si hubo daemon (lock/buffer) para exigirla.
-	checkSupervision(b, ps, sal)
+	// Task 6 (req 5): new SUPERVISION check — is supervision
+	// installed (with automatic restart)? The check state depends on
+	// whether there was a daemon (lock/buffer) to require it.
+	checkSupervision(b, ps, health)
 }
 
-// checkSupervision (Encargo 6, req 5): el check de doctor de la supervisión
-// (install la configura en la tarea/unidad/plist del usuario; jamás se
-// duplica). Con daemon corriendo y sin supervisión es INFO (estado legítimo
-// — se decide con install); con daemon caído y sin supervisión es WARN
-// accionable: nadie lo relanzará.
-func checkSupervision(b *checkBuilder, ps paths.PathSet, sal SaludDaemon) {
-	g := "supervisión (Encargo 6)"
-	s := sal.Supervision
+// checkSupervision (Task 6, req 5): doctor's supervision check
+// (install configures it in the user's task/unit/plist; it is never
+// duplicated). With a running daemon and no supervision it is INFO (legitimate
+// state — decided with install); with a down daemon and no supervision it is an
+// actionable WARN: nobody will relaunch it.
+func checkSupervision(b *checkBuilder, ps paths.PathSet, health DaemonHealth) {
+	g := "supervision (Task 6)"
+	s := health.Supervision
 	if s == nil {
-		b.add(g, "estado", CheckINFO, "supervisión no sondeada")
+		b.add(g, "state", CheckINFO, "supervision not probed")
 		return
 	}
-	// ¿Hubo daemon aquí? (lock o buffer existente — InstallFlujoIntegrado
-	// no exige install previo para correr `watch` a mano).
-	huboDaemon := fileExists(ps.DaemonLock) || fileExists(ps.Buffer)
+	// Was there a daemon here? (existing lock or buffer — InstallFlujoIntegrado
+	// does not require a previous install to run `watch` by hand).
+	hadDaemon := fileExists(ps.DaemonLock) || fileExists(ps.Buffer)
 	switch {
 	case s.Err != "":
-		b.add(g, "estado", CheckWARN, "sondeo no disponible: "+s.Err)
+		b.add(g, "state", CheckWARN, "probe not available: "+s.Err)
 	case s.Installed && s.Restart:
-		b.add(g, "estado", CheckOK, s.Detail)
+		b.add(g, "state", CheckOK, s.Detail)
 	case s.Installed:
-		b.add(g, "estado", CheckWARN, s.Detail)
-	case huboDaemon:
-		b.add(g, "estado", CheckWARN, s.Detail+" — el daemon NO se relanza solo si muere (Encargo 6: lo configura `scout install`)")
+		b.add(g, "state", CheckWARN, s.Detail)
+	case hadDaemon:
+		b.add(g, "state", CheckWARN, s.Detail+" — the daemon does NOT relaunch itself if it dies (Task 6: `scout install` configures it)")
 	default:
-		b.add(g, "estado", CheckINFO, s.Detail)
+		b.add(g, "state", CheckINFO, s.Detail)
 	}
 }
 
-// ---------------------------------------------------------------- manifiestos (A1)
+// ---------------------------------------------------------------- manifests (A1)
 
 func checkManifests(b *checkBuilder, ps paths.PathSet, st *store.Store) {
-	g := "manifiestos"
+	g := "manifests"
 	embedded, errs, err := manifest.LoadEmbedded()
 	if err != nil {
-		b.add(g, "carga embebida", CheckFAIL, err.Error())
+		b.add(g, "embedded load", CheckFAIL, err.Error())
 		return
 	}
-	b.add(g, "carga embebida", CheckOK, fmt.Sprintf("%d manifiestos embebidos", len(embedded)))
-	// Overrides (ADR-0007): un manifiesto inválido deshabilita solo ese harness.
+	b.add(g, "embedded load", CheckOK, fmt.Sprintf("%d embedded manifests", len(embedded)))
+	// Overrides (ADR-0007): an invalid manifest disables only that harness.
 	if st0, err := os.Stat(ps.ManifestsD); err == nil && st0.IsDir() {
 		if over, oerrs, oerr := manifest.LoadAll(os.DirFS(ps.ManifestsD), "."); oerr != nil {
 			b.add(g, "overrides manifests.d", CheckWARN, oerr.Error())
@@ -338,18 +337,18 @@ func checkManifests(b *checkBuilder, ps paths.PathSet, st *store.Store) {
 			for h := range over {
 				embedded[h] = over[h]
 			}
-			b.add(g, "overrides manifests.d", CheckOK, fmt.Sprintf("%d override(s) aplicados", len(over)))
+			b.add(g, "overrides manifests.d", CheckOK, fmt.Sprintf("%d override(s) applied", len(over)))
 		}
 	}
 	_ = errs
 
-	// Verificación del shape observado vs hashes de fixtures (A1, §9.5).
+	// Verification of the observed shape vs fixture hashes (A1, §9.5).
 	var obs []store.SchemaObsRow
 	if st != nil {
 		var err error
 		obs, err = st.LoadSchemaObservations(context.Background())
 		if err != nil {
-			b.add(g, "schema_observations", CheckWARN, "no legibles: "+err.Error())
+			b.add(g, "schema_observations", CheckWARN, "unreadable: "+err.Error())
 			obs = nil
 		}
 	}
@@ -371,23 +370,23 @@ func checkManifests(b *checkBuilder, ps paths.PathSet, st *store.Store) {
 		name := h + " (" + m.Strategy + ")"
 		switch {
 		case !observed && st == nil:
-			b.add(g, name, CheckINFO, "sin buffer: sin observación de schema aún (corre watch para muestrear)")
+			b.add(g, name, CheckINFO, "no buffer: no schema observation yet (run watch to sample)")
 		case !observed:
-			b.add(g, name, CheckWARN, "sin observación de schema en el buffer (A1): corre `scout watch --once`")
+			b.add(g, name, CheckWARN, "no schema observation in the buffer (A1): run `scout watch --once`")
 		case obs.SchemaHash == "" && obs.SampleUnknown > 0:
-			b.add(g, name, CheckWARN, "shape ilegible registrado (A1): sample_unknown="+fmt.Sprint(obs.SampleUnknown))
+			b.add(g, name, CheckWARN, "unreadable shape recorded (A1): sample_unknown="+fmt.Sprint(obs.SampleUnknown))
 		case daemonHashKnown(obs.SchemaHash):
-			b.add(g, name, CheckOK, fmt.Sprintf("schema verificado contra fixtures reales del host (A1, hash %s…)", shortHash(obs.SchemaHash)))
+			b.add(g, name, CheckOK, fmt.Sprintf("schema verified against real host fixtures (A1, hash %s…)", shortHash(obs.SchemaHash)))
 		default:
-			b.add(g, name, CheckWARN, fmt.Sprintf("schema_unverified: hash %s… sin fixture conocido (A1) — UNKNOWN honesto hasta captura real (§9.5)", shortHash(obs.SchemaHash)))
+			b.add(g, name, CheckWARN, fmt.Sprintf("schema_unverified: hash %s… with no known fixture (A1) — honest UNKNOWN until a real capture (§9.5)", shortHash(obs.SchemaHash)))
 		}
-		// Incertidumbres declaradas del diseño (§12 ORD, §2.3): el host no
-		// tiene claude-code (manifiesto ya verificado con captura real) y hermes entra después.
+		// Declared uncertainties of the design (§12 ORD, §2.3): the host does not
+		// have claude-code (manifest already verified with a real capture) and hermes comes later.
 		switch h {
 		case "claude-code":
-			b.add(g, h+" nota", CheckWARN, "verificado con captura real 2.1.347 (2026-12-15); subagents/tool_result/resume siguen documentales (§12 paso 7)")
+			b.add(g, h+" note", CheckWARN, "verified with real capture 2.1.347 (2026-12-15); subagents/tool_result/resume remain documentary (§12 step 7)")
 		case "hermes":
-			b.add(g, h+" nota", CheckWARN, "manifiesto placeholder (§2.3): verify pending — construcción diferida al siguiente hito (§12)")
+			b.add(g, h+" note", CheckWARN, "placeholder manifest (§2.3): verify pending — construction deferred to the next milestone (§12)")
 		}
 	}
 }
@@ -399,24 +398,24 @@ func shortHash(h string) string {
 	return h
 }
 
-// daemonHashKnown informa si un hash de schema observado es un fixture REAL
-// validado (A1: la lista vive en daemon.KnownSchemaHashes).
+// daemonHashKnown reports whether an observed schema hash is a REAL validated
+// fixture (A1: the list lives in daemon.KnownSchemaHashes).
 func daemonHashKnown(hash string) bool {
 	_, ok := daemon.KnownSchemaHashes[hash]
 	return ok
 }
 
-// ---------------------------------------------------------------- fuentes (D2/G2)
+// ---------------------------------------------------------------- sources (D2/G2)
 
 func checkSources(b *checkBuilder, cfg config.Config) {
-	g := "fuentes"
+	g := "sources"
 	embedded, errs, err := manifest.LoadEmbedded()
 	if err != nil {
-		b.add(g, "carga de manifiestos", CheckFAIL, err.Error())
+		b.add(g, "manifest load", CheckFAIL, err.Error())
 		return
 	}
 	for f, e := range errs {
-		b.add(g, "manifiesto "+f, CheckFAIL, e.Error())
+		b.add(g, "manifest "+f, CheckFAIL, e.Error())
 	}
 	harnesses := make([]string, 0, len(embedded))
 	for h := range embedded {
@@ -427,17 +426,17 @@ func checkSources(b *checkBuilder, cfg config.Config) {
 		m := embedded[h]
 		roots := resolveForOS(m)
 		if len(roots) == 0 {
-			b.add(g, h, CheckINFO, "sin rutas resueltas para este OS (§2.0): not_installed para el harness")
+			b.add(g, h, CheckINFO, "no resolved paths for this OS (§2.0): not_installed for the harness")
 			continue
 		}
 		for _, root := range roots {
 			if err := readableDir(root); err != nil {
 				if os.IsNotExist(err) {
-					// §2.0/D3: la ruta resuelve pero no hay datos —
-					// harness.not_installed para este OS, no es error.
-					b.add(g, h+" "+baseOf(root), CheckINFO, "sin datos en "+baseOf(root)+": not_installed (§2.0/D3)")
+					// §2.0/D3: the path resolves but there is no data —
+					// harness.not_installed for this OS, not an error.
+					b.add(g, h+" "+baseOf(root), CheckINFO, "no data in "+baseOf(root)+": not_installed (§2.0/D3)")
 				} else {
-					b.add(g, h+" "+baseOf(root), CheckWARN, "raíz no listable (R2): "+err.Error())
+					b.add(g, h+" "+baseOf(root), CheckWARN, "root not listable (R2): "+err.Error())
 				}
 				continue
 			}
@@ -446,25 +445,25 @@ func checkSources(b *checkBuilder, cfg config.Config) {
 				continue
 			}
 			n := countSubDirs(root)
-			b.add(g, h+" "+baseOf(root), CheckOK, fmt.Sprintf("raíz accesible (%d dir de proyecto/sesión, D9)", n))
+			b.add(g, h+" "+baseOf(root), CheckOK, fmt.Sprintf("root accessible (%d project/session dirs, D9)", n))
 		}
 	}
 }
 
-// checkSQLiteSource verifica la BD y sus sidecars (D2/G2): los TRES archivos
-// .db/-wal/-shm legibles para leer una BD viva en WAL; -wal SIN -shm → WARN
-// (harness cerrado: los datos recientes viven SOLO en el WAL y un lector
-// readonly no puede abrir WAL sin wal-index — jamás se recupera el -shm).
+// checkSQLiteSource verifies the DB and its sidecars (D2/G2): the THREE files
+// .db/-wal/-shm readable to read a live WAL DB; -wal WITHOUT -shm → WARN
+// (closed harness: recent data lives ONLY in the WAL and a readonly
+// reader cannot open WAL without a wal-index — the -shm is never recovered).
 func checkSQLiteSource(b *checkBuilder, g, harness, root, dbFile string) {
 	if dbFile == "" {
-		dbFile = "opencode.db" // §3.3 default; un manifiesto sqlite sin params.db ya falló en carga
+		dbFile = "opencode.db" // §3.3 default; a sqlite manifest without params.db already failed at load
 	}
 	dbPath := joinPath(root, dbFile)
 	if err := readableFile(dbPath); err != nil {
 		if os.IsNotExist(err) {
-			b.add(g, harness+" "+dbFile, CheckINFO, "sin "+dbFile+" en la raíz: instalación sin datos (D3)")
+			b.add(g, harness+" "+dbFile, CheckINFO, "no "+dbFile+" in the root: install without data (D3)")
 		} else {
-			b.add(g, harness+" "+dbFile, CheckWARN, "BD no legible (R2): "+err.Error())
+			b.add(g, harness+" "+dbFile, CheckWARN, "DB unreadable (R2): "+err.Error())
 		}
 		return
 	}
@@ -475,15 +474,15 @@ func checkSQLiteSource(b *checkBuilder, g, harness, root, dbFile string) {
 	shmExists := fileExists(shm)
 	switch {
 	case !walExists && !shmExists:
-		b.add(g, harness+" sidecars", CheckWARN, "BD sin -wal/-shm: si la BD está en modo WAL y el harness está vivo, los datos recientes no son legibles (D2); si está cerrada, puede ser el checkpoint ya aplicado")
+		b.add(g, harness+" sidecars", CheckWARN, "DB without -wal/-shm: if the DB is in WAL mode and the harness is alive, recent data is not readable (D2); if it is closed, it may be that the checkpoint was already applied")
 	case walExists && !shmExists:
-		// G2 (v1.5): harness cerrado con WAL sin checkpoint — verificado en el
-		// host (modernc en mode=ro abriría y CREARÍA el -shm: prohibido).
-		b.add(g, harness+" sidecars", CheckWARN, "-wal presente SIN -shm (harness cerrado, G2/D2): un lector readonly no puede abrir WAL sin wal-index y NO se recupera el -shm (PROHIBIDO escribir en el árbol del harness) — los datos del WAL jamás se reportan como frescos; fuente UNKNOWN source_unreadable hasta que el harness (o el sistema) checkpointee")
+		// G2 (v1.5): closed harness with WAL without checkpoint — verified on the
+		// host (modernc in mode=ro would open and CREATE the -shm: forbidden).
+		b.add(g, harness+" sidecars", CheckWARN, "-wal present WITHOUT -shm (harness closed, G2/D2): a readonly reader cannot open WAL without a wal-index and the -shm is NOT recovered (WRITING to the harness tree is FORBIDDEN) — WAL data is never reported as fresh; source UNKNOWN source_unreadable until the harness (or the system) checkpoints")
 	case walOK && shmOK:
-		b.add(g, harness+" sidecars", CheckOK, "BD viva legible: .db/-wal/-shm accesibles (D2/O7: lectura WAL sin bloquear al harness)")
+		b.add(g, harness+" sidecars", CheckOK, "live readable DB: .db/-wal/-shm accessible (D2/O7: WAL read without blocking the harness)")
 	default:
-		b.add(g, harness+" sidecars", CheckWARN, "sidecars con permisos parciales (D2): la lectura puede degradar a UNKNOWN source_unreadable")
+		b.add(g, harness+" sidecars", CheckWARN, "sidecars with partial permissions (D2): the read may degrade to UNKNOWN source_unreadable")
 	}
 }
 
@@ -521,14 +520,14 @@ func countSubDirs(root string) int {
 	return n
 }
 
-// ---------------------------------------------------------------- procesos (R12)
+// ---------------------------------------------------------------- processes (R12)
 
 func checkProcesses(ctx context.Context, b *checkBuilder, st *store.Store) {
-	g := "procesos"
+	g := "processes"
 	harnesses := []string{"claude-code", "opencode", "hermes"}
 	res, err := watcher.ProbeProcesses(ctx, harnesses)
 	if err != nil {
-		b.add(g, "muestreo", CheckWARN, "muestreo de procesos no disponible (corroboración A2 degradada): "+err.Error())
+		b.add(g, "sampling", CheckWARN, "process sampling unavailable (A2 corroboration degraded): "+err.Error())
 		return
 	}
 	total := 0
@@ -541,18 +540,18 @@ func checkProcesses(ctx context.Context, b *checkBuilder, st *store.Store) {
 		}
 		switch {
 		case hp.Procs > 0 && hp.WithCWD > 0:
-			b.add(g, h, CheckOK, fmt.Sprintf("%d proceso(s) vivo(s) del harness; asociación por sesión disponible (cwd legible)", hp.Procs))
+			b.add(g, h, CheckOK, fmt.Sprintf("%d live harness process(es); session association available (cwd readable)", hp.Procs))
 		case hp.Procs > 0:
-			// R12: sin cwd la asociación por sesión NO se emite; el CRITICAL
-			// por sesión degrada a corroboración por harness — degradación
-			// EXPLÍCITA, nunca un CRITICAL sin enlace verificado.
-			b.add(g, h, CheckWARN, fmt.Sprintf("%d proceso(s) vivo(s) pero cwd NO legible: asociación por sesión no disponible — el CRITICAL por sesión degrada a corroboración por harness (R12: se pierde 'murió la sesión X', queda 'murió el harness')", hp.Procs))
+			// R12: without cwd the session association is NOT emitted; the per-session
+			// CRITICAL degrades to harness corroboration — EXPLICIT
+			// degradation, never a CRITICAL without a verified link.
+			b.add(g, h, CheckWARN, fmt.Sprintf("%d live process(es) but cwd NOT readable: session association unavailable — the per-session CRITICAL degrades to harness corroboration (R12: 'session X died' is lost, 'the harness died' remains)", hp.Procs))
 		default:
-			b.add(g, h, CheckINFO, "sin procesos vivos en este muestreo (corroboración best-effort, A2)")
+			b.add(g, h, CheckINFO, "no live processes in this sampling (best-effort corroboration, A2)")
 		}
 	}
 	if total == 0 {
-		b.add(g, "resumen", CheckINFO, "ningún harness con procesos vivos: la liveness primaria queda SOLO en la actividad de fuentes en disco (ADR-0003)")
+		b.add(g, "summary", CheckINFO, "no harness with live processes: primary liveness rests ONLY on on-disk source activity (ADR-0003)")
 	}
 	_ = cwdAny
 }
@@ -563,19 +562,19 @@ func checkNOFILE(b *checkBuilder) {
 	g := "rlimit (§2.5)"
 	nf := watcher.NOFILENow()
 	if nf.N_A {
-		b.add(g, "RLIMIT_NOFILE", CheckINFO, "no aplica en esta plataforma (RDCW recursivo nativo, §2.0/R3)")
+		b.add(g, "RLIMIT_NOFILE", CheckINFO, "not applicable on this platform (native recursive RDCW, §2.0/R3)")
 		return
 	}
 	if nf.Err != nil {
-		b.add(g, "RLIMIT_NOFILE", CheckWARN, "no se pudo leer el límite: "+nf.Err.Error())
+		b.add(g, "RLIMIT_NOFILE", CheckWARN, "could not read the limit: "+nf.Err.Error())
 		return
 	}
-	detail := fmt.Sprintf("soft %d / hard %d (kqueue abre descriptor POR ARCHIVO en macOS, R3)", nf.Soft, nf.Hard)
+	detail := fmt.Sprintf("soft %d / hard %d (kqueue opens one descriptor PER FILE on macOS, R3)", nf.Soft, nf.Hard)
 	switch {
 	case nf.Hard < 1024:
-		b.add(g, "RLIMIT_NOFILE", CheckWARN, detail+" — hard limit BAJO: el watcher degrada al hot set agresivo y doctor lo reporta; nunca EMFILE silencioso (§2.5)")
+		b.add(g, "RLIMIT_NOFILE", CheckWARN, detail+" — hard limit LOW: the watcher degrades to the aggressive hot set and doctor reports it; never a silent EMFILE (§2.5)")
 	case nf.Soft < 1024:
-		b.add(g, "RLIMIT_NOFILE", CheckWARN, detail+" — soft limit bajo: el daemon lo sube al arrancar (soft→hard); si no puede, hot set más agresivo (§2.5)")
+		b.add(g, "RLIMIT_NOFILE", CheckWARN, detail+" — soft limit low: the daemon raises it at startup (soft→hard); if it cannot, a more aggressive hot set (§2.5)")
 	default:
 		b.add(g, "RLIMIT_NOFILE", CheckOK, detail)
 	}
@@ -586,7 +585,7 @@ func checkNOFILE(b *checkBuilder) {
 func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store.Store, now time.Time, meta map[string]string) {
 	g := "buffer"
 	if st == nil {
-		b.add(g, "salud", CheckINFO, "sin buffer (corre `scout watch` primero): sin salud que reportar")
+		b.add(g, "health", CheckINFO, "no buffer (run `scout watch` first): no health to report")
 		return
 	}
 	size := bufferSize(ps.Buffer)
@@ -594,43 +593,43 @@ func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 	detail := fmt.Sprintf("%s (%d bytes)", ps.Buffer, size)
 	switch {
 	case wal && shm:
-		detail += ", WAL activo (§5)"
+		detail += ", active WAL (§5)"
 	case wal:
-		detail += ", -wal presente sin -shm"
+		detail += ", -wal present without -shm"
 	default:
-		detail += ", sin sidecars WAL (buffer no abierto en escritura ahora mismo)"
+		detail += ", no WAL sidecars (buffer not open for write right now)"
 	}
-	b.add(g, "salud", CheckOK, detail)
-	// Identidad (Encargo 7/I6): hoy solo la migración y los tests escriben
-	// identity_version/identity_migrated — nadie los LEÍA. El doctor reporta
-	// el contrato declarado; un valor no-1 o una migración pendiente → WARN.
+	b.add(g, "health", CheckOK, detail)
+	// Identity (Task 7/I6): today only the migration and the tests write
+	// identity_version/identity_migrated — nobody READ them. The doctor reports
+	// the declared contract; a non-1 value or a pending migration → WARN.
 	switch iv := meta["identity_version"]; iv {
 	case "":
-		b.add(g, "identidad (I6)", CheckWARN, "meta.identity_version ausente: buffer creado antes del contrato de identidad v1 (Encargo 7) — la próxima apertura del daemon en modo escritura lo escribe")
+		b.add(g, "identity (I6)", CheckWARN, "meta.identity_version missing: buffer created before the identity contract v1 (Task 7) — the daemon's next write-mode open writes it")
 	case "1":
 		if n := meta["identity_migrated"]; n != "" {
-			b.add(g, "identidad (I6)", CheckOK, "contrato de identidad v1 (migración 1.2/1.3→1.4 aplicada: "+n+" fila(s) fusionada(s))")
+			b.add(g, "identity (I6)", CheckOK, "identity contract v1 (migration 1.2/1.3→1.4 applied: "+n+" row(s) merged)")
 		} else {
-			b.add(g, "identidad (I6)", CheckOK, "contrato de identidad v1 (sin migración: el buffer nació ya en el contrato)")
+			b.add(g, "identity (I6)", CheckOK, "identity contract v1 (no migration: the buffer was born in the contract)")
 		}
 	default:
-		b.add(g, "identidad (I6)", CheckWARN, "meta.identity_version = "+iv+" no reconocido (vigente '1', I6): actualiza scout — los agent_id pueden seguir otra composición")
+		b.add(g, "identity (I6)", CheckWARN, "meta.identity_version = "+iv+" unrecognized (current '1', I6): update scout — agent_id may follow another composition")
 	}
 	if cap := int64(cfg.Retention.DiskCapMB) * 1024 * 1024; cap > 0 && size > cap {
-		b.add(g, "tope de disco (§5)", CheckWARN, fmt.Sprintf("el buffer (%d bytes) supera el tope configurado (%d MB): la compactación es agresiva y doctor lo reporta (§5)", size, cfg.Retention.DiskCapMB))
+		b.add(g, "disk cap (§5)", CheckWARN, fmt.Sprintf("the buffer (%d bytes) exceeds the configured cap (%d MB): compaction is aggressive and doctor reports it (§5)", size, cfg.Retention.DiskCapMB))
 	} else {
-		b.add(g, "tope de disco (§5)", CheckOK, fmt.Sprintf("%d bytes de %d MB configurados", size, cfg.Retention.DiskCapMB))
+		b.add(g, "disk cap (§5)", CheckOK, fmt.Sprintf("%d bytes of %d MB configured", size, cfg.Retention.DiskCapMB))
 	}
 	ctx := context.Background()
 	if n, err := st.CountRawSamples(ctx); err != nil {
-		b.add(g, "muestras crudas", CheckWARN, err.Error())
+		b.add(g, "raw samples", CheckWARN, err.Error())
 	} else {
-		b.add(g, "muestras crudas", CheckINFO, fmt.Sprintf("%d filas (retención %d días, C5)", n, cfg.Retention.RawDays))
+		b.add(g, "raw samples", CheckINFO, fmt.Sprintf("%d rows (retention %d days, C5)", n, cfg.Retention.RawDays))
 	}
 	if ostats, err := st.LoadOutboxStats(ctx); err != nil {
 		b.add(g, "sync_outbox", CheckWARN, err.Error())
 	} else {
-		b.add(g, "sync_outbox", CheckINFO, fmt.Sprintf("%d fila(s), %d pendiente(s) (hito 1: sin push, §5)", ostats.Total, ostats.Pending))
+		b.add(g, "sync_outbox", CheckINFO, fmt.Sprintf("%d row(s), %d pending (milestone 1: no push, §5)", ostats.Total, ostats.Pending))
 	}
 	if stats, err := st.LoadCursorStats(ctx); err != nil {
 		b.add(g, "cursors", CheckWARN, err.Error())
@@ -639,7 +638,7 @@ func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 		if stats.StaleSource != "" {
 			oldest = truncate(stats.StaleSource, 24) + " (" + humanAgo(stats.OldestAt, now.UnixMilli()) + ")"
 		}
-		b.add(g, "cursors", CheckINFO, fmt.Sprintf("%d fuente(s) con cursor; la más vieja: %s (fuente-segura hasheada, C4)", stats.Total, oldest))
+		b.add(g, "cursors", CheckINFO, fmt.Sprintf("%d source(s) with cursor; oldest: %s (hashed source-safe, C4)", stats.Total, oldest))
 	}
 }
 
@@ -662,33 +661,33 @@ func checkPrivacy(ctx context.Context, b *checkBuilder, ps paths.PathSet, cfg co
 	sort.Strings(harnesses)
 	for _, h := range harnesses {
 		m := embedded[h]
-		b.add(g, "allowlist "+h, CheckINFO, fmt.Sprintf("allow [%s]; hash (HMAC local, §6.2) [%s]",
+		b.add(g, "allowlist "+h, CheckINFO, fmt.Sprintf("allow [%s]; hash (local HMAC, §6.2) [%s]",
 			strings.Join(m.Allow, ", "), strings.Join(m.Hash, ", ")))
 	}
 	if cfg.Privacy.AllowlistExtra != nil {
-		b.add(g, "allowlist_extra", CheckINFO, fmt.Sprintf("%v (SOLO puede restringir más, §7)", cfg.Privacy.AllowlistExtra))
+		b.add(g, "allowlist_extra", CheckINFO, fmt.Sprintf("%v (can ONLY restrict further, §7)", cfg.Privacy.AllowlistExtra))
 	}
 	if key, err := redactLoad(ps.HashKey); err == nil {
-		b.add(g, "huella hash_key_id (§6.2)", CheckINFO, key.Fingerprint()+" (la clave NUNCA viaja: no está en buffer, ni logs, ni outbox — R8)")
+		b.add(g, "fingerprint hash_key_id (§6.2)", CheckINFO, key.Fingerprint()+" (the key NEVER travels: not in buffer, nor logs, nor outbox — R8)")
 	} else {
-		b.add(g, "huella hash_key_id (§6.2)", CheckINFO, "sin clave local todavía (primer arranque del daemon la genera)")
+		b.add(g, "fingerprint hash_key_id (§6.2)", CheckINFO, "no local key yet (the daemon's first start generates it)")
 	}
-	// agent_locations (v1.6, punto 3): la ÚNICA tabla con la ruta en claro,
-	// LOCAL-ONLY por diseño — aquí se declara la frontera SIN imprimir
-	// ninguna ruta (el reporte de privacidad no lleva rutas, §6.2).
+	// agent_locations (v1.6, point 3): the ONLY table with the clear-text path,
+	// LOCAL-ONLY by design — here the boundary is declared WITHOUT printing
+	// any path (the privacy report carries no paths, §6.2).
 	policy := strings.ToLower(strings.TrimSpace(cfg.Paths.PathPolicy))
 	if policy == "" {
 		policy = "hash"
 	}
 	b.add(g, "agent_locations (v1.6, LOCAL-ONLY)", CheckINFO, fmt.Sprintf(
-		"ubicación y nombre legible del agente SOLO en el buffer local: jamás en samples/attrs/sync_outbox/export por defecto ni logs; paths.path_policy = %s (rige el export/push futuro, NUNCA status local; clear = el export lleva rutas en claro)", policy))
+		"agent location and readable name ONLY in the local buffer: never in samples/attrs/sync_outbox/export by default nor logs; paths.path_policy = %s (governs future export/push, NEVER local status; clear = the export carries clear-text paths)", policy))
 	if st == nil {
-		b.add(g, "muestra de attrs", CheckINFO, "sin buffer: sin muestra para auditoría")
+		b.add(g, "attrs sample", CheckINFO, "no buffer: no sample to audit")
 		return
 	}
 	views, err := st.LoadAgentViews(ctx)
 	if err != nil {
-		b.add(g, "muestra de attrs", CheckWARN, err.Error())
+		b.add(g, "attrs sample", CheckWARN, err.Error())
 		return
 	}
 	for _, v := range views {
@@ -698,7 +697,7 @@ func checkPrivacy(ctx context.Context, b *checkBuilder, ps paths.PathSet, cfg co
 		var pretty map[string]any
 		if json.Unmarshal([]byte(v.SampleAttrsJSON), &pretty) == nil {
 			if raw, err := json.Marshal(pretty); err == nil {
-				b.add(g, "muestra de attrs", CheckINFO, "agent "+truncate(v.AgentID, 40)+": "+truncate(string(raw), 300)+" (solo-métricas, ≤ 8 KB, §5)")
+				b.add(g, "attrs sample", CheckINFO, "agent "+truncate(v.AgentID, 40)+": "+truncate(string(raw), 300)+" (metrics-only, ≤ 8 KB, §5)")
 				break
 			}
 		}
@@ -707,16 +706,16 @@ func checkPrivacy(ctx context.Context, b *checkBuilder, ps paths.PathSet, cfg co
 
 // ---------------------------------------------------------------- install/uninstall
 
-// renderSteps imprime el resumen accionable de install/uninstall (tabla
-// [ESTADO] paso: detalle) + las notas de cierre. En JSON codifica los pasos.
-// El color NO se decide aquí con isTTY: consulta la ÚNICA puerta
-// (colorEnabled, color.go) que el comando resolvió al arrancar.
+// renderSteps prints the actionable install/uninstall summary (table
+// [STATE] step: detail) + the closing notes. In JSON it encodes the steps.
+// The color is NOT decided here with isTTY: it queries the UNIQUE gate
+// (colorEnabled, color.go) that the command resolved at startup.
 func renderSteps(w *os.File, cmdName string, steps []Check, asJSON, failed bool) {
 	if asJSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		// contract_version (paso 2): el contrato de salida --json declara su
-		// propia versión, independiente del schema_version del buffer.
+		// contract_version (step 2): the --json output contract declares its
+		// own version, independent of the buffer's schema_version.
 		_ = enc.Encode(map[string]any{"contract_version": ContractVersion, "command": cmdName, "steps": steps})
 		return
 	}
@@ -724,15 +723,15 @@ func renderSteps(w *os.File, cmdName string, steps []Check, asJSON, failed bool)
 	for _, c := range steps {
 		fmt.Fprintf(w, "[%s] %s: %s\n", colorDoctorState(c.State), c.Name, c.Detail)
 	}
-	fmt.Fprintf(w, "%s: %d paso(s)\n", cmdName, len(steps))
+	fmt.Fprintf(w, "%s: %d step(s)\n", cmdName, len(steps))
 	switch {
 	case cmdName == "install":
 		if !failed {
-			fmt.Fprintln(w, "→ Cierra y reabre el terminal para que el PATH nuevo surta efecto (si se modificó).")
-			fmt.Fprintln(w, "→ Verifica con: scout doctor   (y `scout status` tras el primer ciclo)")
+			fmt.Fprintln(w, "→ Close and reopen the terminal for the new PATH to take effect (if it was modified).")
+			fmt.Fprintln(w, "→ Verify with: scout doctor   (and `scout status` after the first cycle)")
 		}
 	case failed:
-		fmt.Fprintln(w, "→ uninstall terminó CON elementos críticos sin resolver (ver [FAIL] arriba): revisa y reintenta.")
+		fmt.Fprintln(w, "→ uninstall finished WITH unresolved critical items (see [FAIL] above): review and retry.")
 	}
 }
 
@@ -742,8 +741,8 @@ func renderDoctor(w *os.File, checks []Check, opts DoctorOptions) {
 	if opts.JSON {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		// contract_version (paso 2): el contrato de salida --json declara su
-		// propia versión, independiente del schema_version del buffer.
+		// contract_version (step 2): the --json output contract declares its
+		// own version, independent of the buffer's schema_version.
 		_ = enc.Encode(map[string]any{"contract_version": ContractVersion, "checks": checks})
 		return
 	}

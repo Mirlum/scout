@@ -1,18 +1,18 @@
 package parse
 
-// Lector de líneas JSONL en STREAMING por offset (R13a/R13, §3.1 jsonl_line_schema):
+// JSONL line reader with offset-based STREAMING (R13a/R13, §3.1 jsonl_line_schema):
 //
-//   - el archivo se lee INCREMENTALMENTE desde el cursor (offset de la pasada
-//     anterior): JAMÁS se carga el archivo entero (líneas de cientos de KB/MB
-//     son normales: el contenido completo vive dentro de una línea);
-//   - BOM inicial y CRLF/LF se toleran SIN romper los offsets del cursor
-//     (los offsets son siempre bytes reales del archivo);
-//   - la ÚLTIMA línea truncada (append concurrente del harness) se entrega
-//     marcada como incompleta: el llamador la descarta y devuelve el cursor
-//     al INICIO de esa línea para re-parsearla en la próxima pasada (R13d);
-//   - redacción por campos, nunca sobre la línea cruda (D1): esta capa solo
-//     transporta bytes de la línea ACTUAL (§1.1 p3: "nunca entra en memoria
-//     más allá de la línea/fila que se está parseando").
+//   - the file is read INCREMENTALLY from the cursor (the offset from the
+//     previous pass): the complete file is NEVER loaded (lines of hundreds
+//     of KB/MB are normal: the complete content lives within one line);
+//   - an initial BOM and CRLF/LF are tolerated WITHOUT breaking cursor offsets
+//     (the offsets are always actual file bytes);
+//   - the LAST truncated line (concurrent harness append) is delivered
+//     marked as incomplete: the caller discards it and returns the cursor
+//     to the START of that line to re-parse it on the next pass (R13d);
+//   - field-level redaction, never on the raw line (D1): this layer only
+//     transports the CURRENT line's bytes (§1.1 p3: "it never enters memory
+//     beyond the line/row being parsed").
 
 import (
 	"bufio"
@@ -21,21 +21,21 @@ import (
 	"os"
 )
 
-// bom es el UTF-8 BOM (EF BB BF) que claude-code puede escribir al inicio del
-// transcript; se salta SOLO cuando el cursor arranca en 0 (R13b).
+// bom is the UTF-8 BOM (EF BB BF) that claude-code may write at the start of
+// the transcript; it is skipped ONLY when the cursor starts at 0 (R13b).
 var bom = []byte{0xEF, 0xBB, 0xBF}
 
-// lineChunk es una línea entregada por el lector streaming.
+// lineChunk is a line delivered by the streaming reader.
 type lineChunk struct {
-	Start    int64  // offset de la línea en el archivo (bytes)
-	End      int64  // offset del PRÓXIMO byte a leer tras la línea (incluye \n si existe)
-	Raw      []byte // contenido SIN terminador (sin \r\n / \n; sin BOM)
-	Complete bool   // false = última línea sin \n (posible append truncado, R13d)
+	Start    int64  // line offset in the file (bytes)
+	End      int64  // offset of the NEXT byte to read after the line (includes \n if present)
+	Raw      []byte // content WITHOUT terminator (without \r\n / \n; without BOM)
+	Complete bool   // false = last line without \n (possible truncated append, R13d)
 }
 
-// lineReader lee un archivo por líneas desde un offset, tolerando BOM/CRLF/LF.
-// Cada llamada a next() entrega UNA línea: la memoria acotada es la línea
-// actual (R13a), nunca el archivo.
+// lineReader reads a file line by line from an offset, tolerating BOM/CRLF/LF.
+// Each call to next() delivers ONE line: the bounded memory is the current
+// line (R13a), never the file.
 type lineReader struct {
 	f       *os.File
 	br      *bufio.Reader
@@ -43,11 +43,11 @@ type lineReader struct {
 	skipBOM bool
 }
 
-// openLineReader abre path y posiciona el cursor en start. Con start == 0 se
-// salta el BOM si existe; con start > 0 (reanudación por offset) NO hay BOM
-// que saltar (el BOM solo existe al inicio del archivo).
+// openLineReader opens path and positions the cursor at start. With
+// start == 0 it skips the BOM if present; with start > 0 (offset resumption)
+// there is NO BOM to skip (the BOM only exists at the start of the file).
 func openLineReader(path string, start int64) (*lineReader, error) {
-	f, err := os.Open(path) // SOLO lectura; jamás escritura en el árbol del harness
+	f, err := os.Open(path) // READ ONLY; never write in the harness tree
 	if err != nil {
 		return nil, fmt.Errorf("parse: abriendo transcript: %w", err)
 	}
@@ -59,19 +59,18 @@ func openLineReader(path string, start int64) (*lineReader, error) {
 	return lr, nil
 }
 
-// newLineReader posiciona un handle YA ABIERTO en start y lo envuelve en el
-// lector de líneas. El handle pasa a ser propiedad del lineReader (close lo
-// cierra): el caller NO debe cerrarlo.
+// newLineReader positions an ALREADY OPEN handle at start and wraps it in the
+// line reader. The handle becomes owned by the lineReader (close closes it):
+// the caller must NOT close it.
 //
-// Se usa desde el camino de presupuesto (§9.4): la fuente se abre UNA vez y
-// ese mismo handle da el tamaño (fstat), el file-id y el contenido — antes
-// eran hasta cinco syscalls por fuente (existencia + tamaño + file-id +
-// apertura de lectura), y bajo una tormenta de eventos eso era el coste
-// dominante del daemon.
+// It is used from the budget path (§9.4): the source is opened ONCE, and
+// that same handle provides the size (fstat), file-id, and content — before
+// there were up to five syscalls per source (existence + size + file-id +
+// read open), and under an event storm that was the daemon's dominant cost.
 //
-// remaining: los bytes que quedan por leer (-1 = desconocido). El buffer se
-// dimensiona a lo que hay que leer (tope 64 KB): reservar 64 KB para leer
-// un byte era presión de GC sin sentido bajo una tormenta de eventos.
+// remaining: the bytes left to read (-1 = unknown). The buffer is sized to
+// what must be read (64 KB maximum): allocating 64 KB to read one byte was
+// pointless GC pressure under an event storm.
 func newLineReader(f *os.File, start, remaining int64) (*lineReader, error) {
 	if f == nil {
 		return nil, fmt.Errorf("parse: handle nulo")
@@ -92,17 +91,17 @@ func newLineReader(f *os.File, start, remaining int64) (*lineReader, error) {
 		f:      f,
 		br:     bufio.NewReaderSize(f, size),
 		offset: start,
-		// BOM: solo con arranque en 0. Si hay BOM, next() lo consume.
+		// BOM: only when starting at 0. If present, next() consumes it.
 		skipBOM: start == 0,
 	}, nil
 }
 
-// next entrega la siguiente línea. Devuelve io.EOF al terminar.
-// Costo de memoria: una línea (los transcripts tienen líneas de cientos de
-// KB/MB con contenido completo: es el presupuesto del diseño, R13a).
+// next delivers the next line. Returns io.EOF when finished.
+// Memory cost: one line (transcripts have lines of hundreds of KB/MB with
+// complete content: this is the design budget, R13a).
 func (lr *lineReader) next() (lineChunk, error) {
-	// BOM inicial (R13b): se salta una única vez, sin corromper el offset
-	// lógico del resto (el cursor salta exactamente los 3 bytes del BOM).
+	// Initial BOM (R13b): it is skipped once, without corrupting the logical
+	// offset of the rest (the cursor skips exactly the BOM's 3 bytes).
 	if lr.skipBOM {
 		lr.skipBOM = false
 		peek, err := lr.br.Peek(3)
@@ -123,14 +122,14 @@ func (lr *lineReader) next() (lineChunk, error) {
 	}
 	lr.offset += int64(len(raw))
 	complete := raw[len(raw)-1] == '\n'
-	// Sin terminador y con datos = última línea posiblemente truncada
-	// (append concurrente, R13d): se entrega igual, el llamador decide.
+	// No terminator and with data = possibly truncated last line
+	// (concurrent append, R13d): it is delivered as-is; the caller decides.
 	content := raw
 	if complete {
-		content = raw[:len(raw)-1] // quita '\n'
+		content = raw[:len(raw)-1] // remove '\n'
 	}
-	// CRLF/LF (R13b): quita '\r' final si lo hay; los offsets ya fueron
-	// contados en BYTES reales y no se rompen.
+	// CRLF/LF (R13b): remove the final '\r' if present; the offsets were
+	// already counted in actual BYTES and are not broken.
 	if len(content) > 0 && content[len(content)-1] == '\r' {
 		content = content[:len(content)-1]
 	}

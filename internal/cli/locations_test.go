@@ -1,11 +1,11 @@
 package cli
 
-// status y export con la ubicación del agente (v1.6, punto 3):
-//   - tabla: AGENTE = nombre legible ('<carpeta> <id corto>'), UBICACIÓN
-//     reemplaza a la críptica RAÍZ-hash (ruta con ~ para el home);
-//   - --json: display_name SIEMPRE; working_directory SOLO con
-//     --with-paths (un JSON compartido no filtra rutas por accidente);
-//   - export: respeta paths.path_policy (hash/basename/clear).
+// status and export with the agent location (v1.6, point 3):
+//   - table: AGENT = readable name ('<carpeta> <id corto>'), LOCATION
+//     replaces the cryptic RAÍZ-hash (~ path for home);
+//   - --json: display_name ALWAYS; working_directory ONLY with
+//     --with-paths (a shared JSON does not leak paths by accident);
+//   - export: respects paths.path_policy (hash/basename/clear).
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ import (
 )
 
 // writeBufferConLocation: buffer con UN agente + SU fila de agent_locations.
-func writeBufferConLocation(t *testing.T, agentID, dir string) (paths.PathSet, string) {
+func writeBufferWithLocation(t *testing.T, agentID, dir string) (paths.PathSet, string) {
 	t.Helper()
 	ps := tmpPathSet(t)
 	now := time.Now().UnixMilli()
@@ -44,16 +44,16 @@ func writeBufferConLocation(t *testing.T, agentID, dir string) (paths.PathSet, s
 	return ps, dir
 }
 
-func TestStatusTablaNombreLegibleYUbicacion(t *testing.T) {
+func TestStatusTableReadableNameAndLocation(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	dir := filepath.ToSlash(home) + "/proyectos/mi-proyecto"
 	agentID := "opencode:opencode.db:ses_dbfe63755ffeLbQHtfB3f5Fi3a"
-	ps, _ := writeBufferConLocation(t, agentID, dir)
+	ps, _ := writeBufferWithLocation(t, agentID, dir)
 
 	_, view, out, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
 	wantDisplay := "mi-proyecto " + agentloc.ShortSessionID(agentID)
 	if len(view.Agents) == 0 {
-		t.Fatal("status sin agentes")
+		t.Fatal("status without agents")
 	}
 	a := view.Agents[0]
 	if a.DisplayName != wantDisplay {
@@ -67,22 +67,22 @@ func TestStatusTablaNombreLegibleYUbicacion(t *testing.T) {
 	}
 	// La tabla LOCAL muestra el nombre legible y la ruta con ~ para el home.
 	if !strings.Contains(out, wantDisplay) {
-		t.Errorf("tabla sin el nombre legible %q:\n%s", wantDisplay, out)
+		t.Errorf("table missing the readable name %q:\n%s", wantDisplay, out)
 	}
-	if !strings.Contains(out, "UBICACIÓN") {
-		t.Errorf("tabla sin la columna UBICACIÓN (reemplazo de RAÍZ-hash, v1.6):\n%s", out)
+	if !strings.Contains(out, "LOCATION") {
+		t.Errorf("table missing the LOCATION column (replacement for RAÍZ-hash, v1.6):\n%s", out)
 	}
 	if !strings.Contains(out, "~/proyectos/mi-proyecto") {
-		t.Errorf("tabla sin la ruta con ~ para el home:\n%s", out)
+		t.Errorf("table missing the ~ path for home:\n%s", out)
 	}
 	if strings.Contains(out, "RAÍZ") {
-		t.Errorf("tabla aún con la columna RAÍZ (v1.6: reemplazada por UBICACIÓN):\n%s", out)
+		t.Errorf("table still has the RAÍZ column (v1.6: replaced by LOCATION):\n%s", out)
 	}
 }
 
-func TestStatusAgenteSinLocationFallback(t *testing.T) {
-	// Sin agent_locations aún (buffer viejo / agente nuevo): fallback honesto
-	// al id nativo y "(desconocida)" — nunca una ruta reconstruida (R5).
+func TestStatusAgentWithoutLocationFallback(t *testing.T) {
+	// No agent_locations yet (old buffer / new agent): honest fallback
+	// to the native id and "(unknown)" — never a reconstructed path (R5).
 	ps := tmpPathSet(t)
 	now := time.Now().UnixMilli()
 	agentID := "opencode:opencode.db:ses_sinloc12345"
@@ -90,23 +90,23 @@ func TestStatusAgenteSinLocationFallback(t *testing.T) {
 		[]model.Sample{sampleOf(agentID, now, model.EstadoOK, "actividad_reciente", 100, nil)})
 	_, view, out, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
 	if len(view.Agents) == 0 {
-		t.Fatal("status sin agentes")
+		t.Fatal("status without agents")
 	}
-	if !strings.Contains(out, "(desconocida)") {
-		t.Errorf("sin ubicación conocida la tabla debe decir (desconocida) (R5):\n%s", out)
+	if !strings.Contains(out, "(unknown)") {
+		t.Errorf("without a known location the table must say (unknown) (R5):\n%s", out)
 	}
 	if !strings.Contains(out, "ses_sinloc12345") {
-		t.Errorf("fallback al id nativo ausente:\n%s", out)
+		t.Errorf("fallback to the native id missing:\n%s", out)
 	}
 }
 
-func TestStatusJSONSinRutasPorDefectoYConWithPaths(t *testing.T) {
+func TestStatusJSONNoPathsByDefaultAndWithPaths(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	dir := filepath.ToSlash(home) + "/proyectos/mi-proyecto"
 	agentID := "opencode:opencode.db:ses_dbfe63755ffeLbQHtfB3f5Fi3a"
-	ps, _ := writeBufferConLocation(t, agentID, dir)
+	ps, _ := writeBufferWithLocation(t, agentID, dir)
 
-	// Default: display_name sí; working_directory NO (compartible).
+	// Default: display_name yes; working_directory NO (shareable).
 	_, _, out, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{JSON: true})
 	var v StatusView
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
@@ -145,7 +145,7 @@ func TestExportPathPolicy(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	dir := filepath.ToSlash(home) + "/proyectos/mi-proyecto"
 	agentID := "opencode:opencode.db:ses_dbfe63755ffeLbQHtfB3f5Fi3a"
-	ps, _ := writeBufferConLocation(t, agentID, dir)
+	ps, _ := writeBufferWithLocation(t, agentID, dir)
 	wantDisplay := "mi-proyecto " + agentloc.ShortSessionID(agentID)
 
 	cases := []struct {
@@ -163,17 +163,17 @@ func TestExportPathPolicy(t *testing.T) {
 			cfg := config.Defaults()
 			cfg.Paths.PathPolicy = c.policy
 			out, errw := runExportCaptured(t, ps, cfg, ExportOptions{Format: "jsonl"})
-			recs := []string{}
+			records := []string{}
 			for _, r := range strings.Split(out, "\n") {
 				if strings.TrimSpace(r) != "" {
-					recs = append(recs, r)
+					records = append(records, r)
 				}
 			}
 			var agentRec map[string]any
-			for _, r := range recs {
+			for _, r := range records {
 				var m map[string]any
 				if err := json.Unmarshal([]byte(r), &m); err != nil {
-					t.Fatalf("línea no JSON: %v", err)
+					t.Fatalf("line is not JSON: %v", err)
 				}
 				if m["kind"] == "agent" {
 					agentRec = m
@@ -197,8 +197,8 @@ func TestExportPathPolicy(t *testing.T) {
 			} else if _, ok := agentRec["display_name"]; ok {
 				t.Errorf("policy %s: export lleva display_name (debe omitirse)", c.policy)
 			}
-			if c.wantAdver != strings.Contains(errw, "ADVERTENCIA") {
-				t.Errorf("policy %s: advertencia de privacidad = %v, want %v", c.policy, strings.Contains(errw, "ADVERTENCIA"), c.wantAdver)
+			if c.wantAdver != strings.Contains(errw, "PRIVACY WARNING") {
+				t.Errorf("policy %s: advertencia de privacidad = %v, want %v", c.policy, strings.Contains(errw, "PRIVACY WARNING"), c.wantAdver)
 			}
 		})
 	}
@@ -208,7 +208,7 @@ func TestExportCSVPathPolicy(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	dir := filepath.ToSlash(home) + "/proyectos/mi-proyecto"
 	agentID := "opencode:opencode.db:ses_dbfe63755ffeLbQHtfB3f5Fi3a"
-	ps, _ := writeBufferConLocation(t, agentID, dir)
+	ps, _ := writeBufferWithLocation(t, agentID, dir)
 	cfg := config.Defaults()
 	cfg.Paths.PathPolicy = "basename"
 	out, _ := runExportCaptured(t, ps, cfg, ExportOptions{Format: "csv"})

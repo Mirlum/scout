@@ -4,6 +4,6 @@ package cli
 
 import "os"
 
-// enableWindowsVT es no-op fuera de Windows: los terminales POSIX interpretan
-// los escapes de forma nativa (y en auto el color ya exige TTY).
+// enableWindowsVT is a no-op outside Windows: POSIX terminals interpret
+// the escapes natively (and in auto mode color already requires a TTY).
 func enableWindowsVT(*os.File) bool { return true }

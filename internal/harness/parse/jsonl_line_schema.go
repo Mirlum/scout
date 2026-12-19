@@ -1,45 +1,46 @@
 package parse
 
-// Estrategia jsonl_line_schema (§3.1, v1.5; H1–H6 v1.3): transcripts JSONL de
-// claude-code (`~/.claude/projects/<slug>/<session-uuid>.jsonl`), con:
+// The jsonl_line_schema strategy (§3.1, v1.5; H1–H6 v1.3): JSONL transcripts of
+// claude-code (`~/.claude/projects/<slug>/<session-uuid>.jsonl`), with:
 //
-//   (R13a) parseo STREAMING por offset: el archivo se lee incrementalmente
-//          desde el cursor guardado; JAMÁS se carga el archivo entero (líneas
-//          de cientos de KB/MB con contenido completo son normales);
-//   (R13)  tolerancia por línea: BOM inicial y CRLF/LF sin romper offsets;
-//          última línea truncada (append concurrente) → descartada y
-//          re-parseada en la próxima pasada (cursor al inicio de la línea);
-//          línea no-JSON → ParseError con offset+hash, JAMÁS la línea cruda
-//          (D1); sesión con RESUME reabierta (mismo uuid) → el cursor por
-//          archivo continúa;
-//   (H1)   deduplicación CRÍTICA de `usage` por `dedup_key` (message.id):
-//          un turno API = N líneas `assistant` con el MISMO usage — sumar
-//          naive multiplica por el nº de bloques (error de orden de
-//          magnitud); el extractor agrupa y se queda con el ÚLTIMO valor
-//          visto. El estado dedup es ACUMULADO por fuente: un delta que
-//          parte un turno entre dos pasadas sigue deduplicando correcto;
-//   (H3)   rutas de campos reales: `message.model`, `message.usage.*`
-//          (input/output/cache_read/cache_creation) con CANDIDATAS ordenadas
-//          (C1); `cwd` solo como insumo del project_hash (HMAC, H4 — jamás
-//          persistido en claro); `agent_id` fuente-segura (C4: jamás slug);
-//   (H2)   subagentes `<session-uuid>/subagents/agent-<agentId>.jsonl`
-//          (isSidechain: true) como fuentes adicionales del mismo harness;
-//          su ausencia es DATO, no error; el vínculo padre→hijo usa
+//   (R13a) STREAMING parse by offset: the file is read incrementally from the
+//          saved cursor; the whole file is NEVER loaded (lines of hundreds of
+//          KB/MB with complete content are normal);
+//   (R13)  per-line tolerance: an initial BOM and CRLF/LF without breaking
+//          the offsets; the last truncated line (concurrent append) →
+//          discarded and re-parsed in the next pass (the cursor goes to the
+//          start of the line); a non-JSON line → ParseError with offset+hash,
+//          NEVER the raw line (D1); a session with RESUME reopened (same uuid)
+//          → the per-file cursor continues;
+//   (H1)   CRITICAL deduplication of `usage` by `dedup_key` (message.id): one
+//          API turn = N `assistant` lines with the SAME usage — adding them
+//          naively multiplies by the number of blocks (an error of order of
+//          magnitude); the extractor groups them and keeps the LAST value
+//          seen. The dedup state is ACCUMULATED per source: a delta that
+//          splits a turn between two passes still deduplicates correctly;
+//   (H3)   the real field paths: `message.model`, `message.usage.*`
+//          (input/output/cache_read/cache_creation) with ORDERED CANDIDATES
+//          (C1); `cwd` only as an input of the project_hash (HMAC, H4 — NEVER
+//          persisted in clear text); `agent_id` safe-source (C4: never the
+//          slug);
+//   (H2)   subagents `<session-uuid>/subagents/agent-<agentId>.jsonl`
+//          (isSidechain: true) as additional sources of the same harness;
+//          their absence is DATA, not an error; the parent→child link uses
 //          `toolUseResult.agentId` (parent_agent_id);
-//          `sourceToolAssistantUUID` NO es el puntero de spawn;
-//   (H5)   sin registro terminal: "terminado" = mtime (llega del watcher,
-//          paso 4); a nivel parser la vida se deriva de los timestamps de
-//          las líneas; tipos bookkeeping conocidos → NO inflan
-//          unknown_lines; tipos verdaderamente desconocidos → cuentan
-//          (insumo de schema_drift);
-//   (H6d)  filtro de non-transcripts: solo `*.jsonl` nombre-uuid; otros
-//          archivos del dir del slug tolerados sin alarmar;
-//   (A1)   SHA-256 del SHAPE observado (claves aplanadas por tipo de
-//          entrada) contra los fixtures conocidos → schema_unverified /
-//          schema_drift.
+//          `sourceToolAssistantUUID` is NOT the spawn pointer;
+//   (H5)   no terminal record: "finished" = mtime (it comes from the watcher,
+//          step 4); at the parser level the life is derived from the timestamps
+//          of the lines; known bookkeeping types → they do NOT inflate
+//          unknown_lines; truly unknown types → they count (an input of
+//          schema_drift);
+//   (H6d)  the non-transcript filter: only `*.jsonl` with a uuid name; the
+//          other files of the slug dir are tolerated without alarming;
+//   (A1)   SHA-256 of the observed SHAPE (keys flattened by entry type)
+//          against the known fixtures → schema_unverified / schema_drift.
 //
-// Frontera igual que sqlite_table_scan: la salida es Sample/AgentRecord +
-// info de cursor (offset/uuid/file-id) — SIN persistencia (paso 4, §12).
+// The boundary is the same as sqlite_table_scan: the output is
+// Sample/AgentRecord + cursor info (offset/uuid/file-id) — WITHOUT
+// persistence (step 4, §12).
 
 import (
 	"crypto/sha256"
@@ -61,24 +62,25 @@ import (
 	"github.com/mirlum/scout/internal/redact"
 )
 
-// AgentRecord es lo que el paso 4 persistirá en agents (§5) — el mismo
-// esquema de sqlite_table_scan (nombre histórico de M1.3).
+// AgentRecord is what step 4 will persist in agents (§5) — the same schema as
+// sqlite_table_scan (historical name from M1.3).
 type AgentRecord = SQLiteAgentRecord
 
-// jsonlUnknownRatioThreshold (§9.5): tasa de líneas no reconocidas sobre este
-// umbral → UNKNOWN schema_drift.
+// jsonlUnknownRatioThreshold (§9.5): the rate of unrecognized lines above
+// this threshold → UNKNOWN schema_drift.
 const jsonlUnknownRatioThreshold = 0.5
 
-// jsonlShapeDepth: profundidad máx del aplanado de claves para el shape
-// observado (message.usage.input_tokens queda a profundidad 3).
+// jsonlShapeDepth: max depth of the key flattening for the observed shape
+// (message.usage.input_tokens stays at depth 3).
 const jsonlShapeDepth = 4
 
-// jsonlSubagentsPattern: ÚNICO patrón extra_paths soportado (H2, claude-code).
+// jsonlSubagentsPattern: the ONLY supported extra_paths pattern (H2,
+// claude-code).
 var jsonlSubagentsPattern = regexp.MustCompile(`^<session-uuid>/subagents/agent-<agentId>\.jsonl$`)
 
-// jsonlUUIDCore: núcleo uuid (36 chars, guiones en las posiciones canónicas).
-// El filtro H6d: los transcripts son `<uuid>.jsonl` y los dirs de subagentes
-// `<uuid>/`; cualquier otro nombre del dir del slug se TOLERA sin alarmar.
+// jsonlUUIDCore: the uuid core (36 chars, dashes in the canonical positions).
+// The H6d filter: the transcripts are `<uuid>.jsonl` and the subagent dirs
+// `<uuid>/`; any other name of the slug dir is TOLERATED without alarming.
 var jsonlUUIDCore = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func isUUIDFile(name string) bool {
@@ -87,7 +89,7 @@ func isUUIDFile(name string) bool {
 
 func isUUIDDir(name string) bool { return jsonlUUIDCore.MatchString(name) }
 
-// JSONLUsage son los CUATRO contadores enteros del usage (H3, §2.1):
+// JSONLUsage is the FOUR integer counters of usage (H3, §2.1):
 // input_tokens, output_tokens, cache_read_input_tokens,
 // cache_creation_input_tokens.
 type JSONLUsage struct {
@@ -97,8 +99,8 @@ type JSONLUsage struct {
 	CacheCreationTokens int64 `json:"cache_creation_input_tokens"`
 }
 
-// Add suma usages YA DEDUPADOS (H1: nunca se suman líneas crudas del mismo
-// message.id — solo un valor por id).
+// Add sums ALREADY-DEDUPED usages (H1: raw lines of the same message.id are
+// never summed — only one value per id).
 func (u JSONLUsage) Add(o JSONLUsage) JSONLUsage {
 	return JSONLUsage{
 		InputTokens:         u.InputTokens + o.InputTokens,
@@ -108,47 +110,46 @@ func (u JSONLUsage) Add(o JSONLUsage) JSONLUsage {
 	}
 }
 
-// JSONLSourceState es el estado dedup acumulado de UNA fuente (archivo) entre
-// pasadas (H1 entre deltas: un turno API repartido entre dos pasadas sigue
-// deduplicando correcto). El paso 4 lo persiste junto al cursor — el parser
-// NO persiste (frontera igual que opencode).
+// JSONLSourceState is the dedup state accumulated for ONE source (file)
+// across passes (H1 across deltas: an API turn split between two passes
+// still dedups correctly). Step 4 persists it next to the cursor — the
+// parser does NOT persist (same boundary as opencode).
 //
-// Crecimiento del estado (v1.5, presupuesto §9.4): `Usage` retiene
-// ~100 B/turno/fuente SIN evicción en el parser — el precio de los totales
-// acumulados en sesiones con resume (H5), donde un mismo transcript abarca
-// días o miles de turnos y cada id debe seguir deduplicando (el último valor
-// por message.id gana). La política de cap/compaction vive en el wiring del
-// paso 4 (internal/aggregate, DECISIÓN del paquete): cap POR FUENTE (512,
-// consolidación FIFO en `__consolidated__` — los totales siguen EXACTOS),
-// cap GLOBAL a escala Store (config aggregate.dedup_state_total_cap: se
-// consolidan primero las fuentes menos recientemente activas — el estado
-// persistido NO necesita el histórico completo por fuente, solo las
-// entradas recientes + totales, porque los acumulados que alimentan las
-// deltas derivan de la última muestra persistida, §6.1/C5) y
-// RECONSTRUCCIÓN del mapa tras cada consolidación (la evicción no devuelve
-// los buckets de un mapa Go: factor dominante del residente a escala).
-// Con esas cotas el estado queda acotado por más que crezca el host; el
-// parser solo produce el estado.
+// State growth (v1.5, §9.4 budget): `Usage` retains ~100 B/turn/source
+// WITHOUT eviction in the parser — the price of accumulated totals in
+// sessions with resume (H5), where one transcript spans days or thousands
+// of turns and every id must keep deduping (the last value per message.id
+// wins). The cap/compaction policy lives in the step 4 wiring
+// (internal/aggregate, the package's DECISION): per-SOURCE cap (512, FIFO
+// consolidation into `__consolidated__` — totals stay EXACT), Store-scale
+// GLOBAL cap (config aggregate.dedup_state_total_cap: least recently
+// active sources are consolidated first — the persisted state does NOT
+// need the full history per source, only recent entries + totals, because
+// the accumulators feeding the deltas derive from the last persisted
+// sample, §6.1/C5) and map REBUILD after each consolidation (eviction
+// does not return a Go map's buckets: the dominant resident factor at
+// scale). With those bounds the state stays bounded no matter how the
+// host grows; the parser only produces the state.
 type JSONLSourceState struct {
-	Fuente string `json:"fuente"` // ruta relativa al root (nombre-uuid; sin slug ni cwd, C4/H4)
-	// Usage: dedup por message.id (H1) — ÚLTIMO valor visto por id, acumulado.
+	Fuente string `json:"fuente"` // relative path to the root (uuid name; no slug nor cwd, C4/H4)
+	// Usage: dedup by message.id (H1) — LAST value seen per id, accumulated.
 	Usage map[string]JSONLUsage `json:"usage"`
-	// FirstSeenMS/LastSeenMS: timestamps de las líneas (epoch ms); el resume
-	// REABRE el mismo archivo (H5): el rango puede abarcar días.
+	// FirstSeenMS/LastSeenMS: line timestamps (epoch ms); a resume REOPENS
+	// the same file (H5): the range can span days.
 	FirstSeenMS   int64  `json:"first_seen_ms"`
 	LastSeenMS    int64  `json:"last_seen_ms"`
-	LastTimestamp string `json:"last_timestamp,omitempty"` // ISO 8601 cruda de la última línea con timestamp
+	LastTimestamp string `json:"last_timestamp,omitempty"` // raw ISO 8601 of the last line with a timestamp
 	Model         string `json:"model,omitempty"`
-	Version       string `json:"version,omitempty"` // del CLI que escribió la línea — insumo de drift (H3)
-	CWD           string `json:"cwd,omitempty"`     // insumo del hash (H4): jamás persistido en claro (viaja solo por redact)
+	Version       string `json:"version,omitempty"` // of the CLI that wrote the line — drift input (H3)
+	CWD           string `json:"cwd,omitempty"`     // hash input (H4): never persisted in clear (travels only through redact)
 	SessionID     string `json:"session_id,omitempty"`
-	// SpawnedAgents: agentIds sembrados por ESTA fuente (toolUseResult.agentId
-	// — el vínculo padre→subagente VERIFICADO, H2; sourceToolAssistantUUID no).
+	// SpawnedAgents: agentIds seeded by THIS source (toolUseResult.agentId —
+	// the VERIFIED parent→subagent link, H2; sourceToolAssistantUUID is not).
 	SpawnedAgents map[string]struct{} `json:"spawned_agents,omitempty"`
-	ToolCalls     int                 `json:"tool_calls"` // bloques tool_use (SOLO conteo, jamás contenido)
+	ToolCalls     int                 `json:"tool_calls"` // tool_use blocks (COUNT only, never content)
 }
 
-// cloneState copia el estado (el estado del caller jamás se muta en sitio).
+// cloneState copies the state (the caller's state is never mutated in place).
 func cloneState(st *JSONLSourceState) *JSONLSourceState {
 	if st == nil {
 		return nil
@@ -165,8 +166,8 @@ func cloneState(st *JSONLSourceState) *JSONLSourceState {
 	return &out
 }
 
-// mergeStates fusiona la pasada nueva sobre el estado acumulado anterior
-// (H1: el último valor de cada message.id gana, dentro y entre pasadas).
+// mergeStates merges the new pass over the previously accumulated state
+// (H1: the last value of each message.id wins, within and across passes).
 func mergeStates(prior, pass *JSONLSourceState) *JSONLSourceState {
 	if prior == nil {
 		return cloneState(pass)
@@ -176,7 +177,7 @@ func mergeStates(prior, pass *JSONLSourceState) *JSONLSourceState {
 		return out
 	}
 	for k, v := range pass.Usage {
-		out.Usage[k] = v // ÚLTIMO VALOR GANA (H1)
+		out.Usage[k] = v // LAST VALUE WINS (H1)
 	}
 	if pass.FirstSeenMS > 0 && (out.FirstSeenMS == 0 || pass.FirstSeenMS < out.FirstSeenMS) {
 		out.FirstSeenMS = pass.FirstSeenMS
@@ -206,7 +207,7 @@ func mergeStates(prior, pass *JSONLSourceState) *JSONLSourceState {
 	return out
 }
 
-// sumUsage suma los valores DEDUPADOS (H1): un valor por message.id.
+// sumUsage sums the DEDUPED values (H1): one value per message.id.
 func sumUsage(usage map[string]JSONLUsage) JSONLUsage {
 	var total JSONLUsage
 	for _, u := range usage {
@@ -215,34 +216,33 @@ func sumUsage(usage map[string]JSONLUsage) JSONLUsage {
 	return total
 }
 
-// JSONLScanParams son los params del manifiesto (§3.3 v1.5) decodificados.
+// JSONLScanParams are the manifest params (§3.3 v1.5) decoded.
 type JSONLScanParams struct {
 	Glob           string   // "*.jsonl" (H6d)
 	DedupKey       string   // "message.id" (H1)
 	UsageAt        string   // "message.usage" (H3)
-	AssistantModel []string // candidatas C1 (p. ej. [message.model])
-	AssistantUsage []string // candidatas C1 (p. ej. [message.usage, usage])
+	AssistantModel []string // C1 candidates (e.g. [message.model])
+	AssistantUsage []string // C1 candidates (e.g. [message.usage, usage])
 	UserKind       string   // "doble-semantica" (H5)
-	KnownDiscarded []string // tipos bookkeeping que NO inflan unknown_lines (H5)
+	KnownDiscarded []string // bookkeeping types that do NOT inflate unknown_lines (H5)
 }
 
-// JSONLScanOptions parametrizan un Scan individual.
+// JSONLScanOptions parametrize an individual Scan.
 type JSONLScanOptions struct {
-	// Cursors: fuente-segura → offset de la pasada anterior (R13a). nil =
-	// primera pasada (offset 0). El resume REABRE el mismo archivo (H5): el
-	// cursor continúa; un archivo reescrito por debajo del cursor →
-	// re-parse completo desde 0 con estado fresco.
+	// Cursors: safe-source → offset of the previous pass (R13a). nil =
+	// first pass (offset 0). A resume REOPENS the same file (H5): the
+	// cursor continues; a file rewritten under the cursor → full re-parse
+	// from 0 with fresh state.
 	Cursors map[string]int64
-	// States: estado dedup acumulado por fuente (H1 entre pasadas). nil =
-	// primera pasada.
+	// States: dedup state accumulated per source (H1 across passes). nil =
+	// first pass.
 	//
-	// Es un CALLBACK, no un mapa: el parser pide el estado SOLO de las
-	// fuentes cuyo estado necesita (las que muestrea o las que fusiona).
-	// Cargar un estado cuesta al llamador una consulta a la base, y bajo
-	// una tormenta de eventos las fuentes cuyos bytes NO cambiaron son la
-	// mayoría: pedirlas todas era el coste dominante del daemon (§9.4). El
-	// callback DEBE ser idempotente (puede llamarse más de una vez por
-	// misma rel).
+	// It is a CALLBACK, not a map: the parser asks for the state ONLY of
+	// the sources it needs (the ones it samples or merges). Loading a state
+	// costs the caller a DB query, and under an event storm the sources
+	// whose bytes did NOT change are the majority: asking for all of them
+	// was the dominant cost of the daemon (§9.4). The callback MUST be
+	// idempotent (it may be called more than once per same rel).
 	States func(rel string) *JSONLSourceState
 	// Only: the sources to scan, as rels relative to the root (slash). nil =
 	// the whole target (the periodic cycle). The EVENT path passes only the
@@ -253,11 +253,11 @@ type JSONLScanOptions struct {
 	// The sources are built from the rels (no directory listing): the
 	// watcher already knows which file changed.
 	Only []string
-	// KnownSchemaHashes: hashes de fixtures conocidos (schema_observations,
-	// A1/§9.5). nil = nada verificado aún → schema_unverified. NOTA
-	// DOCUMENTAL (ORD v1.3): con fixtures documentales el wiring real pasa
-	// SOLO hashes de captura real → `doctor` reporta schema_unverified hasta
-	// capturar claude-code (§9.3 nota honesta).
+	// KnownSchemaHashes: known fixture hashes (schema_observations,
+	// A1/§9.5). nil = nothing verified yet → schema_unverified. DOCUMENTAL
+	// NOTE (ORD v1.3): with documentary fixtures the real wiring passes
+	// ONLY real-capture hashes → `doctor` reports schema_unverified until
+	// claude-code is captured (§9.3 honest note).
 	KnownSchemaHashes map[string]struct{}
 	// OnlyChanged: emit samples and agent records ONLY for the sources that
 	// produced new data. The periodic reconciliation cycle keeps emitting one
@@ -269,20 +269,20 @@ type JSONLScanOptions struct {
 	OnlyChanged bool
 }
 
-// JSONLFileResult es el resultado por fuente (archivo): cursor + contadores.
+// JSONLFileResult is the per-source (file) result: cursor + counters.
 type JSONLFileResult struct {
-	Fuente        string   // ruta relativa al root (nombre-uuid; sin slug ni cwd — C4/H4)
-	SessionID     string   // id-nativo: session-uuid (raíz) o agentId (subagente)
-	Sidechain     bool     // H2: isSidechain true en subagents/
-	AgentID       string   // '<harness>:<fuente-segura>:<id-nativo>' (C4)
-	ParentAgentID string   // resuelto vía toolUseResult.agentId del PADRE (H2); vacío = raíz o sin enlace verificado
-	Offset        int64    // cursor final: offset del próximo byte a leer (R13a)
-	Inode         string   // file-id del OS (Windows: file-id NTFS nativo vía GetFileInformationByHandle — [A VERIFICAR] cerrado en el paso 4, a9dfc1b/ffb752b)
-	Truncated     bool     // última línea truncada descartada (R13d): re-parse en la próxima pasada
-	UnknownLines  int      // tipos NO declarados (insumo de schema_drift, H5)
-	ParseErrors   []string // errores D1 seguros (offset+hash; jamás la línea cruda)
-	SpawnedAgents []string // agentIds sembrados por esta fuente (ordenados; determinista)
-	Unreadable    bool     // la fuente no pudo abrirse → UNKNOWN source_unreadable (§1.5)
+	Fuente        string   // relative path to the root (uuid name; no slug nor cwd — C4/H4)
+	SessionID     string   // native id: session-uuid (root) or agentId (subagent)
+	Sidechain     bool     // H2: isSidechain true in subagents/
+	AgentID       string   // '<harness>:<safe-source>:<native-id>' (C4)
+	ParentAgentID string   // resolved via the PARENT's toolUseResult.agentId (H2); empty = root or no verified link
+	Offset        int64    // final cursor: offset of the next byte to read (R13a)
+	Inode         string   // OS file-id (Windows: native NTFS file-id via GetFileInformationByHandle — [TO VERIFY] closed in step 4, a9dfc1b/ffb752b)
+	Truncated     bool     // last truncated line discarded (R13d): re-parse on the next pass
+	UnknownLines  int      // undeclared types (schema_drift input, H5)
+	ParseErrors   []string // safe D1 errors (offset+hash; never the raw line)
+	SpawnedAgents []string // agentIds seeded by this source (sorted; deterministic)
+	Unreadable    bool     // the source could not be opened → UNKNOWN source_unreadable (§1.5)
 	// NoNewData: the source has no bytes beyond the cursor — it was opened
 	// for readability but NOT parsed (budget fast path, §9.4). The accumulated
 	// state (H1) is unchanged, so the daemon does not re-ingest it.
@@ -298,14 +298,14 @@ type JSONLFileResult struct {
 	// cursor and no sample. The reconciliation forgets it (D9).
 	Gone bool
 
-	parsed     int  // líneas JSON válidas procesadas (para el ratio del drift)
-	resetState bool // archivo reescrito bajo el cursor → el estado previo no aplica
+	parsed     int  // valid JSON lines processed (for the drift ratio)
+	resetState bool // file rewritten under the cursor → the previous state no longer applies
 }
 
-// JSONLScanResult es el resultado de un Scan de la estrategia.
+// JSONLScanResult is the result of a strategy Scan.
 type JSONLScanResult struct {
 	Root string
-	// Schema (A1): hash del shape observado vs fixtures conocidos.
+	// Schema (A1): hash of the observed shape vs known fixtures.
 	SchemaHash   string
 	SchemaKnown  bool
 	SchemaIssue  model.StatusReason // "" | schema_drift | schema_unverified
@@ -313,10 +313,10 @@ type JSONLScanResult struct {
 	Files        []JSONLFileResult
 	Samples      []model.Sample
 	Agents       []AgentRecord
-	Cursors      map[string]int64             // fuente-segura → offset final (paso 4)
-	States       map[string]*JSONLSourceState // estado dedup acumulado (H1) para el paso 4
-	Tolerated    []string                     // non-transcripts tolerados sin alarmar (H6d)
-	Inodes       map[string]string            // fuente-segura → file-id (paso 4)
+	Cursors      map[string]int64             // safe-source → final offset (step 4)
+	States       map[string]*JSONLSourceState // accumulated dedup state (H1) for step 4
+	Tolerated    []string                     // tolerated non-transcripts without alarming (H6d)
+	Inodes       map[string]string            // safe-source → file-id (step 4)
 	// Budget counters (§9.4): what this pass actually did.
 	// FilesSkipped: sources with no bytes beyond the cursor (not parsed).
 	// StatesCloned: accumulated states copied (H1 merge) — the metric that
@@ -329,31 +329,31 @@ type JSONLScanResult struct {
 	// daemon uses this to avoid recording a fake shape observation per
 	// event, §9.4/§9.5).
 	ParsedLines int
-	// SourceUnreadable: el ROOT del dir de proyecto es ilegible (§1.5).
+	// SourceUnreadable: the ROOT of the project dir is unreadable (§1.5).
 	SourceUnreadable bool
-	UnreadableDetail string // diagnóstico en memoria; sin rutas sensibles
+	UnreadableDetail string // in-memory diagnostic; no sensitive paths
 }
 
-// JSONLScan es la estrategia parametrizada por un manifiesto validado.
+// JSONLScan is the strategy parameterized by a validated manifest.
 type JSONLScan struct {
 	manifest manifest.Manifest
 	params   JSONLScanParams
 	th       Thresholds
 }
 
-// NewJSONLScan construye la estrategia desde un manifiesto validado (§3.1).
-// El manifiesto ya pasó la regla de carga (deny dura C3); aquí se decodifican
-// los params estrictamente y se re-verifican las reglas H1/H3/H4/H6d/H2.
+// NewJSONLScan builds the strategy from a validated manifest (§3.1).
+// The manifest already passed the load rule (hard deny C3); here the params
+// are decoded strictly and rules H1/H3/H4/H6d/H2 are re-verified.
 func NewJSONLScan(m manifest.Manifest, th Thresholds) (*JSONLScan, error) {
 	if m.Strategy != StrategyJSONLLineSchema {
-		return nil, fmt.Errorf("parse: manifiesto %s con strategy %q no es jsonl_line_schema", m.Harness, m.Strategy)
+		return nil, fmt.Errorf("parse: manifest %s with strategy %q is not jsonl_line_schema", m.Harness, m.Strategy)
 	}
 	if err := m.Validate(); err != nil {
-		return nil, fmt.Errorf("parse: manifiesto %s inválido: %w", m.Harness, err)
+		return nil, fmt.Errorf("parse: invalid manifest %s: %w", m.Harness, err)
 	}
 	pb, err := yaml.Marshal(m.Params)
 	if err != nil {
-		return nil, fmt.Errorf("parse: params no serializables: %w", err)
+		return nil, fmt.Errorf("parse: params not serializable: %w", err)
 	}
 	var raw struct {
 		Glob     string               `yaml:"glob"`
@@ -364,19 +364,19 @@ func NewJSONLScan(m manifest.Manifest, th Thresholds) (*JSONLScan, error) {
 	dec := yaml.NewDecoder(strings.NewReader(string(pb)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&raw); err != nil {
-		return nil, fmt.Errorf("parse: params de jsonl_line_schema inválidos: %w", err)
+		return nil, fmt.Errorf("parse: invalid jsonl_line_schema params: %w", err)
 	}
 	if raw.Glob != "*.jsonl" {
-		return nil, fmt.Errorf("parse: glob %q — jsonl_line_schema exige \"*.jsonl\" nombre-uuid (H6d: non-transcripts tolerados)", raw.Glob)
+		return nil, fmt.Errorf("parse: glob %q — jsonl_line_schema requires uuid-named \"*.jsonl\" (H6d: non-transcripts tolerated)", raw.Glob)
 	}
 	if strings.TrimSpace(raw.DedupKey) == "" {
-		return nil, fmt.Errorf("parse: params.dedup_key requerido (H1: dedup del usage por message.id)")
+		return nil, fmt.Errorf("parse: params.dedup_key required (H1: dedup of usage by message.id)")
 	}
 	if strings.HasPrefix(raw.DedupKey, "$") || strings.Contains(raw.DedupKey, "[") {
-		return nil, fmt.Errorf("parse: dedup_key %q fuera del vocabulario (ruta de claves dotted, p. ej. message.id)", raw.DedupKey)
+		return nil, fmt.Errorf("parse: dedup_key %q out of vocabulary (dotted key path, e.g. message.id)", raw.DedupKey)
 	}
 	if strings.TrimSpace(raw.UsageAt) == "" {
-		return nil, fmt.Errorf("parse: params.usage_at requerido (H3: usage NO es top-level en claude-code)")
+		return nil, fmt.Errorf("parse: params.usage_at required (H3: usage is NOT top-level in claude-code)")
 	}
 
 	params := JSONLScanParams{Glob: raw.Glob, DedupKey: raw.DedupKey, UsageAt: raw.UsageAt}
@@ -393,11 +393,11 @@ func NewJSONLScan(m manifest.Manifest, th Thresholds) (*JSONLScan, error) {
 				return nil, err
 			}
 			if len(spec.Model) == 0 || len(spec.Usage) == 0 {
-				return nil, fmt.Errorf("parse: entries.assistant exige candidatas model/usage (C1/H3)")
+				return nil, fmt.Errorf("parse: entries.assistant requires model/usage candidates (C1/H3)")
 			}
 			for _, c := range append(append([]string{}, spec.Model...), spec.Usage...) {
 				if strings.HasPrefix(c, "$") || strings.Contains(c, "[") {
-					return nil, fmt.Errorf("parse: candidata %q fuera del vocabulario (rutas dotted, C1)", c)
+					return nil, fmt.Errorf("parse: candidate %q out of vocabulary (dotted paths, C1)", c)
 				}
 			}
 			params.AssistantModel = spec.Model
@@ -410,7 +410,7 @@ func NewJSONLScan(m manifest.Manifest, th Thresholds) (*JSONLScan, error) {
 				return nil, err
 			}
 			if spec.Kind != "doble-semantica" {
-				return nil, fmt.Errorf("parse: entries.user.kind %q desconocido (H5: doble-semantica prompt vs tool_result)", spec.Kind)
+				return nil, fmt.Errorf("parse: unknown entries.user.kind %q (H5: doble-semantica prompt vs tool_result)", spec.Kind)
 			}
 			params.UserKind = spec.Kind
 		case "known_discarded":
@@ -420,11 +420,11 @@ func NewJSONLScan(m manifest.Manifest, th Thresholds) (*JSONLScan, error) {
 			}
 			params.KnownDiscarded = list
 		default:
-			return nil, fmt.Errorf("parse: entries.%q desconocida (declaradas: assistant, user, known_discarded — H5)", name)
+			return nil, fmt.Errorf("parse: unknown entry %q (declared: assistant, user, known_discarded — H5)", name)
 		}
 	}
 	if !assistantSeen {
-		return nil, fmt.Errorf("parse: entries.assistant requerida (H3: model/usage de claude-code)")
+		return nil, fmt.Errorf("parse: entries.assistant required (H3: claude-code model/usage)")
 	}
 	foundUsageAt := false
 	for _, c := range params.AssistantUsage {
@@ -433,25 +433,25 @@ func NewJSONLScan(m manifest.Manifest, th Thresholds) (*JSONLScan, error) {
 		}
 	}
 	if !foundUsageAt {
-		return nil, fmt.Errorf("parse: usage_at %q no está entre las candidatas de usage %v (C1/H3)", params.UsageAt, params.AssistantUsage)
+		return nil, fmt.Errorf("parse: usage_at %q is not among the usage candidates %v (C1/H3)", params.UsageAt, params.AssistantUsage)
 	}
-	// H4 (defensa en profundidad): el insumo del project_hash es el cwd.
+	// H4 (defense in depth): the input of the project_hash is the cwd.
 	if !containsStr(m.Hash, "cwd") {
-		return nil, fmt.Errorf("parse: hash %v sin \"cwd\" (H4: project_hash desde el CWD de las líneas, JAMÁS desde el slug)", m.Hash)
+		return nil, fmt.Errorf("parse: hash %v without \"cwd\" (H4: project_hash from the lines' CWD, NEVER from the slug)", m.Hash)
 	}
-	// Defensa: si lo extraído no está en allow, redact lo descartaría en
-	// silencio (§6.2) — el manifiesto debe declarar las rutas H3 críticas.
+	// Defense: if what is extracted is not in allow, redact would drop it
+	// silently (§6.2) — the manifest must declare the critical H3 paths.
 	for _, need := range []string{"message.model",
 		"message.usage.input_tokens", "message.usage.output_tokens",
 		"message.usage.cache_read_input_tokens", "message.usage.cache_creation_input_tokens"} {
 		if !containsStr(m.Allow, need) {
-			return nil, fmt.Errorf("parse: allow sin %q — la extracción H3 se descartaría en la frontera (§6.2)", need)
+			return nil, fmt.Errorf("parse: allow without %q — the H3 extraction would be dropped at the boundary (§6.2)", need)
 		}
 	}
-	// H2: extra_paths con el patrón subagents/ (ÚNICO soportado).
+	// H2: extra_paths with the subagents/ pattern (the ONLY supported one).
 	for _, p := range m.ExtraPaths {
 		if !jsonlSubagentsPattern.MatchString(p) {
-			return nil, fmt.Errorf("parse: extra_paths %q — jsonl_line_schema soporta SOLO %q (H2: subagents/ de claude-code)", p, jsonlSubagentsPattern.String())
+			return nil, fmt.Errorf("parse: extra_paths %q — jsonl_line_schema supports ONLY %q (H2: claude-code subagents/)", p, jsonlSubagentsPattern.String())
 		}
 	}
 	if th == (Thresholds{}) {
@@ -460,8 +460,8 @@ func NewJSONLScan(m manifest.Manifest, th Thresholds) (*JSONLScan, error) {
 	return &JSONLScan{manifest: m, params: params, th: th}, nil
 }
 
-// strictEntryDecode decodifica un nodo YAML de entries rechazando claves no
-// declaradas (validación estricta §3.1).
+// strictEntryDecode decodes an entries YAML node, rejecting undeclared keys
+// (strict validation §3.1).
 func strictEntryDecode(name string, node yaml.Node, out any) error {
 	var probe map[string]yaml.Node
 	if err := node.Decode(&probe); err != nil {
@@ -471,7 +471,7 @@ func strictEntryDecode(name string, node yaml.Node, out any) error {
 		switch k {
 		case "model", "usage", "kind":
 		default:
-			return fmt.Errorf("parse: entries.%s.%q no declarada (validación estricta §3.1)", name, k)
+			return fmt.Errorf("parse: entries.%s.%q not declared (strict validation §3.1)", name, k)
 		}
 	}
 	if err := node.Decode(out); err != nil {
@@ -489,32 +489,33 @@ func containsStr(list []string, s string) bool {
 	return false
 }
 
-// jsonlSource es una fuente descubierta en el dir del slug.
+// jsonlSource is a source discovered in the slug dir.
 type jsonlSource struct {
-	rel       string // ruta relativa al root (fuente-segura, C4/H4)
+	rel       string // relative path to the root (safe-source, C4/H4)
 	abs       string
-	native    string // session-uuid (raíz) o agentId (subagente)
+	native    string // session-uuid (root) or agentId (subagent)
 	sidechain bool
 }
 
-// agentIDJSONL construye el agent_id (contrato de identidad v1, §5, Encargo 7/
-// I1): 'harness:<id-nativo>'. La fuente-segura (ruta relativa hasheada, C4)
-// dejó de ser parte de la identidad — variaba entre OS/versiones y duplicaba
-// agentes; sigue viva como DATO (clave de cursors/dedup). El id-nativo de un
-// subagente es '<session-uuid>/<agentId>' (nativeJSONL): agentId NO es único
-// entre sesiones; el uuid del padre es un identificador NATIVO de sesión
-// (hex canónico del layout H2), jamás una ruta de máquina.
+// agentIDJSONL builds the agent_id (identity contract v1, §5, Assignment 7/
+// I1): 'harness:<native-id>'. The safe-source (hashed relative path, C4)
+// stopped being part of the identity — it varied across OS/versions and
+// duplicated agents; it lives on as DATA (cursors/dedup key). The native id
+// of a subagent is '<session-uuid>/<agentId>' (nativeJSONL): agentId is NOT
+// unique across sessions; the parent uuid is a NATIVE session identifier
+// (canonical hex of the H2 layout), never a machine path.
 func agentIDJSONL(harness, native string) string {
 	return harness + ":" + native
 }
 
-// nativeJSONL compone el id-nativo de identidad de UNA fuente: raíz =
-// session-uuid; subagente = '<session-uuid-padre>/<agentId>' (I3). El uuid del
-// padre sale del LAYOUT del harness (H2: `<session-uuid>/subagents/…`) — el
-// MISMO uuid que verifica el enlace spawn del padre (toolUseResult.agentId).
-// NO se usa el sessionId de las líneas del subagente: puede no coincidir con
-// el dir tras copias/reanudaciones del transcript (hallazgo del test del
-// Encargo 7); el uuid del dir es el identificador NATIVO de la sesión padre.
+// nativeJSONL composes the identity native id of ONE source: root =
+// session-uuid; subagent = '<parent-session-uuid>/<agentId>' (I3). The
+// parent uuid comes from the harness LAYOUT (H2: `<session-uuid>/subagents/…`)
+// — the SAME uuid that verifies the parent's spawn link
+// (toolUseResult.agentId). The subagent's line sessionId is NOT used: it may
+// not match the dir after transcript copies/resumes (finding of the
+// Assignment 7 test); the dir uuid is the NATIVE identifier of the parent
+// session.
 func nativeJSONL(so jsonlSource) string {
 	if !so.sidechain {
 		return so.native
@@ -532,7 +533,7 @@ func (s *JSONLScan) enumerate(root string, res *JSONLScanResult) []jsonlSource {
 	dirEntries, err := os.ReadDir(root)
 	if err != nil {
 		res.SourceUnreadable = true
-		res.UnreadableDetail = "dir de proyecto ilegible"
+		res.UnreadableDetail = "unreadable project dir"
 		return nil
 	}
 	var sources []jsonlSource
@@ -546,7 +547,8 @@ func (s *JSONLScan) enumerate(root string, res *JSONLScanResult) []jsonlSource {
 	for _, name := range names {
 		de := byName[name]
 		if !isUUIDFile(name) && !isUUIDDir(name) {
-			// H6d: solo `*.jsonl` nombre-uuid; el resto se TOLERA sin alarmar.
+			// H6d: only uuid-named `*.jsonl`; the rest is TOLERATED without
+			// alarming.
 			res.Tolerated = append(res.Tolerated, name)
 			continue
 		}
@@ -555,8 +557,9 @@ func (s *JSONLScan) enumerate(root string, res *JSONLScanResult) []jsonlSource {
 				res.Tolerated = append(res.Tolerated, name)
 				continue
 			}
-			// H2: dir del session-uuid → subagentes del mismo harness; su
-			// ausencia es DATO (H6e): un dir sin subagents/ no es error.
+			// H2: session-uuid dir → subagents of the same harness; their
+			// absence is DATA (H6e): a dir without subagents/ is not an
+			// error.
 			subDir := filepath.Join(root, name, "subagents")
 			subEntries, serr := os.ReadDir(subDir)
 			if serr != nil {
@@ -586,10 +589,10 @@ func (s *JSONLScan) enumerate(root string, res *JSONLScanResult) []jsonlSource {
 			}
 			continue
 		}
-		// Archivo de sesión raíz (isSidechain false — H2: las builds 2.1.x no
-		// intercalan sidechains en el archivo principal). id-nativo = uuid
-		// (sin extensión); el cursor/agent_id es por ARCHIVO, jamás por slug
-		// (H4).
+		// Root session file (isSidechain false — H2: 2.1.x builds do not
+		// interleave sidechains in the main file). native id = uuid
+		// (without extension); the cursor/agent_id is per FILE, never per
+		// slug (H4).
 		sources = append(sources, jsonlSource{
 			rel:    name,
 			abs:    filepath.Join(root, name),
@@ -676,18 +679,18 @@ func sourceFromRel(root, rel string) (jsonlSource, bool) {
 	return jsonlSource{}, false
 }
 
-// Scan ejecuta un ciclo de extracción sobre el root dado (un dir de proyecto
-// con slug, que contiene `<session-uuid>.jsonl` y opcionalmente
-// `<session-uuid>/subagents/agent-<agentId>.jsonl`, §3.3). red es OBLIGATORIO
-// (§6.2: nada sale del extractor sin pasar por redact). now fija el "ahora"
-// de la derivación de estados (fixtures con now congelado: deterministas).
+// Scan runs an extraction cycle over the given root (a project dir with a
+// slug, containing `<session-uuid>.jsonl` and optionally
+// `<session-uuid>/subagents/agent-<agentId>.jsonl`, §3.3). red is MANDATORY
+// (§6.2: nothing leaves the extractor without passing through redact). now
+// fixes "now" for state derivation (fixtures with frozen now: deterministic).
 //
-// Los errores NO abortan el contrato: un dir ilegible produce un resultado
-// con SourceUnreadable y las líneas corruptas son ParseErrors D1 — la
-// honestidad del UNKNOWN (ADR-0008, §1.5).
+// Errors do NOT abort the contract: an unreadable dir produces a result
+// with SourceUnreadable and corrupt lines are D1 ParseErrors — the honesty
+// of UNKNOWN (ADR-0008, §1.5).
 func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts JSONLScanOptions) (*JSONLScanResult, error) {
 	if red == nil {
-		return nil, fmt.Errorf("parse: redactor obligatorio (§6.2: todo pasa por redact)")
+		return nil, fmt.Errorf("parse: redactor mandatory (§6.2: everything goes through redact)")
 	}
 	res := &JSONLScanResult{
 		Root:    root,
@@ -696,7 +699,8 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		Inodes:  map[string]string{},
 	}
 
-	// 1) Listado del dir del slug (H6d: non-transcripts tolerados sin alarmar).
+	// 1) Listing of the slug dir (H6d: non-transcripts tolerated without
+	// alarming).
 	//
 	// EVENT path (opts.Only): the sources are the ones the watcher reported
 	// — the directory listing is NOT read (the watcher already knows which
@@ -709,12 +713,12 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		sources = s.enumerate(root, res)
 	}
 
-	// 2) Streaming por offset por fuente (R13a); shape observado (A1).
+	// 2) Per-source streaming by offset (R13a); observed shape (A1).
 	shapes := map[string]map[string]struct{}{}
 	fileResults := map[string]*JSONLFileResult{}
 	var totalParsed, totalUnknown int
-	// Los estados pedidos en esta pasada (el callback puede llamarse dos
-	// veces por la misma rel: la fusión y el vínculo padre→hijo).
+	// The states asked for in this pass (the callback may be called twice
+	// for the same rel: the merge and the parent→child link).
 	asked := map[string]*JSONLSourceState{}
 	priorOf := func(rel string) *JSONLSourceState {
 		if opts.States == nil {
@@ -749,18 +753,17 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		totalParsed += fr.parsed
 		totalUnknown += fr.UnknownLines
 
-		// 3) Fusión con el estado acumulado (H1 entre pasadas). Un archivo
-		// reescrito por debajo del cursor reinicia el estado (resetState).
+		// 3) Merge with the accumulated state (H1 across passes). A file
+		// rewritten under the cursor resets the state (resetState).
 		//
-		// El estado acumulado se pide SOLO cuando hace falta:
-		//   - la fuente se MUESTREA (sus attrs llevan los acumulados): el
-		//     ciclo periódico muestrea todas (§6.1), el event path solo
-		//     las que cambiaron;
-		//   - la fuente produjo datos NUEVOS (la fusión, H1).
-		// Una fuente sin datos nuevos conserva su estado intacto: pedirlo
-		// costaba una consulta a la base por fuente y la fusión copiaba
-		// todo el mapa de usage — el coste dominante de la tormenta
-		// (§9.4).
+		// The accumulated state is asked for ONLY when needed:
+		//   - the source is SAMPLED (its attrs carry the accumulated
+		//     values): the periodic cycle samples all (§6.1), the event
+		//     path only the changed ones;
+		//   - the source produced NEW data (the merge, H1).
+		// A source with no new data keeps its state intact: asking for it
+		// cost a DB query per source and the merge copied the whole usage
+		// map — the dominant cost of the storm (§9.4).
 		var merged *JSONLSourceState
 		switch {
 		case fr.resetState:
@@ -802,7 +805,7 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		res.Inodes[so.rel] = fr.Inode
 	}
 
-	// 4) Hash del schema observado (A1) + drift/unverified.
+	// 4) Hash of the observed schema (A1) + drift/unverified.
 	res.SchemaHash = schemaHashJSONL(shapes)
 	res.ParsedLines = totalParsed
 	_, res.SchemaKnown = opts.KnownSchemaHashes[res.SchemaHash]
@@ -811,18 +814,19 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 	}
 	switch {
 	case res.UnknownRatio > jsonlUnknownRatioThreshold:
-		res.SchemaIssue = model.ReasonSchemaDrift // §9.5: tasa de líneas no reconocidas sobre umbral
+		res.SchemaIssue = model.ReasonSchemaDrift // §9.5: unrecognized-line rate over threshold
 	case !res.SchemaKnown:
-		// A1: hash sin fixture conocido — también cuando no se registró
-		// ningún hash (nil = nada verificado → schema_unverified; NOTA
-		// DOCUMENTAL ORD v1.3: así lo reportará doctor hasta captura real).
+		// A1: hash with no known fixture — also when no hash was
+		// registered (nil = nothing verified → schema_unverified;
+		// DOCUMENTAL NOTE ORD v1.3: that is what doctor will report until
+		// a real capture).
 		res.SchemaIssue = model.ReasonSchemaUnverified
 	}
 
-	// 5) Vínculo padre→subagente (H2): toolUseResult.agentId del PADRE →
-	// parent_agent_id del subagente (solo con enlace VERIFICADO; parent
-	// colgante → vacío, como D6/X2).
-	spawnedBy := map[string]string{} // agentId sembrado → agent_id de la raíz
+	// 5) Parent→subagent link (H2): the PARENT's toolUseResult.agentId →
+	// the subagent's parent_agent_id (only with a VERIFIED link; dangling
+	// parent → empty, as D6/X2).
+	spawnedBy := map[string]string{} // spawned agentId → root's agent_id
 	for _, so := range sources {
 		if so.sidechain {
 			continue
@@ -846,7 +850,7 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		}
 	}
 
-	// 6) Muestras + registros de agents (orden determinista por fuente).
+	// 6) Samples + agent records (deterministic order by source).
 	rels := make([]string, 0, len(fileResults))
 	for rel := range fileResults {
 		rels = append(rels, rel)
@@ -876,8 +880,8 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 		// Changed: the source produced NEW data in this pass (at least one
 		// complete JSON line, or the file was rewritten under the cursor).
 		fr.Changed = fr.parsed > 0 || fr.resetState
-		// res.Files keeps ONE entry per source discovered (R13a: cursor por
-		// fuente) — the parser reports what it saw, not what it wrote.
+		// res.Files keeps ONE entry per source discovered (R13a: cursor per
+		// source) — the parser reports what it saw, not what it wrote.
 		res.Files = append(res.Files, *fr)
 		// Event path (OnlyChanged): a source whose data did NOT change (an
 		// append that is not a complete line yet, a file nobody touched) does
@@ -900,64 +904,64 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 	return res, nil
 }
 
-// sourceFields produce el mapa de campos (pre-redact) de la fuente: SOLO
-// claves de la allowlist del manifiesto (§6.2 capa 1) — el contenido jamás
-// está aquí (message.content/toolUseResult.stdout nunca se extraen). Las
-// métricas de usage son los valores DEDUPADOS acumulados (H1).
+// sourceFields produces the source's field map (pre-redact): ONLY keys from
+// the manifest allowlist (§6.2 layer 1) — content is never here
+// (message.content/toolUseResult.stdout are never extracted). The usage
+// metrics are the accumulated DEDUPED values (H1).
 func (s *JSONLScan) sourceFields(st *JSONLSourceState, sidechain bool, native string) map[string]any {
 	f := map[string]any{
 		"isSidechain": sidechain,
 	}
 	if st.SessionID != "" {
-		f["sessionId"] = st.SessionID // sessionId nativo (raíz: uuid del archivo; subagente: el de la raíz, fuente verificada)
+		f["sessionId"] = st.SessionID // native sessionId (root: file uuid; subagent: the root's, verified source)
 	} else {
-		f["sessionId"] = native // id-nativo (raíz: session-uuid; subagente: agentId, H2)
+		f["sessionId"] = native // native id (root: session-uuid; subagent: agentId, H2)
 	}
 	if st.LastTimestamp != "" {
-		f["timestamp"] = st.LastTimestamp // ISO 8601 con ms y Z (H3)
+		f["timestamp"] = st.LastTimestamp // ISO 8601 with ms and Z (H3)
 	}
 	if st.Version != "" {
-		f["version"] = st.Version // del CLI que escribió la línea (insumo de drift)
+		f["version"] = st.Version // of the CLI that wrote the line (drift input)
 	}
 	if sidechain {
-		f["agentId"] = native // agentId = nombre de archivo (H2)
+		f["agentId"] = native // agentId = file name (H2)
 	}
 	if st.Model != "" {
-		f["message.model"] = st.Model // H3: el modelo NO es top-level
+		f["message.model"] = st.Model // H3: the model is NOT top-level
 	}
 	if len(st.Usage) > 0 {
-		u := sumUsage(st.Usage) // H1: un valor por message.id (último gana)
+		u := sumUsage(st.Usage) // H1: one value per message.id (last wins)
 		f["message.usage.input_tokens"] = u.InputTokens
 		f["message.usage.output_tokens"] = u.OutputTokens
 		f["message.usage.cache_read_input_tokens"] = u.CacheReadTokens
 		f["message.usage.cache_creation_input_tokens"] = u.CacheCreationTokens
 	}
 	if st.CWD != "" {
-		f["cwd"] = st.CWD // H4: insumo del hash — redact lo convierte a cwd_hash
+		f["cwd"] = st.CWD // H4: hash input — redact turns it into cwd_hash
 	}
 	return f
 }
 
-// assemble construye la muestra (§1.5/§5) y el registro de agents (§5) desde
-// la salida YA redactada (todo pasa por redact, §6.2). Los attrs llevan
-// SOLO métricas: valores redactados + contadores DERIVADOS por el parser
-// (turns/tool_calls/unknown_lines/parse_errors/schema_hash) — enteros y
-// enums, jamás contenido (§5, tope 8 KB verificado por Validate).
+// assemble builds the sample (§1.5/§5) and the agent record (§5) from the
+// ALREADY redacted output (everything passes through redact, §6.2). Attrs
+// carry ONLY metrics: redacted values + counters DERIVED by the parser
+// (turns/tool_calls/unknown_lines/parse_errors/schema_hash) — integers and
+// enums, never content (§5, 8 KB cap verified by Validate).
 func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSONLScanResult, nowMs int64, agentID, parent string, redacted map[string]any) (model.Sample, AgentRecord, error) {
 	sample := model.Sample{
 		AgentID: agentID,
 		Ts:      nowMs,
-		// Confidence: los tokens/modelo se leen DIRECTAMENTE del transcript
-		// (valores medidos de la fuente; el costo es otra cosa — cost_source:
-		// none, H3).
+		// Confidence: tokens/model are read DIRECTLY from the transcript
+		// (measured values from the source; cost is another thing —
+		// cost_source: none, H3).
 		Confidence: model.ConfidenceMeasured,
 		Attrs:      map[string]any{},
 	}
-	// Estado (§1.5): el schema issue decide PRIMERO (honestidad — el estado
-	// derivado NO se inventa cuando el shape no es confiable); si no, la vida
-	// se deriva de los timestamps de las líneas (H5: sin registro terminal;
-	// "terminado" = mtime, que llega del watcher en el paso 4). El par
-	// EstadoConMotivo hace imposible un estado no-OK sin motivo.
+	// State (§1.5): the schema issue decides FIRST (honesty — the derived
+	// state is NOT invented when the shape is unreliable); otherwise life is
+	// derived from the line timestamps (H5: no terminal record; "finished" =
+	// mtime, which arrives from the watcher in step 4). The EstadoConMotivo
+	// pair makes a non-OK state without a reason impossible.
 	var par model.EstadoConMotivo
 	switch {
 	case fr.Unreadable:
@@ -967,8 +971,8 @@ func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSO
 	case st.LastSeenMS > 0 && nowMs-st.LastSeenMS <= s.th.ActiveAfter.Milliseconds():
 		par = model.OKMotivado("actividad_reciente")
 	default:
-		// Sesión sin actividad dentro del umbral: reposo legítimo (§1.5 OK:
-		// "sin actividad esperada: el agente terminó su turno").
+		// Session with no activity within the threshold: legitimate rest
+		// (§1.5 OK: "no activity expected: the agent finished its turn").
 		par = model.OKMotivado("historica")
 	}
 	sample.Aplicar(par)
@@ -978,10 +982,10 @@ func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSO
 	in := numOfFlat(redacted, "message.usage.input_tokens")
 	out := numOfFlat(redacted, "message.usage.output_tokens")
 	if in != 0 || out != 0 {
-		total := in + out // tokens de la muestra = in+out DEDUPADOS (H1)
+		total := in + out // sample tokens = DEDUPED in+out (H1)
 		sample.Tokens = &total
 	}
-	// attrs = métricas de allow (normalizadas) + contadores derivados.
+	// attrs = allow metrics (normalized) + derived counters.
 	attrs := sample.Attrs
 	if in != 0 || out != 0 {
 		attrs["tokens_input"] = in
@@ -1005,69 +1009,68 @@ func (s *JSONLScan) assemble(st *JSONLSourceState, fr *JSONLFileResult, res *JSO
 	if v, ok := redacted["sessionId"].(string); ok {
 		attrs["session_id"] = v
 	}
-	attrs["turns"] = len(st.Usage)     // turnos API dedupados (H1)
-	attrs["tool_calls"] = st.ToolCalls // SOLO conteo (§6.2)
+	attrs["turns"] = len(st.Usage)     // deduped API turns (H1)
+	attrs["tool_calls"] = st.ToolCalls // COUNT only (§6.2)
 	attrs["unknown_lines"] = fr.UnknownLines
 	attrs["parse_errors"] = len(fr.ParseErrors)
 	attrs["schema_hash"] = res.SchemaHash
 	if parent != "" {
-		attrs["parent_agent_id"] = parent // H2/D6: vínculo verificado
+		attrs["parent_agent_id"] = parent // H2/D6: verified link
 	}
 	if err := sample.Validate(); err != nil {
-		return model.Sample{}, AgentRecord{}, fmt.Errorf("parse: muestra de %s viola el contrato: %w", agentID, err)
+		return model.Sample{}, AgentRecord{}, fmt.Errorf("parse: sample from %s violates the contract: %w", agentID, err)
 	}
 	agent := AgentRecord{
 		AgentID:       agentID,
 		Harness:       s.manifest.Harness,
-		Version:       st.Version,                  // del CLI que escribió la línea (H3)
-		ProjectHash:   strOf(redacted, "cwd_hash"), // H4: HMAC del CWD — jamás cwd ni slug en claro
-		ParentAgentID: parent,                      // H2/D6: vacío = raíz o sin enlace verificado
-		FirstSeen:     st.FirstSeenMS,              // el resume reabre el mismo archivo (H5)
+		Version:       st.Version,                  // of the CLI that wrote the line (H3)
+		ProjectHash:   strOf(redacted, "cwd_hash"), // H4: HMAC of the CWD — never cwd nor slug in clear
+		ParentAgentID: parent,                      // H2/D6: empty = root or no verified link
+		FirstSeen:     st.FirstSeenMS,              // a resume reopens the same file (H5)
 		LastSeen:      st.LastSeenMS,
 	}
 	return sample, agent, nil
 }
 
-// processFile procesa UNA fuente en streaming por offset (R13a) desde start,
-// acumula el estado de la pasada y el shape observado global (A1).
+// processFile processes ONE source streaming by offset (R13a) from start,
+// accumulating the pass state and the global observed shape (A1).
 //
-// UNA sola apertura por fuente: el mismo handle da el tamaño (fstat), el
-// file-id (el del SO, sin una segunda apertura) y el contenido. Antes eran
-// hasta cinco syscalls por fuente (existencia + tamaño + file-id + apertura
-// de lectura): bajo una tormenta de eventos (50 eventos/s) el coste por
-// fuente era el dominante del daemon (§9.4).
+// ONE open per source: the same handle gives the size (fstat), the file-id
+// (the OS one, without a second open) and the content. There used to be up
+// to five syscalls per source (existence + size + file-id + read open):
+// under an event storm (50 events/s) the per-source cost dominated the
+// daemon (§9.4).
 func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]map[string]struct{}) (*JSONLSourceState, *JSONLFileResult) {
 	fr := &JSONLFileResult{Fuente: so.rel}
 	st := &JSONLSourceState{Fuente: so.rel, Usage: map[string]JSONLUsage{}, SpawnedAgents: map[string]struct{}{}}
 
-	f, oerr := os.Open(so.abs) // SOLO lectura; jamás escritura en el árbol del harness
+	f, oerr := os.Open(so.abs) // read-only; never writing in the harness tree
 	if oerr != nil {
 		if os.IsNotExist(oerr) {
-			// La fuente desapareció (rotación del transcript): está GONE,
-			// no ilegible — no hay nada que parsear, ni cursor, ni
-			// muestra. La reconciliación la olvida (D9).
+			// The source vanished (transcript rotation): it is GONE, not
+			// unreadable — nothing to parse, no cursor, no sample. The
+			// reconciliation forgets it (D9).
 			fr.Gone = true
 			return st, fr
 		}
 		fr.Unreadable = true
-		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error en fuente %s: %s", so.rel, readErrCause(oerr)))
-		fr.Offset = start // nada leído: la próxima pasada reintenta desde aquí
+		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error in source %s: %s", so.rel, readErrCause(oerr)))
+		fr.Offset = start // nothing read: the next pass retries from here
 		return st, fr
 	}
-	fi, serr := f.Stat()
+	size, inode, serr := statAndFileID(f)
 	if serr != nil {
 		f.Close()
 		fr.Unreadable = true
-		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error en fuente %s: %s", so.rel, readErrCause(serr)))
+		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error in source %s: %s", so.rel, readErrCause(serr)))
 		fr.Offset = start
 		return st, fr
 	}
-	fr.Inode = fileIDOf(f, fi)
-	size := fi.Size()
-	// Guarda de reescritura: el archivo encogió por DEBAJO del cursor
-	// (truncado/rotado) → re-parse completo desde 0 con estado fresco (el
-	// estado dedup anterior ya no aplica a un archivo reescrito; el
-	// file-id/inodo del paso 4 detecta además el cambio de archivo).
+	fr.Inode = inode
+	// Rewrite guard: the file shrank BELOW the cursor (truncated/rotated)
+	// → full re-parse from 0 with fresh state (the previous dedup state no
+	// longer applies to a rewritten file; step 4's file-id/inode also
+	// detects the file change).
 	if start > size {
 		start = 0
 		fr.resetState = true
@@ -1091,8 +1094,8 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 	if err != nil {
 		f.Close()
 		fr.Unreadable = true
-		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error en fuente %s: %s", so.rel, readErrCause(err)))
-		fr.Offset = start // nada leído: la próxima pasada reintenta desde aquí
+		fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error in source %s: %s", so.rel, readErrCause(err)))
+		fr.Offset = start // nothing read: the next pass retries from here
 		return st, fr
 	}
 	defer lr.close()
@@ -1104,32 +1107,47 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 		ch, rerr := lr.next()
 		if rerr != nil {
 			if rerr != io.EOF {
-				// Error de lectura a mitad de archivo (no EOF): fuente
-				// parcialmente ilegible → UNKNOWN source_unreadable (§1.5),
-				// lo leído no se reporta como confiable.
+				// Read error mid-file (not EOF): partially unreadable
+				// source → UNKNOWN source_unreadable (§1.5), what was read
+				// is not reported as reliable.
 				fr.Unreadable = true
-				fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error en fuente %s: %s", so.rel, readErrCause(rerr)))
+				fr.ParseErrors = append(fr.ParseErrors, fmt.Sprintf("parse error in source %s: %s", so.rel, readErrCause(rerr)))
 			}
 			break
 		}
 		offset = ch.End
 		if len(strings.TrimSpace(string(ch.Raw))) == 0 {
-			continue // línea vacía: no cuenta ni infla
+			continue // empty line: does not count or inflate
+		}
+		if !ch.Complete && !canBeJSONObject(ch.Raw) {
+			// R13d: last truncated line (concurrent append) → discarded
+			// and the cursor goes back to the START of the line to
+			// re-parse it on the next pass. Silent: it is not corrupt
+			// data, it is a half-done append.
+			//
+			// The JSON is NOT unmarshalled: a line that cannot be a JSON
+			// object would fail to unmarshal anyway (that error IS the
+			// truncation), and under an event storm every append leaves
+			// exactly that tail — the JSON machinery was pure overhead
+			// on the hot path (§9.4 budget).
+			fr.Truncated = true
+			offset = ch.Start
+			break
 		}
 		var obj map[string]any
 		jerr := json.Unmarshal(ch.Raw, &obj)
 		if jerr != nil {
 			if !ch.Complete {
-				// R13d: última línea truncada (append concurrente) → se
-				// descarta y el cursor vuelve al INICIO de la línea para
-				// re-parsearla en la próxima pasada. Silencioso: no es dato
-				// corrupto, es un append a medias.
+				// R13d: the line WAS a possible JSON object but it does
+				// not parse: it is a truncated append → the cursor goes
+				// back to the START of the line (re-parse in the next
+				// pass).
 				fr.Truncated = true
 				offset = ch.Start
 				break
 			}
-			// D1 (§6.2): ParseError con offset + hash del elemento, JAMÁS la
-			// línea cruda (vía habitual de fuga de contenido a logs).
+			// D1 (§6.2): ParseError with offset + hash of the element,
+			// NEVER the raw line (the usual content-leak path into logs).
 			pe := redact.NewParseError(ch.Start, ch.Raw, jerr)
 			fr.ParseErrors = append(fr.ParseErrors, pe.Error())
 			continue
@@ -1137,19 +1155,19 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 		fr.parsed++
 		recordShape(shapes, obj)
 
-		// Tipo de entrada (H5): user/assistant/system estructurales (fuente
-		// verificada); known_discarded bookkeeping NO infla; desconocidos
-		// cuentan (insumo de schema_drift).
+		// Entry type (H5): structural user/assistant/system (verified
+		// source); known_discarded bookkeeping does NOT inflate; unknown
+		// ones count (schema_drift input).
 		ty, _ := obj["type"].(string)
 		switch {
 		case ty == "user" || ty == "assistant" || ty == "system":
 		case containsStr(s.params.KnownDiscarded, ty):
-			// bookkeeping conocido-pero-descartado (H5): sin métricas
+			// known-but-discarded bookkeeping (H5): no metrics
 		default:
 			fr.UnknownLines++
 		}
 
-		// Contexto (todas las líneas): solo claves de allow (§6.2).
+		// Context (all lines): only allow keys (§6.2).
 		if v, ok := obj["timestamp"].(string); ok && v != "" {
 			st.LastTimestamp = v
 			if ms, perr := parseTimestamp(v); perr == nil {
@@ -1165,16 +1183,16 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 			st.SessionID = v
 		}
 		if v, ok := obj["version"].(string); ok && v != "" {
-			st.Version = v // del CLI que escribió la línea (H3, insumo de drift)
+			st.Version = v // of the CLI that wrote the line (H3, drift input)
 		}
 		if v, ok := obj["cwd"].(string); ok && v != "" {
-			st.CWD = v // insumo del hash H4: jamás persistido en claro
+			st.CWD = v // H4 hash input: never persisted in clear text
 		}
 
-		// H2: spawn del padre (toolUseResult.agentId — el vínculo
-		// VERIFICADO; sourceToolAssistantUUID NO es el puntero). En las
-		// líneas de subagente, sessionId es el de la RAÍZ (fuente
-		// verificada) y agentId = nombre de archivo (native, ya resuelto).
+		// H2: parent spawn (toolUseResult.agentId — the VERIFIED link;
+		// sourceToolAssistantUUID is NOT the pointer). In subagent lines,
+		// sessionId is the ROOT's (verified source) and agentId = file name
+		// (native, already resolved).
 		if !so.sidechain {
 			if tr, ok := obj["toolUseResult"].(map[string]any); ok {
 				if aid, ok := tr["agentId"].(string); ok && aid != "" {
@@ -1183,11 +1201,11 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 			}
 		}
 
-		// H3: message.model con candidatas (C1) — último no-vacío.
+		// H3: message.model with candidates (C1) — last non-empty.
 		if mv := firstCandidateString(obj, s.params.AssistantModel); mv != "" {
 			st.Model = mv
 		}
-		// H1: usage dedup por dedup_key — ÚLTIMO VALOR GANA.
+		// H1: usage dedup by dedup_key — LAST VALUE WINS.
 		if uo := firstCandidateMap(obj, s.params.AssistantUsage); uo != nil {
 			u := JSONLUsage{
 				InputTokens:         asInt64(uo["input_tokens"]),
@@ -1200,13 +1218,13 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 				key, _ = kv.(string)
 			}
 			if key == "" {
-				// Sin message.id (builds viejas [A VERIFICAR]): la línea es
-				// su propio grupo — jamás dedup entre turnos distintos.
+				// No message.id (old builds [TO VERIFY]): the line is its
+				// own group — never dedup across different turns.
 				key = fmt.Sprintf("#offset:%d", ch.Start)
 			}
 			st.Usage[key] = u
 		}
-		// Conteo de tool_use (SOLO conteo: el contenido jamás se extrae, §6.2).
+		// tool_use counting (COUNT only: content is never extracted, §6.2).
 		passToolCalls += countToolUse(obj)
 	}
 	fr.Offset = offset
@@ -1217,24 +1235,45 @@ func (s *JSONLScan) processFile(so jsonlSource, start int64, shapes map[string]m
 	return st, fr
 }
 
-// readErrCause clasifica un error de apertura SIN exponer la ruta (los
-// errores de os.Open incluyen la ruta absoluta en claro: C4/H4 prohíben el
-// slug en ningún log — la causa queda genérica y la posición, en rel).
+// readErrCause classifies an open error WITHOUT exposing the path (os.Open
+// errors include the absolute path in clear text: C4/H4 forbid the slug in
+// any log — the cause stays generic and the position, in rel).
 func readErrCause(err error) string {
 	switch {
 	case os.IsNotExist(err):
-		return "transcript ausente"
+		return "missing transcript"
 	case os.IsPermission(err):
-		return "permisos de lectura denegados"
+		return "read permission denied"
 	default:
-		return "transcript ilegible"
+		return "unreadable transcript"
 	}
 }
 
-// --- Shape observado (A1) ---
+// --- Observed shape (A1) ---
 
-// recordShape aplan las claves de la línea (profundidad jsonlShapeDepth,
-// arrays sin descender) y las registra por tipo de entrada.
+// recordShape flattens the line's keys (depth jsonlShapeDepth, arrays not
+// descended) and records them per entry type.
+// canBeJSONObject reports whether raw COULD be a JSON object: the parser
+// unmarshals every line into a map[string]any, so a line that does not start
+// with '{' (after the whitespace that JSON allows) can never unmarshal
+// successfully.
+//
+// It is used ONLY for the truncated tail (R13d): the decision "truncated"
+// does not depend on the unmarshal, so the expensive JSON machinery is
+// skipped when the answer is already known (§9.4 budget).
+func canBeJSONObject(raw []byte) bool {
+	i := 0
+	for i < len(raw) {
+		switch raw[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+			continue
+		}
+		break
+	}
+	return i < len(raw) && raw[i] == '{'
+}
+
 func recordShape(shapes map[string]map[string]struct{}, obj map[string]any) {
 	ty, _ := obj["type"].(string)
 	set := shapes[ty]
@@ -1258,8 +1297,8 @@ func flattenKeys(obj map[string]any, prefix string, depth int, out map[string]st
 	}
 }
 
-// schemaHashJSONL: SHA-256 del shape observado (tipo → claves aplanadas
-// ordenadas) — el criterio que REEMPLAZA a `versions` (C1/A1).
+// schemaHashJSONL: SHA-256 of the observed shape (type → sorted flattened
+// keys) — the criterion that REPLACES `versions` (C1/A1).
 func schemaHashJSONL(shapes map[string]map[string]struct{}) string {
 	types := make([]string, 0, len(shapes))
 	for t := range shapes {
@@ -1285,9 +1324,9 @@ func schemaHashJSONL(shapes map[string]map[string]struct{}) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// --- Navegación de claves (rutas dotted con candidatas, C1/H3) ---
+// --- Key navigation (dotted paths with candidates, C1/H3) ---
 
-// jsonlPathGet baja por una ruta "message.id" dentro del objeto de la línea.
+// jsonlPathGet walks down a "message.id" path inside the line's object.
 func jsonlPathGet(obj map[string]any, path string) any {
 	cur := any(obj)
 	for _, seg := range strings.Split(path, ".") {
@@ -1303,8 +1342,8 @@ func jsonlPathGet(obj map[string]any, path string) any {
 	return cur
 }
 
-// firstCandidateMap devuelve el primer candidato que existe como objeto
-// (C1: candidatas ORDENADAS por presencia; p. ej. [message.usage, usage]).
+// firstCandidateMap returns the first candidate that exists as an object
+// (C1: candidates ORDERED by presence; e.g. [message.usage, usage]).
 func firstCandidateMap(obj map[string]any, candidates []string) map[string]any {
 	for _, path := range candidates {
 		if v, ok := jsonlPathGet(obj, path).(map[string]any); ok {
@@ -1314,7 +1353,7 @@ func firstCandidateMap(obj map[string]any, candidates []string) map[string]any {
 	return nil
 }
 
-// firstCandidateString: primer candidato string no vacío (C1).
+// firstCandidateString: first non-empty string candidate (C1).
 func firstCandidateString(obj map[string]any, candidates []string) string {
 	for _, path := range candidates {
 		if v, ok := jsonlPathGet(obj, path).(string); ok && v != "" {
@@ -1324,8 +1363,8 @@ func firstCandidateString(obj map[string]any, candidates []string) string {
 	return ""
 }
 
-// countToolUse cuenta los bloques type=tool_use del message.content del
-// assistant (SOLO conteo — el contenido jamás se extrae, §6.2).
+// countToolUse counts the type=tool_use blocks of the assistant's
+// message.content (COUNT only — content is never extracted, §6.2).
 func countToolUse(obj map[string]any) int {
 	msg, ok := obj["message"].(map[string]any)
 	if !ok {
@@ -1344,7 +1383,7 @@ func countToolUse(obj map[string]any) int {
 	return n
 }
 
-// parseTimestamp parsea el ISO 8601 con ms y Z de las líneas (H3).
+// parseTimestamp parses the lines' ISO 8601 with ms and Z (H3).
 func parseTimestamp(v string) (int64, error) {
 	t, err := time.Parse(time.RFC3339, v)
 	if err != nil {
@@ -1353,7 +1392,7 @@ func parseTimestamp(v string) (int64, error) {
 	return t.UnixMilli(), nil
 }
 
-// sortedSet ordena los elementos de un set (determinismo de goldens).
+// sortedSet sorts the elements of a set (golden determinism).
 func sortedSet(set map[string]struct{}) []string {
 	out := make([]string, 0, len(set))
 	for k := range set {
@@ -1363,8 +1402,8 @@ func sortedSet(set map[string]struct{}) []string {
 	return out
 }
 
-// numOfFlat lee un valor numérico de un mapa YA redactado con clave plana
-// (dotted). Devuelve 0 si el campo no está.
+// numOfFlat reads a numeric value from an ALREADY redacted map with a flat
+// (dotted) key. Returns 0 if the field is absent.
 func numOfFlat(m map[string]any, k string) int64 {
 	return asInt64(m[k])
 }

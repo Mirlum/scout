@@ -50,7 +50,7 @@ func stubRemove(t *testing.T, fn func(string) error) {
 // corriendo DESDE dest, el paso NO llama a remove(dest) — lo aparta y borra el
 // residuo. Sin la detección de self, remove(dest) devuelve access denied y el
 // paso falla: el test cae.
-func TestUninstallAutoborradoAparta(t *testing.T) {
+func TestUninstallSelfDeleteMovesAside(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("solo Windows deniega borrar la imagen del proceso en ejecución")
 	}
@@ -86,7 +86,7 @@ func TestUninstallAutoborradoAparta(t *testing.T) {
 	if fileExists(dest + staleSelfSuffix) {
 		t.Fatalf("el residuo %s debía borrarse (no estaba bloqueado en el test)", dest+staleSelfSuffix)
 	}
-	if len(b.checks) != 1 || b.checks[0].State != CheckOK || !strings.Contains(b.checks[0].Detail, "binario") {
+	if len(b.checks) != 1 || b.checks[0].State != CheckOK || !strings.Contains(b.checks[0].Detail, "binary") {
 		t.Fatalf("paso inesperado: %+v", b.checks)
 	}
 }
@@ -94,7 +94,7 @@ func TestUninstallAutoborradoAparta(t *testing.T) {
 // TestUninstallAutoborradoResiduoDiferido: si Windows también bloquea el
 // fichero ya renombrado, el paso sigue siendo OK y deja el residuo, que limpia
 // cleanStaleBinary en el siguiente arranque.
-func TestUninstallAutoborradoResiduoDiferido(t *testing.T) {
+func TestUninstallSelfDeleteDeferredResidue(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("borrado diferido del residuo solo aplica a Windows")
 	}
@@ -119,7 +119,7 @@ func TestUninstallAutoborradoResiduoDiferido(t *testing.T) {
 	if !fileExists(stale) {
 		t.Fatalf("debía quedar el residuo %s para el siguiente arranque", stale)
 	}
-	if len(b.checks) != 1 || !strings.Contains(b.checks[0].Detail, "apartado") {
+	if len(b.checks) != 1 || !strings.Contains(b.checks[0].Detail, "moved aside") {
 		t.Fatalf("el detalle debe explicar el borrado diferido: %+v", b.checks)
 	}
 
@@ -136,7 +136,7 @@ func TestUninstallAutoborradoResiduoDiferido(t *testing.T) {
 // TestUninstallAutoborradoResiduoBloqueado: si un <dest>.old previo sigue
 // bloqueado, Windows no permite renombrar ENCIMA del existente. El paso usa un
 // nombre único por PID en vez de fallar (antes: rename fallaba → exit 3 falso).
-func TestUninstallAutoborradoResiduoBloqueado(t *testing.T) {
+func TestUninstallSelfDeleteBlockedResidue(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("rename-sobre-existente solo aplica a Windows")
 	}
@@ -176,7 +176,7 @@ func TestUninstallAutoborradoResiduoBloqueado(t *testing.T) {
 
 // TestUninstallRenameFallaEsFailHonesto: si ni el rename es posible, el paso
 // falla con la instrucción correcta (exit 3 honesto: el binario sigue ahí).
-func TestUninstallRenameFallaEsFailHonesto(t *testing.T) {
+func TestUninstallRenameFailureIsHonestFail(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("solo Windows deniega borrar la imagen en ejecución")
 	}
@@ -197,7 +197,7 @@ func TestUninstallRenameFallaEsFailHonesto(t *testing.T) {
 	if b.fails != 1 {
 		t.Fatalf("un rename imposible debe ser FAIL (exit 3): %+v", b.checks)
 	}
-	if len(b.checks) != 1 || b.checks[0].State != CheckFAIL || !strings.Contains(b.checks[0].Detail, "OTRA copia") {
+	if len(b.checks) != 1 || b.checks[0].State != CheckFAIL || !strings.Contains(b.checks[0].Detail, "ANOTHER copy") {
 		t.Fatalf("el FAIL debe indicar ejecutar desde otra copia: %+v", b.checks)
 	}
 	if !fileExists(dest) {
@@ -209,7 +209,7 @@ func TestUninstallRenameFallaEsFailHonesto(t *testing.T) {
 // el paso borra la carpeta SOLO si es la exclusiva de scout. Una carpeta
 // vacía que no lo es (p. ej. ~/.local/bin en POSIX, o cualquier otra aquí)
 // debe sobrevivir. Con el borrado incondicional anterior, este test falla.
-func TestUninstallNoBorraCarpetaCompartida(t *testing.T) {
+func TestUninstallDoesNotDeleteSharedDirectory(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "scout")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {
@@ -233,7 +233,7 @@ func TestUninstallNoBorraCarpetaCompartida(t *testing.T) {
 
 // TestUninstallBorraDesdeOtraCopia: la regresión del camino normal — si este
 // proceso NO corre desde dest, el borrado es directo y correcto.
-func TestUninstallBorraDesdeOtraCopia(t *testing.T) {
+func TestUninstallDeletesFromAnotherCopy(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "scout.exe")
 	if err := os.WriteFile(dest, []byte("binario de prueba"), 0o755); err != nil {

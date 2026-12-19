@@ -1,10 +1,10 @@
 package cli
 
-// Render de salida de la CLI (§7): tabla de texto (sin dependencias — el
-// binario no habla con nadie, §8.2), colores por estado según el mecanismo
-// ÚNICO de color (color.go: colorEnabled — terminal + NO_COLOR/TERM=dumb +
-// VT en Windows) con OK verde, WARNING amarillo, CRITICAL rojo, UNKNOWN gris,
-// y formato humano de números y tiempos.
+// CLI output render (§7): text table (no dependencies — the
+// binary talks to nobody, §8.2), colors per state according to the UNIQUE
+// color mechanism (color.go: colorEnabled — terminal + NO_COLOR/TERM=dumb +
+// VT on Windows) with green OK, yellow WARNING, red CRITICAL, gray UNKNOWN,
+// and human formatting of numbers and times.
 
 import (
 	"fmt"
@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// ANSI (§7 colores por estado; el --live usa el bold para resaltar filas
-// que cambiaron desde el refresco anterior, req 5 del punto 4).
+// ANSI (§7 colors per state; --live uses bold to highlight rows
+// that changed since the previous refresh, req 5 of point 4).
 const (
 	ansiReset  = "\x1b[0m"
 	ansiGreen  = "\x1b[32m"
@@ -24,15 +24,15 @@ const (
 	ansiBold   = "\x1b[1m"
 )
 
-// colorEstado pinta el estado (§7: OK/WARNING/CRITICAL/UNKNOWN). La decisión
-// de color NO se pasa por parámetro: consulta la ÚNICA puerta (colorEnabled,
-// color.go) resuelta una vez por ejecución.
-func colorEstado(estado string) string {
-	s := strings.ToUpper(estado)
+// colorState paints the state (§7: OK/WARNING/CRITICAL/UNKNOWN). The color
+// decision is NOT passed as a parameter: it queries the UNIQUE gate (colorEnabled,
+// color.go) resolved once per execution.
+func colorState(state string) string {
+	s := strings.ToUpper(state)
 	if !colorEnabled() {
 		return s
 	}
-	switch strings.ToUpper(estado) {
+	switch strings.ToUpper(state) {
 	case "OK":
 		return ansiGreen + s + ansiReset
 	case "WARNING":
@@ -46,22 +46,22 @@ func colorEstado(estado string) string {
 	}
 }
 
-// colorEstadoCelda pinta la celda de ESTADO (Encargo 8, req 6): el estado del
-// contrato §1.5 con su color; si la celda lleva el ÚLTIMO ESTADO CONOCIDO
-// atenuado — "UNKNOWN (OK hace 20 h)" — esa parte extra va en gris:
-// información adicional que NUNCA sustituye al estado. Sin color devuelve el
-// texto tal cual (los ANSI jamás salen con NO_COLOR o pipe).
-func colorEstadoCelda(s string) string {
+// colorStateCell paints the STATE cell (Task 8, req 6): the contract §1.5
+// state with its color; if the cell carries the dimmed LAST KNOWN STATE —
+// "UNKNOWN (OK 20.0h ago)" — that extra part goes in gray:
+// additional information that NEVER replaces the state. Without color it
+// returns the text as is (ANSI never comes out with NO_COLOR or pipe).
+func colorStateCell(s string) string {
 	if i := strings.Index(s, " ("); i >= 0 && strings.HasSuffix(s, ")") {
 		if !colorEnabled() {
-			return s // NO_COLOR/pipe: texto plano, JAMÁS escapes (req 7)
+			return s // NO_COLOR/pipe: plain text, NEVER escapes (req 7)
 		}
-		return colorEstado(s[:i]) + ansiGray + s[i:] + ansiReset
+		return colorState(s[:i]) + ansiGray + s[i:] + ansiReset
 	}
-	return colorEstado(s)
+	return colorState(s)
 }
 
-// stripANSI elimina las secuencias de escape ANSI (CSI/ESC-x) de s.
+// stripANSI removes the ANSI escape sequences (CSI/ESC-x) from s.
 func stripANSI(s string) string {
 	var b strings.Builder
 	inEsc := false
@@ -71,7 +71,7 @@ func stripANSI(s string) string {
 			inEsc = true
 		case inEsc:
 			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
-				inEsc = false // byte final de la secuencia
+				inEsc = false // final byte of the sequence
 			}
 		default:
 			b.WriteRune(r)
@@ -80,15 +80,15 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
-// visibleLen mide s en runes VISIBLES: los ANSI NO cuentan (el patrón que ya
-// usaba la tabla con su texto sin color; Encargo 8, req 2: el recorte ignora
-// los códigos de color al medir).
+// visibleLen measures s in VISIBLE runes: ANSI do NOT count (the pattern the
+// table already used with its colorless text; Task 8, req 2: the truncation
+// ignores color codes when measuring).
 func visibleLen(s string) int { return runeLen(stripANSI(s)) }
 
-// truncarVisible recorta s a n runes VISIBLES (los ANSI no cuentan) y, si el
-// corte cae dentro de un color, cierra con reset para no sangrar el color a
-// lo que siga en la línea.
-func truncarVisible(s string, n int) string {
+// truncateVisible truncates s to n VISIBLE runes (ANSI do not count) and, if
+// the cut falls inside a color, closes with reset so the color does not bleed
+// into whatever follows on the line.
+func truncateVisible(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
@@ -131,37 +131,37 @@ func runeLen(s string) int {
 	return n
 }
 
-// flexCol es UNA columna FLEXIBLE del recorte por ancho de terminal
-// (Encargo 8, req 2): cede hasta `min` y en el ORDEN de registro (ceden
-// primero las registradas antes). ESTADO/MOTIVO/CONF nunca van en esta
-// lista (prescripción del propietario: el contrato de estados no se recorta).
+// flexCol is ONE FLEXIBLE column of the terminal-width truncation
+// (Task 8, req 2): it yields down to `min` and in REGISTRATION ORDER (those
+// registered earlier yield first). STATE/REASON/CONF never go in this
+// list (owner's prescription: the state contract is not truncated).
 type flexCol struct {
-	col int // índice de columna (0-based)
-	min int // ancho mínimo que conserva
+	col int // column index (0-based)
+	min int // minimum width it keeps
 }
 
-// table dibuja una tabla simple con cabecera y separador; las celdas van
-// columnas → filas → celdas (ya con anchos calculados sobre el texto sin
-// color, para que los ANSI no rompan el alineado).
+// table draws a simple table with header and separator; the cells go
+// columns → rows → cells (already with widths computed over the colorless
+// text, so ANSI do not break alignment).
 type table struct {
 	headers []string
 	rows    [][]string
-	colors  []func(string) string // por columna: transformador de color (o nil)
-	// maxWidth (0 = sin tope — pipe/sin terminal conocida): ancho máximo de
-	// cada fila renderizada (Encargo 8, req 2). Escalera de cedencia, en
-	// orden: (1) las columnas FLEXIBLES ceden hasta su mínimo; (2) si aún no
-	// cabe, se DESCARTAN columnas enteras de la derecha en el orden `drops`
-	// (jamás ESTADO/MOTIVO/CONF — prescripción del propietario); (3) última
-	// línea de defensa: recorte de la línea al ancho (terminales por debajo
-	// de ~65 columnas, donde ni el núcleo protegido cabe).
+	colors  []func(string) string // per column: color transformer (or nil)
+	// maxWidth (0 = no cap — pipe/no known terminal): maximum width of
+	// each rendered row (Task 8, req 2). Yielding ladder, in
+	// order: (1) the FLEXIBLE columns yield down to their minimum; (2) if it
+	// still does not fit, whole columns are DROPPED in the `drops` order
+	// (never STATE/REASON/CONF — owner's prescription); (3) last
+	// line of defense: line truncation to the width (terminals below
+	// ~65 columns, where even the protected core does not fit).
 	maxWidth int
 	flex     []flexCol
 	drops    []int
 	lineTrim int
-	// rowPaint (opcional): transformador POR FILA (índice de fila, celda) —
-	// el resaltado de filas cambiadas del --live (req 5 del punto 4). Se
-	// aplica solo a celdas sin color por columna (la columna ESTADO conserva
-	// su color por estado).
+	// rowPaint (optional): PER-ROW transformer (row index, cell) — the
+	// changed-row highlight of --live (req 5 of point 4). It is
+	// applied only to cells without per-column color (the STATE column keeps
+	// its state color).
 	rowPaint func(row int, cell string) string
 }
 
@@ -169,16 +169,16 @@ func newTable(headers ...string) *table { return &table{headers: headers} }
 
 func (t *table) row(cells ...string) { t.rows = append(t.rows, cells) }
 
-// setMaxWidth fija el ancho máximo de fila, las columnas flexibles EN ORDEN
-// DE CEDENCIA y las columnas descartables EN ORDEN DE ABANDONO (Encargo 8,
+// setMaxWidth sets the maximum row width, the flexible columns in YIELDING
+// ORDER and the droppable columns in DROP ORDER (Task 8,
 // req 2).
-func (t *table) setMaxWidth(ancho int, flex []flexCol, drops []int) {
-	t.maxWidth = ancho
+func (t *table) setMaxWidth(width int, flex []flexCol, drops []int) {
+	t.maxWidth = width
 	t.flex = flex
 	t.drops = drops
 }
 
-// setColorFn registra el color por índice de columna (0-based).
+// setColorFn registers the color by column index (0-based).
 func (t *table) setColorFn(col int, fn func(string) string) {
 	for len(t.colors) <= col {
 		t.colors = append(t.colors, nil)
@@ -186,7 +186,7 @@ func (t *table) setColorFn(col int, fn func(string) string) {
 	t.colors[col] = fn
 }
 
-// setRowPaint registra el transformador por fila (resaltado del --live).
+// setRowPaint registers the per-row transformer (--live highlight).
 func (t *table) setRowPaint(fn func(row int, cell string) string) { t.rowPaint = fn }
 
 func (t *table) render(w io.Writer) {
@@ -202,13 +202,13 @@ func (t *table) render(w io.Writer) {
 		}
 	}
 	if t.maxWidth > 0 {
-		widths = t.encuadrar(widths)
+		widths = t.frame(widths)
 	}
-	// cols DESPUÉS del encuadre: el descarte de columnas (último recurso,
-	// Encargo 8) reduce cabeceras, filas y anchos a la vez.
+	// cols AFTER framing: column dropping (last resort,
+	// Task 8) reduces headers, rows and widths at once.
 	cols := len(t.headers)
-	// Cabecera + separador (el lineTrim del encuadre también los alcanza:
-	// TODA fila del frame mide ≤ maxWidth — Encargo 8, req 2).
+	// Header + separator (the framing's lineTrim reaches them too:
+	// EVERY frame row measures ≤ maxWidth — Task 8, req 2).
 	writeRow(w, -1, t.headers, widths, nil, nil, t.lineTrim)
 	seps := make([]string, cols)
 	for i := range seps {
@@ -220,45 +220,45 @@ func (t *table) render(w io.Writer) {
 	}
 }
 
-// encuadrar recorta los anchos de columna para que cada fila quepa en
-// t.maxWidth (Encargo 8, req 2). Escalera de cedencia:
+// frame truncates the column widths so every row fits in
+// t.maxWidth (Task 8, req 2). Yielding ladder:
 //
-//  1. las FLEXIBLES ceden EN ORDEN DE REGISTRO hasta su mínimo (con "…" en
-//     la celda recortada) — UBICACIÓN/MODELO/TOKENS/ÚLTIMA MUESTRA y SESIÓN
-//     al final (la identidad de la fila es lo último en ceder);
-//  2. si AÚN no cabe, se DESCARTAN columnas enteras en el orden `drops`
-//     (de derecha a izquierda; ESTADO/MOTIVO/CONF jamás en la lista);
-//  3. si ni el núcleo protegido cabe (terminal < ~65 columnas), la línea se
-//     recorta (lineTrim) — última línea de defensa, la fila SIEMPRE mide
-//     ≤ maxWidth y jamás hace wrap.
-func (t *table) encuadrar(widths []int) []int {
+//  1. the FLEXIBLE ones yield IN REGISTRATION ORDER down to their minimum (with "…" in
+//     the truncated cell) — LOCATION/MODEL/TOKENS/LAST SAMPLE and SESSION
+//     last (the row identity is the last to yield);
+//  2. if it STILL does not fit, whole columns are DROPPED in the `drops` order
+//     (right to left; STATE/REASON/CONF never in the list);
+//  3. if even the protected core does not fit (terminal < ~65 columns), the line is
+//     truncated (lineTrim) — last line of defense, the row ALWAYS measures
+//     ≤ maxWidth and never wraps.
+func (t *table) frame(widths []int) []int {
 	needed := 0
 	for _, wd := range widths {
 		needed += wd
 	}
 	if len(widths) > 1 {
-		needed += 2 * (len(widths) - 1) // separadores de 2 espacios
+		needed += 2 * (len(widths) - 1) // 2-space separators
 	}
-	exceso := needed - t.maxWidth
-	if exceso <= 0 {
+	excess := needed - t.maxWidth
+	if excess <= 0 {
 		return widths
 	}
 	for _, f := range t.flex {
-		if exceso <= 0 {
+		if excess <= 0 {
 			break
 		}
 		if f.col >= len(widths) {
 			continue
 		}
-		reducir := widths[f.col] - f.min
-		if reducir > exceso {
-			reducir = exceso
+		reduce := widths[f.col] - f.min
+		if reduce > excess {
+			reduce = excess
 		}
-		if reducir <= 0 {
+		if reduce <= 0 {
 			continue
 		}
-		widths[f.col] -= reducir
-		exceso -= reducir
+		widths[f.col] -= reduce
+		excess -= reduce
 		for i, row := range t.rows {
 			if f.col < len(row) {
 				t.rows[i][f.col] = truncate(row[f.col], widths[f.col])
@@ -268,10 +268,10 @@ func (t *table) encuadrar(widths []int) []int {
 			t.headers[f.col] = truncate(t.headers[f.col], widths[f.col])
 		}
 	}
-	// (2) columnas enteras descartadas: quítalas de cabecera, filas y anchos
-	// (el índice `d` es el ORIGINAL — se re-resuelve en la tabla viva).
+	// (2) whole columns dropped: remove them from header, rows and widths
+	// (the `d` index is the ORIGINAL — it is re-resolved in the live table).
 	for _, d := range t.drops {
-		if exceso <= 0 {
+		if excess <= 0 {
 			break
 		}
 		pos := -1
@@ -282,9 +282,9 @@ func (t *table) encuadrar(widths []int) []int {
 			continue
 		}
 		if pos > 0 {
-			exceso -= 2 // su separador también se va
+			excess -= 2 // its separator goes too
 		}
-		exceso -= widths[pos]
+		excess -= widths[pos]
 		for i, row := range t.rows {
 			if pos < len(row) {
 				t.rows[i] = append(row[:pos:pos], row[pos+1:]...)
@@ -292,14 +292,14 @@ func (t *table) encuadrar(widths []int) []int {
 		}
 		t.headers = append(t.headers[:pos:pos], t.headers[pos+1:]...)
 		if pos < len(t.colors) {
-			// el transformador de color es POR COLUMNA: baja con ella (si
-			// no, pintaría la columna que ocupa su sitio — el uppercase del
-			// MOTIVO que mostraba el golden a 60 columnas).
+			// the color transformer is PER COLUMN: it goes down with it (otherwise
+			// it would paint the column that takes its place — the REASON
+			// uppercase that the 60-column golden showed).
 			t.colors = append(t.colors[:pos:pos], t.colors[pos+1:]...)
 		}
 		widths = append(widths[:pos:pos], widths[pos+1:]...)
 	}
-	if exceso > 0 {
+	if excess > 0 {
 		t.lineTrim = t.maxWidth
 	}
 	return widths
@@ -326,11 +326,11 @@ func writeRow(w io.Writer, row int, cells []string, widths []int, colors []func(
 		b.WriteString("  ")
 	}
 	line := strings.TrimRight(b.String(), " ")
-	// Último recurso del encuadre (Encargo 8, req 2): con la terminal más
-	// estrecha que el mínimo de todas las columnas, la línea entera se
-	// recorta — midiendo SIN los ANSI (visibleLen) para no romper el alineado.
+	// Last resort of framing (Task 8, req 2): with a terminal narrower
+	// than the minimum of all columns, the whole line is
+	// truncated — measuring WITHOUT the ANSI (visibleLen) so alignment is not broken.
 	if lineTrim > 0 && visibleLen(line) > lineTrim {
-		line = truncarVisible(line, lineTrim)
+		line = truncateVisible(line, lineTrim)
 	}
 	fmt.Fprintln(w, line)
 }
@@ -349,11 +349,11 @@ func humanTokens(n int64) string {
 	}
 }
 
-// humanMoney: costo con 4 decimales (costos de IA viven en centavos);
-// $0 real es dato válido (D4).
+// humanMoney: cost with 4 decimals (AI costs live in cents);
+// a real $0 is valid data (D4).
 func humanMoney(v float64) string { return fmt.Sprintf("$%.4f", v) }
 
-// humanDur: duración legible (p. ej. "24h0m0s" → "24h").
+// humanDur: readable duration (e.g. "24h0m0s" → "24h").
 func humanDur(d time.Duration) string {
 	if d%(24*time.Hour) == 0 && d >= 24*time.Hour {
 		return fmt.Sprintf("%dh", int(d.Hours()))
@@ -361,41 +361,41 @@ func humanDur(d time.Duration) string {
 	return d.String()
 }
 
-// humanAgo: "hace 2m" / "hace 3h" / "hace 5d" desde un epoch ms.
+// humanAgo: "2m ago" / "3h ago" / "5d ago" from an epoch ms.
 func humanAgo(tsMS, nowMS int64) string {
 	if tsMS <= 0 {
-		return "nunca"
+		return "never"
 	}
 	d := time.Duration(nowMS-tsMS) * time.Millisecond
 	if d < 0 {
-		return "ahora"
+		return "now"
 	}
 	switch {
 	case d < time.Minute:
-		return fmt.Sprintf("hace %ds", int(d.Seconds()))
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
 	case d < time.Hour:
-		return fmt.Sprintf("hace %dm", int(d.Minutes()))
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
 	case d < 24*time.Hour:
-		return fmt.Sprintf("hace %.1fh", d.Hours())
+		return fmt.Sprintf("%.1fh ago", d.Hours())
 	default:
-		return fmt.Sprintf("hace %dd", int(d.Hours()/24))
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 	}
 }
 
-// humanEdadCorta es la edad SIN el prefijo "hace " para la celda de ÚLTIMA
-// MUESTRA (Encargo 8, req 2 — la columna YA se llama "ÚLTIMA MUESTRA": el
-// prefijo repetía el título y engordaba el ancho fijo de la tabla; sin él,
-// a 120 columnas entra la tabla completa sin recortar SESIÓN ni UBICACIÓN).
-// La cabecera de status ("última muestra hace 1m") y el pie del --live
-// ("datos de hace 2s") conservan la forma larga con humanAgo.
-func humanEdadCorta(tsMS, nowMS int64) string {
+// humanShortAge is the age WITHOUT the " ago" suffix for the LAST SAMPLE
+// cell (Task 8, req 2 — the column is already called "LAST SAMPLE": the
+// suffix repeated the title and fattened the table's fixed width; without it,
+// at 120 columns the full table fits without truncating SESSION nor LOCATION).
+// The status header ("last sample 1m ago") and the --live footer
+// ("data from 2s ago") keep the long form with humanAgo.
+func humanShortAge(tsMS, nowMS int64) string {
 	if tsMS <= 0 {
-		return "nunca"
+		return "never"
 	}
-	return strings.TrimPrefix(humanAgo(tsMS, nowMS), "hace ")
+	return strings.TrimSuffix(humanAgo(tsMS, nowMS), " ago")
 }
 
-// truncate: acorta un string largo con elipsis al final (ids de sesión).
+// truncate: shortens a long string with an ellipsis at the end (session ids).
 func truncate(s string, n int) string {
 	if n <= 0 || runeLen(s) <= n {
 		return s

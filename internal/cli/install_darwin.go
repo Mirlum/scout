@@ -1,9 +1,9 @@
 //go:build darwin
 
-// Arranque automático por USUARIO en macOS (§1.4): LaunchAgent
-// (~/Library/LaunchAgents/com.scout.plist, esqueleto del README con
-// RunAtLoad/KeepAlive) + `launchctl load`. Sin launchctl disponible → warning
-// honesto con los pasos manuales. Jamás elevación (jamás /Library/LaunchDaemons).
+// Per-USER autostart on macOS (§1.4): LaunchAgent
+// (~/Library/LaunchAgents/com.scout.plist, the README's skeleton with
+// RunAtLoad/KeepAlive) + `launchctl load`. No launchctl available → honest
+// warning with the manual steps. Never elevation (never /Library/LaunchDaemons).
 package cli
 
 import (
@@ -12,40 +12,40 @@ import (
 	"os/exec"
 )
 
-// ---------------------------------------------------------------- autostart (trío por OS)
+// ---------------------------------------------------------------- autostart (per-OS trio)
 
 // autostartInstall (macOS): LaunchAgent.
 func autostartInstall(b *checkBuilder, exe string, _ string) { darwinAgentInstall(b, exe) }
 
-// autostartPresent: ¿el plist existe?
+// autostartPresent: does the plist exist?
 func autostartPresent(string) bool {
 	p, err := plistPath()
 	return err == nil && fileExists(p)
 }
 
-// autostartRemove: descargar + borrar el plist.
+// autostartRemove: unload + delete the plist.
 func autostartRemove(b *checkBuilder, _ string) { darwinAgentRemove(b) }
 
-// darwinAgentInstall escribe el plist (helper común POSIX) y lo carga con
-// launchctl. Sin launchctl disponible → warning honesto con los pasos
-// manuales. Jamás elevación (jamás /Library/LaunchDaemons).
+// darwinAgentInstall writes the plist (common POSIX helper) and loads it
+// with launchctl. No launchctl available → honest warning with the manual
+// steps. Never elevation (never /Library/LaunchDaemons).
 func darwinAgentInstall(b *checkBuilder, exe string) {
 	plist := writeAutostartPOSIX(b, exe)
 	if plist == "" {
 		return
 	}
 	if _, err := exec.LookPath("launchctl"); err != nil {
-		b.add("install", "launchctl", CheckWARN, "launchctl NO disponible en este entorno: el LaunchAgent NO quedó cargado (el plist ya está escrito) — carga a mano con `launchctl load ~/Library/LaunchAgents/com.scout.plist`")
+		b.add("install", "launchctl", CheckWARN, "launchctl NOT available in this environment: the LaunchAgent did NOT load (the plist is already written) — load it by hand with `launchctl load ~/Library/LaunchAgents/com.scout.plist`")
 		return
 	}
 	if out, err := exec.Command("launchctl", "load", plist).CombinedOutput(); err != nil {
-		b.add("install", "launchctl", CheckWARN, fmt.Sprintf("launchctl load: %v: %s — carga a mano con `launchctl load %s` (el plist ya está escrito)", err, truncate(string(out), 200), plist))
+		b.add("install", "launchctl", CheckWARN, fmt.Sprintf("launchctl load: %v: %s — load it by hand with `launchctl load %s` (the plist is already written)", err, truncate(string(out), 200), plist))
 		return
 	}
-	b.add("install", "launchctl", CheckOK, "launchctl load ok (RunAtLoad arranca el daemon al iniciar tu sesión)")
+	b.add("install", "launchctl", CheckOK, "launchctl load ok (RunAtLoad starts the daemon when your session starts)")
 }
 
-// darwinAgentRemove descarga el LaunchAgent (idempotente) y borra el plist.
+// darwinAgentRemove unloads the LaunchAgent (idempotent) and deletes the plist.
 func darwinAgentRemove(b *checkBuilder) {
 	plist, err := plistPath()
 	if err != nil {
@@ -53,19 +53,19 @@ func darwinAgentRemove(b *checkBuilder) {
 		return
 	}
 	if !fileExists(plist) {
-		b.add("uninstall", "LaunchAgent", CheckINFO, "sin plist en "+plist+" (idempotente)")
+		b.add("uninstall", "LaunchAgent", CheckINFO, "no plist at "+plist+" (idempotent)")
 		return
 	}
 	if _, err := exec.LookPath("launchctl"); err == nil {
-		// Best-effort: unload ANTES de borrar el archivo; un fallo se reporta
-		// pero no impide borrar el plist.
+		// Best effort: unload BEFORE deleting the file; a failure is reported
+		// but does not prevent deleting the plist.
 		if out, err := exec.Command("launchctl", "unload", plist).CombinedOutput(); err != nil {
-			b.add("uninstall", "LaunchAgent", CheckWARN, fmt.Sprintf("launchctl unload: %v: %s — se borra el plist igualmente (verifica que no quede un `scout watch` vivo: `scout status`)", err, truncate(string(out), 200)))
+			b.add("uninstall", "LaunchAgent", CheckWARN, fmt.Sprintf("launchctl unload: %v: %s — the plist is deleted anyway (check that no `scout watch` stays alive: `scout status`)", err, truncate(string(out), 200)))
 		}
 	}
 	if err := os.Remove(plist); err != nil {
-		b.add("uninstall", "LaunchAgent", CheckFAIL, fmt.Sprintf("borrando %s: %v", plist, err))
+		b.add("uninstall", "LaunchAgent", CheckFAIL, fmt.Sprintf("deleting %s: %v", plist, err))
 		return
 	}
-	b.add("uninstall", "LaunchAgent", CheckOK, "LaunchAgent descargado y plist borrado: "+plist)
+	b.add("uninstall", "LaunchAgent", CheckOK, "LaunchAgent unloaded and plist deleted: "+plist)
 }

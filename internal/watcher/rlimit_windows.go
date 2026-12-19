@@ -2,15 +2,15 @@
 
 package watcher
 
-// Windows no tiene RLIMIT_NOFILE: RDCW (ReadDirectoryChangesW) no abre un
-// descriptor por archivo dentro del directorio vigilado (es recursivo
-// nativo, §2.0), así que el límite de descriptores de kqueue (R3) no aplica.
-// El estado N_A lo reporta doctor como "no aplica en esta plataforma".
+// Windows does not have RLIMIT_NOFILE: RDCW (ReadDirectoryChangesW) does not
+// open one descriptor per file within the watched directory (it is natively
+// recursive, §2.0), so the kqueue descriptor limit (R3) does not apply.
+// The N_A status is reported by doctor as "not applicable on this platform".
 func raiseNOFILE() NOFILEStatus {
 	return NOFILEStatus{N_A: true}
 }
 
-// NOFILENow LEE (o en Windows: reporta N/A) los límites — doctor §2.5.
+// NOFILENow READS (or on Windows: reports N/A) the limits — doctor §2.5.
 func NOFILENow() NOFILEStatus {
 	return NOFILEStatus{N_A: true}
 }

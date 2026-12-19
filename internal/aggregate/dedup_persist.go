@@ -1,19 +1,20 @@
-// persistedJSONLState: forma persistida LEGADA del estado de dedup (H1)
-// SIN el CWD en claro (§6.2: "jamás persistido en claro (viaja solo por
-// redact)") — el CWD se retiene solo en memoria del daemon entre pasadas.
-// Desde el Encargo re-acotado 5 (§5 v1.5) el almacén es SQLite POR FILAS;
-// esta shape queda SOLO para la MIGRACIÓN del parser_state.json legado
-// (aggregate.DedupStateStore.Load) — se lee, nunca se escribe.
+// persistedJSONLState is the LEGACY persisted shape of the dedup state (H1)
+// WITHOUT the cleartext CWD (§6.2: "never persisted in cleartext (travels
+// only through redaction)") — the CWD is retained only in daemon memory
+// between passes. Since Task re-scoped 5 (§5 v1.5), the store is SQLite BY
+// ROWS; this shape remains ONLY for MIGRATING the legacy parser_state.json
+// (aggregate.DedupStateStore.Load) — it is read, never written.
 package aggregate
 
 import (
 	"bytes"
 	"encoding/json"
+
 	"github.com/mirlum/scout/internal/harness/parse"
 )
 
 type persistedJSONLState struct {
-	Fuente        string                      `json:"fuente"`
+	Source        string                      `json:"fuente"`
 	Usage         map[string]parse.JSONLUsage `json:"usage"`
 	FirstSeenMS   int64                       `json:"first_seen_ms"`
 	LastSeenMS    int64                       `json:"last_seen_ms"`
@@ -35,15 +36,15 @@ func (p persistedJSONLState) toState() *parse.JSONLSourceState {
 		spawned[k] = struct{}{}
 	}
 	return &parse.JSONLSourceState{
-		Fuente: p.Fuente, Usage: usage,
+		Fuente: p.Source, Usage: usage,
 		FirstSeenMS: p.FirstSeenMS, LastSeenMS: p.LastSeenMS,
 		LastTimestamp: p.LastTimestamp, Model: p.Model, Version: p.Version,
 		SessionID: p.SessionID, SpawnedAgents: spawned, ToolCalls: p.ToolCalls,
 	}
 }
 
-// unmarshalStrict: carga estricta del estado persistido (el guardado es
-// streaming, ver DedupStateStore.Save).
+// unmarshalStrict performs a strict load of the persisted state (saving is
+// streaming; see DedupStateStore.Save).
 func unmarshalStrict(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()

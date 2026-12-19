@@ -1,18 +1,18 @@
 package manifest
 
-// Manifiesto consolidado (§3.1, v1.5) y su carga/validación estricta.
+// Consolidated manifest (§3.1, v1.5) and its strict loading and validation.
 //
-// Validación al cargar (§3.1): "Validación estricta al cargar; un manifiesto
-// inválido deshabilita solo ese harness". Incluye:
-//   - exec != null → rechazado (§3.2: capa ejecutable fuera del hito 1);
-//   - REGLA DE CARGA deny dura (v1.5, C3/m): se rechaza CUALQUIER manifiesto
-//     que referencie credential/account/session_share/kv/auth.json/service.json
-//     en allow, hash, tables, json_keys o paths — los secretos jamás entran al
-//     parser ni por configuración;
-//   - C4 (solo opencode): las tablas v1 congeladas session/message/part están
-//     PROHIBIDAS como tablas declaradas (los ids ses_ existen también en v2:
-//     unir = duplicados, O3);
-//   - estados/cost_source/confidence fuera del vocabulario del diseño → error.
+// Validation on load (§3.1): "Strict validation on load; an invalid manifest
+// disables only that harness". It includes:
+//   - exec != null → rejected (§3.2: executable layer outside milestone 1);
+//   - HARD deny load rule (v1.5, C3/m): ANY manifest that references
+//     credential/account/session_share/kv/auth.json/service.json in allow,
+//     hash, tables, json_keys or paths is rejected — secrets never reach the
+//     parser through configuration;
+//   - C4 (opencode only): the frozen v1 tables session/message/part are
+//     PROHIBITED as declared tables (ses_ ids also exist in v2: combining them
+//     creates duplicates, O3);
+//   - states/cost_source/confidence outside the design vocabulary → error.
 
 import (
 	"embed"
@@ -27,25 +27,25 @@ import (
 //go:embed manifests/*.yaml
 var embedded embed.FS
 
-// Embedded expone los manifiestos embebidos del binario (§3.1).
+// Embedded exposes the manifests embedded in the binary (§3.1).
 func Embedded() fs.FS { return embedded }
 
-// StrategyJSONLLineSchema / StrategySQLiteTableScan / StrategyJSONDirScan: las
-// tres estrategias builtin (§3.1). El valor vive aquí para que manifest no
-// dependa de parse (la flecha es parse → manifest).
+// StrategyJSONLLineSchema / StrategySQLiteTableScan / StrategyJSONDirScan: the
+// three built-in strategies (§3.1). The value lives here so manifest does not
+// depend on parse (the arrow is parse → manifest).
 const (
 	StrategyJSONLLineSchema = "jsonl_line_schema"
 	StrategySQLiteTableScan = "sqlite_table_scan"
 	StrategyJSONDirScan     = "json_dir_scan"
 )
 
-// Estados por harness (v1.5, E1/D5): el manifiesto declara qué derivación de
-// estado usa. Vacío = contrato genérico §1.5.
+// States per harness (v1.5, E1/D5): the manifest declares which state
+// derivation to use. Empty = generic contract §1.5.
 const StatesOpenCodeE1 = "opencode_e1"
 
-// CostSource / Confidence declarados por el manifiesto (v1.5, D4): opencode
-// expone valores directos → confidence: measured y cost = columna de sesión
-// (0.0 es DATO VÁLIDO, no "sin dato").
+// CostSource / Confidence declared by the manifest (v1.5, D4): opencode
+// exposes direct values → confidence: measured and cost = session column
+// (0.0 is VALID DATA, not "no data").
 const (
 	CostSourceNone          = "none"
 	CostSourceSessionColumn = "session_column"
@@ -53,55 +53,79 @@ const (
 	ConfidenceEstimated     = "estimated"
 )
 
-// InstalledCheck (v1.5, D3): "instalado" = existencia de DATOS, no PATH ni
-// binario. secondary SOLO sirve para detectar "instalado sin datos".
+// InstalledCheck (v1.5, D3): "installed" = presence of DATA, not PATH or a
+// binary. secondary only detects "installed without data".
 type InstalledCheck struct {
 	Primary   []string `yaml:"primary"`
 	Secondary []string `yaml:"secondary"`
 }
 
-// Manifest es el manifiesto consolidado (§3.1, formato v1.1 + v1.5).
+// Manifest is the consolidated manifest (§3.1, format v1.1 + v1.5).
 type Manifest struct {
-	Harness        string              `yaml:"harness"`                   // claude-code | opencode | hermes
-	Versions       []string            `yaml:"versions"`                  // OPCIONAL (v1.5, C1): el criterio real es el HASH del schema observado contra fixtures (schema_observations); el DDL no es contrato
-	InstalledCheck *InstalledCheck     `yaml:"installed_check,omitempty"` // v1.5, D3: instalado = existencia de DATOS
-	Paths          map[string][]string `yaml:"paths"`                     // directorios raíz por OS (linux|darwin|windows): el watcher vigila DIRECTORIOS (D9)
-	ExtraPaths     []string            `yaml:"extra_paths,omitempty"`     // fuentes adicionales del MISMO harness (v1.3, H2: claude-code <session-uuid>/subagents/agent-<agentId>.jsonl; el watcher por directorios ya las cubre)
-	Strategy       string              `yaml:"strategy"`                  // jsonl_line_schema | sqlite_table_scan | json_dir_scan (§3.1)
-	Params         map[string]any      `yaml:"params,omitempty"`          // parámetros de la estrategia
-	Allow          []string            `yaml:"allow"`                     // allowlist: todo lo demás se descarta en redact (§6.2)
-	Hash           []string            `yaml:"hash"`                      // campos que redact convierte a hash con la clave local (§6.2)
-	Deny           []string            `yaml:"deny,omitempty"`            // v1.5, C3: deny dura documental; la REGLA DE CARGA está en Validate
-	States         string              `yaml:"states,omitempty"`          // v1.5, E1: derivación de estado por harness (opencode_e1)
-	CostSource     string              `yaml:"cost_source,omitempty"`     // v1.5, D4: none | session_column
-	Confidence     string              `yaml:"confidence,omitempty"`      // v1.5, D4: measured | estimated (opencode expone valores directos)
-	Capabilities   []string            `yaml:"capabilities"`              // luego: pause, switch_model (§4)
-	Exec           *string             `yaml:"exec"`                      // null en hito 1; != null → rechazado al cargar (§3.2)
+	Harness string `yaml:"harness"` // claude-code | opencode | hermes
+	// Versions is OPTIONAL (v1.5, C1). The real criterion is the HASH of the
+	// observed schema against fixtures (schema_observations); DDL is not a
+	// contract.
+	Versions []string `yaml:"versions"`
+	// InstalledCheck is v1.5, D3: installed = presence of DATA.
+	InstalledCheck *InstalledCheck `yaml:"installed_check,omitempty"`
+	// Paths are root directories per OS (linux|darwin|windows). The watcher
+	// watches DIRECTORIES (D9).
+	Paths map[string][]string `yaml:"paths"`
+	// ExtraPaths are additional sources from the SAME harness (v1.3, H2:
+	// claude-code <session-uuid>/subagents/agent-<agentId>.jsonl). The
+	// directory watcher already covers them.
+	ExtraPaths []string `yaml:"extra_paths,omitempty"`
+	// Strategy is jsonl_line_schema | sqlite_table_scan | json_dir_scan
+	// (§3.1).
+	Strategy string `yaml:"strategy"`
+	// Params contains the strategy parameters.
+	Params map[string]any `yaml:"params,omitempty"`
+	// Allow is the allowlist: everything else is discarded during redaction
+	// (§6.2).
+	Allow []string `yaml:"allow"`
+	// Hash lists fields that redaction converts to a hash with the local key
+	// (§6.2).
+	Hash []string `yaml:"hash"`
+	// Deny is v1.5, C3: documentary hard deny; the LOAD RULE is in Validate.
+	Deny []string `yaml:"deny,omitempty"`
+	// States is v1.5, E1: state derivation per harness (opencode_e1).
+	States string `yaml:"states,omitempty"`
+	// CostSource is v1.5, D4: none | session_column.
+	CostSource string `yaml:"cost_source,omitempty"`
+	// Confidence is v1.5, D4: measured | estimated (opencode exposes direct
+	// values).
+	Confidence string `yaml:"confidence,omitempty"`
+	// Capabilities are later: pause, switch_model (§4).
+	Capabilities []string `yaml:"capabilities"`
+	// Exec is null in milestone 1; != null → rejected on load (§3.2).
+	Exec *string `yaml:"exec"`
 }
 
-// DenyNames (v1.5, C3/m): tablas/archivos de SECRETOS con deny dura. La regla
-// de carga rechaza cualquier manifiesto que los referencie en allow, hash,
-// tables, json_keys o paths. Es la lista EXACTA que el análisis real del host
-// reveló (O5): credential.value, account.*_token, session_share.secret, kv
-// (JSON de 14 MB), auth.json y service.json (con password).
+// DenyNames (v1.5, C3/m): SECRET tables/files with a hard deny. The load rule
+// rejects any manifest that references them in allow, hash, tables, json_keys
+// or paths. This is the EXACT list revealed by the real host analysis (O5):
+// credential.value, account.*_token, session_share.secret, kv (14 MB JSON),
+// auth.json and service.json (with password).
 func DenyNames() []string {
 	return []string{"credential", "account", "session_share", "kv", "auth.json", "service.json"}
 }
 
-// FrozenTables (v1.5, C4): tablas v1 congeladas de opencode — PROHIBIDAS como
-// tablas declaradas (ids ses_ duplicados en v2, O3). El rechazo aplica SOLO a
-// opencode: hermes usa su propia tabla `session` nativa (§2.3, [A VERIFICAR]).
+// FrozenTables (v1.5, C4): opencode's frozen v1 tables — PROHIBITED as
+// declared tables (ses_ ids are duplicated in v2, O3). The rejection applies
+// ONLY to opencode: hermes uses its own native `session` table (§2.3,
+// [TO VERIFY]).
 func FrozenTables() []string { return []string{"session", "message", "part"} }
 
-// Parse decodifica y valida un manifiesto YAML (validación estricta §3.1).
-// Un error del parseo/rechazo NO aborta el proceso: el llamador deshabilita
-// solo ese harness.
+// Parse decodes and validates a YAML manifest (strict validation §3.1).
+// A parsing or rejection error does NOT abort the process: the caller disables
+// only that harness.
 func Parse(data []byte) (*Manifest, error) {
 	dec := yaml.NewDecoder(strings.NewReader(string(data)))
-	dec.KnownFields(true) // estricto: campos no declarados → error (§3.1)
+	dec.KnownFields(true) // strict: undeclared fields → error (§3.1)
 	var m Manifest
 	if err := dec.Decode(&m); err != nil {
-		return nil, fmt.Errorf("manifest: yaml inválido: %w", err)
+		return nil, fmt.Errorf("manifest: invalid YAML: %w", err)
 	}
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -109,14 +133,14 @@ func Parse(data []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// LoadAll carga y valida todos los manifiestos *.yaml del directorio dir de un
-// FS (embebidos u overrides manifests.d, ADR-0007). Devuelve mapa por harness;
-// un manifiesto inválido NO contamina a los demás (§3.1: deshabilita solo ese
-// harness) pero el error se reporta en el mapa de errores.
+// LoadAll loads and validates every *.yaml file in dir from an FS (embedded
+// files or manifests.d overrides, ADR-0007). It returns a map by harness; an
+// invalid manifest does NOT contaminate the others (§3.1: disables only that
+// harness), but the error is reported in the error map.
 func LoadAll(fsys fs.FS, dir string) (map[string]*Manifest, map[string]error, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("manifest: leyendo FS de manifiestos: %w", err)
+		return nil, nil, fmt.Errorf("manifest: reading manifest FS: %w", err)
 	}
 	out := map[string]*Manifest{}
 	errs := map[string]error{}
@@ -139,48 +163,48 @@ func LoadAll(fsys fs.FS, dir string) (map[string]*Manifest, map[string]error, er
 	return out, errs, nil
 }
 
-// LoadEmbedded carga los manifiestos embebidos del binario (§3.1).
+// LoadEmbedded loads the manifests embedded in the binary (§3.1).
 func LoadEmbedded() (map[string]*Manifest, map[string]error, error) {
 	return LoadAll(embedded, "manifests")
 }
 
-// Validate aplica las reglas de carga (§3.1 + v1.5 C3/m, C4).
+// Validate applies the load rules (§3.1 + v1.5 C3/m, C4).
 func (m *Manifest) Validate() error {
 	if strings.TrimSpace(m.Harness) == "" {
-		return fmt.Errorf("manifest: harness vacío")
+		return fmt.Errorf("manifest: empty harness")
 	}
 	switch m.Strategy {
 	case StrategyJSONLLineSchema, StrategySQLiteTableScan, StrategyJSONDirScan:
 	default:
-		return fmt.Errorf("manifest %s: strategy %q fuera del vocabulario (§3.1)", m.Harness, m.Strategy)
+		return fmt.Errorf("manifest %s: strategy %q outside the vocabulary (§3.1)", m.Harness, m.Strategy)
 	}
 	if m.Exec != nil {
-		return fmt.Errorf("manifest %s: exec != null — la capa ejecutable está FUERA del hito 1 (§3.2)", m.Harness)
+		return fmt.Errorf("manifest %s: exec != null — the executable layer is OUTSIDE milestone 1 (§3.2)", m.Harness)
 	}
 	if len(m.Paths) == 0 {
-		return fmt.Errorf("manifest %s: paths ausentes (el watcher vigila DIRECTORIOS, D9)", m.Harness)
+		return fmt.Errorf("manifest %s: paths missing (the watcher watches DIRECTORIES, D9)", m.Harness)
 	}
 	if len(m.Allow) == 0 {
-		return fmt.Errorf("manifest %s: allow vacía (§6.2: el extractor solo emite campos de allow)", m.Harness)
+		return fmt.Errorf("manifest %s: empty allow (§6.2: the extractor only emits allow fields)", m.Harness)
 	}
 	if m.States != "" && m.States != StatesOpenCodeE1 {
-		return fmt.Errorf("manifest %s: states %q desconocido (v1.5: solo %q)", m.Harness, m.States, StatesOpenCodeE1)
+		return fmt.Errorf("manifest %s: unknown states %q (v1.5: only %q)", m.Harness, m.States, StatesOpenCodeE1)
 	}
 	switch m.CostSource {
 	case "", CostSourceNone, CostSourceSessionColumn:
 	default:
-		return fmt.Errorf("manifest %s: cost_source %q desconocido (§3.3)", m.Harness, m.CostSource)
+		return fmt.Errorf("manifest %s: unknown cost_source %q (§3.3)", m.Harness, m.CostSource)
 	}
 	switch m.Confidence {
 	case "", ConfidenceMeasured, ConfidenceEstimated:
 	default:
-		return fmt.Errorf("manifest %s: confidence %q desconocida (§1.5)", m.Harness, m.Confidence)
+		return fmt.Errorf("manifest %s: unknown confidence %q (§1.5)", m.Harness, m.Confidence)
 	}
 
-	// REGLA DE CARGA (v1.5, C3/m): deny dura. Cualquier referencia a las
-	// tablas/archivos de secretos en allow, hash, tables, json_keys o paths
-	// rechaza el manifiesto COMPLETO al cargar. El matching por substring es
-	// deliberado (p. ej. "credential.value" o "account_state" también cuentan).
+	// HARD LOAD RULE (v1.5, C3/m): hard deny. Any reference to secret
+	// tables/files in allow, hash, tables, json_keys or paths rejects the
+	// COMPLETE manifest on load. Substring matching is deliberate (e.g.
+	// "credential.value" or "account_state" also count).
 	for _, field := range append(append([]string{}, m.Allow...), m.Hash...) {
 		if err := denyHit(m.Harness, "allow/hash", field); err != nil {
 			return err
@@ -196,8 +220,8 @@ func (m *Manifest) Validate() error {
 	if err := m.denyInParams(); err != nil {
 		return err
 	}
-	// El destino del parser también pasa por la deny dura: params.db y
-	// read_only_uri no pueden apuntar a service.json/auth.json/etc. (C3).
+	// The parser destination also passes the hard deny: params.db and
+	// read_only_uri cannot point to service.json/auth.json/etc. (C3).
 	for _, key := range []string{"db", "read_only_uri"} {
 		if v, ok := m.Params[key].(string); ok {
 			if err := denyHit(m.Harness, "params."+key, v); err != nil {
@@ -206,13 +230,13 @@ func (m *Manifest) Validate() error {
 		}
 	}
 
-	// C4: tablas v1 congeladas PROHIBIDAS (solo opencode; hermes tiene su
-	// propia tabla session nativa).
+	// C4: frozen v1 tables are PROHIBITED (opencode only; hermes has its own
+	// native session table).
 	if m.Harness == "opencode" {
 		for _, name := range paramTableNames(m.Params) {
 			for _, frozen := range FrozenTables() {
 				if name == frozen {
-					return fmt.Errorf("manifest opencode: tabla congelada %q declarada — C4: leer SOLO v2 (session_v2/session_message/session_part); ids ses_ duplicados en v1 (O3)", name)
+					return fmt.Errorf("manifest opencode: frozen table %q declared — C4: read ONLY v2 (session_v2/session_message/session_part); ses_ ids are duplicated in v1 (O3)", name)
 				}
 			}
 		}
@@ -220,18 +244,18 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// denyInParams recorre params buscando tablas declaradas y claves de
-// json_keys/json_extract, y las pasa por la deny dura (C3/m: "en allow, hash,
-// tables o json_keys"). También columnas candidatas (una columna llamada
-// credential sería el mismo hueco).
+// denyInParams traverses params looking for declared tables and
+// json_keys/json_extract keys, and passes them through the hard deny
+// (C3/m: "in allow, hash, tables or json_keys"). It also covers candidate
+// columns (a column named credential would be the same gap).
 func (m *Manifest) denyInParams() error {
 	var walk func(ctx string, v any) error
 	walk = func(ctx string, v any) error {
 		switch t := v.(type) {
 		case map[string]any:
 			for k, sub := range t {
-				// El nombre de tabla/columna/clave JSON declarada bajo uno de
-				// los contextos sensibles pasa por la deny dura.
+				// A table/column/JSON key name declared under one of the
+				// sensitive contexts passes through the hard deny.
 				if ctx == "tables" || ctx == "columns" || ctx == "json_keys" || ctx == "json_extract" {
 					if err := denyHit(m.Harness, ctx, k); err != nil {
 						return err
@@ -252,9 +276,9 @@ func (m *Manifest) denyInParams() error {
 				}
 			}
 		case string:
-			// Valores declarados en contextos sensibles (paths JSON de
-			// json_keys/json_extract, nombres de columnas en listas): una ruta
-			// "$.credential.value" es el mismo hueco que su clave.
+			// Values declared in sensitive contexts (JSON paths for
+			// json_keys/json_extract, column names in lists): a path such as
+			// "$.credential.value" is the same gap as its key.
 			if ctx == "tables" || ctx == "columns" || ctx == "json_keys" || ctx == "json_extract" {
 				if err := denyHit(m.Harness, ctx, t); err != nil {
 					return err
@@ -266,8 +290,8 @@ func (m *Manifest) denyInParams() error {
 	return walk("", m.Params)
 }
 
-// paramTableNames extrae los nombres de tabla declarados bajo params.tables
-// (mapa nombre → spec), tolerando shapes no-JSON (hermes usa listas).
+// paramTableNames extracts the declared table names under params.tables
+// (name → spec map), tolerating non-JSON shapes (hermes uses lists).
 func paramTableNames(params map[string]any) []string {
 	t, ok := params["tables"]
 	if !ok {
@@ -287,7 +311,7 @@ func paramTableNames(params map[string]any) []string {
 func denyHit(harness, where, s string) error {
 	for _, d := range DenyNames() {
 		if strings.Contains(s, d) {
-			return fmt.Errorf("manifest %s: REGLA DE CARGA deny dura (C3): %q en %s referencia %q — los secretos (credential.value, account.*_token, session_share.secret, kv, auth.json, service.json) JAMÁS se declaran (§3.1 m)", harness, s, where, d)
+			return fmt.Errorf("manifest %s: HARD deny LOAD RULE (C3): %q in %s references %q — secrets (credential.value, account.*_token, session_share.secret, kv, auth.json, service.json) are NEVER declared (§3.1 m)", harness, s, where, d)
 		}
 	}
 	return nil

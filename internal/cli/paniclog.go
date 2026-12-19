@@ -1,27 +1,27 @@
-// ReportPanic (Encargo 6, req 3): recover de main — el daemon no muere en
-// silencio. Un pánico no recuperado se escribe AL LOG del sink
-// (<datadir>/scout.log) y a stderr, y el proceso termina con exit 70
-// (BSD sysexits EX_SOFTWARE), distinto de los exit codes semánticos 0/1/2/3
-// del §7.
+// ReportPanic (Task 6, req 3): main's recover — the daemon does not die in
+// silence. An unrecovered panic is written TO THE SINK LOG
+// (<datadir>/scout.log) and to stderr, and the process ends with exit 70
+// (BSD sysexits EX_SOFTWARE), distinct from the semantic exit codes 0/1/2/3
+// of §7.
 //
-// La POLÍTICA de logging del pánico (§6.2: mensaje + stack REDUCIDO y
-// redactado, sink mejor esfuerzo) vive en internal/paniclog — compartida con
-// el recover de los GOROUTINES del daemon (revisión del Encargo 6: un pánico
-// en un goroutine no invoca los deferred de main y necesita el mismo
-// reporte; internal/cli importa internal/daemon, así que el núcleo no puede
-// vivir aquí sin ciclo de import).
+// The panic logging POLICY (§6.2: message + REDUCED and
+// redacted stack, best-effort sink) lives in internal/paniclog — shared with
+// the daemon GOROUTINES' recover (Task 6 review: a panic
+// in a goroutine does not invoke main's deferred calls and needs the same
+// report; internal/cli imports internal/daemon, so the core cannot
+// live here without an import cycle).
 package cli
 
 import "github.com/mirlum/scout/internal/paniclog"
 
-// ReportPanic escribe el pánico al sink del datadir (mejor esfuerzo) y a
-// stderr, y devuelve el exit code (paniclog.ExitCode = 70). DELEGA en
-// internal/paniclog (política §6.2 compartida). stack es debug.Stack() del
-// recover de main.
+// ReportPanic writes the panic to the datadir sink (best effort) and to
+// stderr, and returns the exit code (paniclog.ExitCode = 70). DELEGATES to
+// internal/paniclog (shared §6.2 policy). stack is debug.Stack() from
+// main's recover.
 //
-// NO llama os.Exit por sí misma — documentado (revisión del Encargo 6):
-// devuelve el código y es el CALLER quien termina con os.Exit (main.go lo
-// hace dentro de su recover; el wrapper de los goroutines del daemon igual).
+// It does NOT call os.Exit by itself — documented (Task 6 review):
+// it returns the code and it is the CALLER who finishes with os.Exit (main.go
+// does it inside its recover; the daemon goroutines' wrapper likewise).
 func ReportPanic(rec any, stack []byte) int {
 	return paniclog.Report(rec, stack)
 }

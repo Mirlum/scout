@@ -2,9 +2,9 @@
 
 package cli
 
-// Helper de tests: TOMAR el lock del daemon (flock LOCK_EX|LOCK_NB, igual
-// que lock_posix.go) para simular un daemon vivo en los tests de
-// status/doctor (C1/C2).
+// Test helper: TAKE the daemon lock (flock LOCK_EX|LOCK_NB, same as
+// lock_posix.go) to simulate a live daemon in the status/doctor
+// tests (C1/C2).
 
 import (
 	"fmt"
@@ -18,16 +18,16 @@ func holdLockFile(t *testing.T, path string) (release func()) {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		t.Fatalf("abriendo lock para el holder: %v", err)
+		t.Fatalf("opening lock for the holder: %v", err)
 	}
-	// Encargo 6: el holder escribe su PID PROPIO (lo que hace el writeHolder
-	// real — la validación de identidad compara PID + create_time).
+	// Task 6: the holder writes its OWN PID (what the real
+	// writeHolder does — identity validation compares PID + create_time).
 	if _, err := f.WriteString(fmt.Sprintf("PID %d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))); err != nil {
-		t.Fatalf("escribiendo PID del holder: %v", err)
+		t.Fatalf("writing holder PID: %v", err)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		t.Fatalf("tomando el lock del holder: %v", err)
+		t.Fatalf("taking the holder lock: %v", err)
 	}
 	return func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

@@ -2,17 +2,18 @@ package discovery
 
 import "github.com/shirou/gopsutil/v4/process"
 
-// TODO(M1.3): discovery — unidad no asignada en el plan de construcción §12;
-// asignar paso antes de implementar.
-// Detección por harness — señal primaria = actividad FS
-// de la fuente (transcript que crece, D4); corroboración = proceso vivo del
-// harness vía gopsutil (nombre de ejecutable / línea de comando; patrones
-// [A VERIFICAR] contra instalación real, §2.1). Asociación proceso↔sesión SOLO
-// best-effort vía cwd (A2, R12). Un root no resoluble → harness.not_installed.
+// TODO(M1.3): discovery — unit unassigned in the construction plan §12;
+// assign a step before implementing.
+// Harness detection — primary signal = FS activity
+// of the source (growing transcript, D4); corroboration = live harness process
+// via gopsutil (executable name / command line; patterns
+// [TO VERIFY] against a real installation, §2.1). Process↔session association
+// ONLY on a best-effort basis via cwd (A2, R12). An unresolvable root →
+// harness.not_installed.
 
-// Sampler es el stub del muestreador de procesos (corroboración, D3).
+// Sampler is the stub of the process sampler (corroboration, D3).
 type Sampler struct{}
 
-// gopsutilWiring mantiene la dependencia del diseño (§8.2, D3) fija en go.mod
-// mientras llega la implementación; no es lógica de negocio.
+// gopsutilWiring keeps the design dependency (§8.2, D3) pinned in go.mod
+// until the implementation arrives; it is not business logic.
 var _ = process.Processes

@@ -1,9 +1,9 @@
-// mock.js — mock Anthropic Messages API (SSE) para capturar la FORMA de la
-// sesión de Claude Code sin llamar a ningún modelo real.
-// Claude Code habla el API de Anthropic; este mock devuelve un stream válido
-// (message_start / content_block_* / message_delta / message_stop) con usage.
-// Lo que Claude Code ESCRIBE a ~/.claude/projects/*.jsonl es suyo y real;
-// solo el texto del modelo es sintético (irrelevante para verificar el esquema).
+// mock.js — mock Anthropic Messages API (SSE) to capture the SHAPE of a
+// Claude Code session without calling any real model.
+// Claude Code speaks the Anthropic API; this mock returns a valid stream
+// (message_start / content_block_* / message_delta / message_stop) with usage.
+// What Claude Code WRITES to ~/.claude/projects/*.jsonl is its own and real;
+// only the model text is synthetic (irrelevant for schema verification).
 'use strict';
 const http = require('http');
 const PORT = Number(process.env.MOCK_PORT || 8787);
@@ -22,7 +22,7 @@ function send(res, event, data) {
 const server = http.createServer((req, res) => {
   const url = (req.url || '').split('?')[0];
 
-  // count_tokens (opcional, algunos builds lo llaman)
+  // count_tokens (optional, some builds call it)
   if (req.method === 'POST' && url.endsWith('/count_tokens')) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ input_tokens: 42 }));
@@ -37,7 +37,7 @@ const server = http.createServer((req, res) => {
       try {
         const j = JSON.parse(body);
         if (j && j.model) model = j.model;
-      } catch (_) { /* ignorar */ }
+      } catch (_) { /* ignore */ }
 
       const msgId = 'msg_mock_' + Date.now().toString(36);
       sse(res);

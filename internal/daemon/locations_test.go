@@ -1,10 +1,11 @@
 package daemon
 
-// agent_locations (§5 v1.6, punto 3): tests de extremo a extremo por harness.
-// La ruta en claro (opencode: session_v2.directory O1; claude-code: cwd del
-// JSONL H3) debe aterrizar SOLO en agent_locations (LOCAL-ONLY): jamás en
-// samples/attrs/outbox (eso lo fija el canario §9.2) y jamás reconstruida
-// desde un slug (R5/H4 — la ruta de aquí viene VERBATIM de la fuente).
+// agent_locations (§5 v1.6, point 3): end-to-end tests per harness.
+// The plaintext path (opencode: session_v2.directory O1; claude-code: the
+// JSONL's cwd H3) must land ONLY in agent_locations (LOCAL-ONLY): never in
+// samples/attrs/outbox (that is pinned by the §9.2 canary) and never
+// reconstructed from a slug (R5/H4 — the path here comes VERBATIM from
+// the source).
 
 import (
 	"context"
@@ -20,9 +21,9 @@ import (
 	"github.com/mirlum/scout/internal/store"
 )
 
-// TestAgentLocationsOpencodeFixture: fixture REAL del host (bd-viva 2.4.3,
-// O5) → un ciclo del pipeline → agent_locations con session_v2.directory
-// (forward-slashes, O1), host de meta y display_name '<carpeta> <id corto>'.
+// TestAgentLocationsOpencodeFixture: REAL host fixture (bd-viva 2.4.3,
+// O5) → one pipeline cycle → agent_locations with session_v2.directory
+// (forward-slashes, O1), meta host and display_name '<folder> <short id>'.
 func TestAgentLocationsOpencodeFixture(t *testing.T) {
 	home := t.TempDir()
 	installFixtureOpenCode(t, home)
@@ -47,39 +48,39 @@ func TestAgentLocationsOpencodeFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(locs) == 0 {
-		t.Fatal("agent_locations vacío tras un ciclo con fixture opencode (v1.6)")
+		t.Fatal("agent_locations empty after a cycle with the opencode fixture (v1.6)")
 	}
 	hostID, err := st.GetMeta("host_id")
 	if err != nil {
-		t.Fatalf("meta.host_id ausente (v1.6: el arranque lo deja en meta): %v", err)
+		t.Fatalf("meta.host_id missing (v1.6: startup leaves it in meta): %v", err)
 	}
-	// El fixture usa "C:/Users/<REDACTADO>/project-alpha" (O5): forward-slashes.
+	// The fixture uses "C:/Users/<REDACTADO>/project-alpha" (O5): forward-slashes.
 	var conDir int
 	for id, loc := range locs {
 		if loc.Host != hostID {
-			t.Errorf("fila %s: host %q, want meta.host_id %q", id, loc.Host, hostID)
+			t.Errorf("row %s: host %q, want meta.host_id %q", id, loc.Host, hostID)
 		}
 		if !strings.Contains(loc.WorkingDirectory, "project-alpha") {
-			t.Errorf("fila %s: working_directory %q sin el dir del fixture (O5)", id, loc.WorkingDirectory)
+			t.Errorf("row %s: working_directory %q missing the fixture dir (O5)", id, loc.WorkingDirectory)
 			continue
 		}
 		conDir++
 		if strings.Contains(loc.WorkingDirectory, "\\") {
-			t.Errorf("fila %s: working_directory %q con backslash (O1: forward-slashes tal cual la fuente)", id, loc.WorkingDirectory)
+			t.Errorf("row %s: working_directory %q with backslash (O1: forward-slashes exactly as in the source)", id, loc.WorkingDirectory)
 		}
 		if !strings.HasPrefix(loc.DisplayName, "project-alpha ") {
-			t.Errorf("display_name %q sin la forma '<carpeta> <id corto>' (v1.6)", loc.DisplayName)
+			t.Errorf("display_name %q missing the '<folder> <short id>' shape (v1.6)", loc.DisplayName)
 		}
 		sid := agentloc.ShortSessionID(id)
 		if !strings.HasSuffix(loc.DisplayName, sid) {
-			t.Errorf("display_name %q no termina en el id corto %q de %s", loc.DisplayName, sid, id)
+			t.Errorf("display_name %q does not end with the short id %q of %s", loc.DisplayName, sid, id)
 		}
 	}
 	if conDir == 0 {
-		t.Fatal("ninguna fila con el directory del fixture (wiring de agent_locations roto)")
+		t.Fatal("no row with the fixture directory (agent_locations wiring broken)")
 	}
-	// La ruta en claro NO está en samples/attrs/outbox (el canario §9.2 barre
-	// esto a fondo; aquí, aserción rápida del wiring del pipeline).
+	// The plaintext path is NOT in samples/attrs/outbox (the §9.2 canary
+	// sweeps this thoroughly; here, a quick assertion of the pipeline wiring).
 	rows, err := st.DB().Query(`SELECT COALESCE(attrs, '') FROM samples`)
 	if err != nil {
 		t.Fatal(err)
@@ -91,14 +92,14 @@ func TestAgentLocationsOpencodeFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		if strings.Contains(attrs, "project-alpha") {
-			t.Fatalf("ruta del proyecto en attrs de samples (v1.6: SOLO agent_locations): %q", attrs)
+			t.Fatalf("project path in samples attrs (v1.6: ONLY agent_locations): %q", attrs)
 		}
 	}
 }
 
-// TestAgentLocationsJSONLFixture: fixture DOCUMENTAL de claude-code (ORD:
-// schema_unverified hasta captura real) — el cwd de las líneas (H3) debe
-// aterrizar en agent_locations y en NINGÚN otro sitio del buffer.
+// TestAgentLocationsJSONLFixture: documentation fixture of claude-code
+// (ORD: schema_unverified until a real capture) — the lines' cwd (H3) must
+// land in agent_locations and NOWHERE else in the buffer.
 func TestAgentLocationsJSONLFixture(t *testing.T) {
 	home := t.TempDir()
 	slugDir := filepath.Join(home, ".claude", "projects", "proyecto-demo")
@@ -108,7 +109,7 @@ func TestAgentLocationsJSONLFixture(t *testing.T) {
 	src := filepath.Join("..", "..", "testdata", "fixtures", "claude-code", "0.0.0-doc", "base", "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl")
 	b, err := os.ReadFile(src)
 	if err != nil {
-		t.Fatalf("fixture documental ausente: %v", err)
+		t.Fatalf("documentation fixture missing: %v", err)
 	}
 	dst := filepath.Join(slugDir, "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl")
 	if err := os.WriteFile(dst, b, 0o644); err != nil {
@@ -134,7 +135,7 @@ func TestAgentLocationsJSONLFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// cwd del fixture (H3): /home/dev/CLIENTES/proyecto-demo.
+	// Fixture cwd (H3): /home/dev/CLIENTES/proyecto-demo.
 	const cwdDemo = "/home/dev/CLIENTES/proyecto-demo"
 	var found bool
 	for id, loc := range locs {
@@ -142,37 +143,37 @@ func TestAgentLocationsJSONLFixture(t *testing.T) {
 			continue
 		}
 		if loc.WorkingDirectory != cwdDemo {
-			t.Errorf("fila %s: working_directory %q, want cwd del fixture %q (H3: verbatim, R5: jamás desde el slug)", id, loc.WorkingDirectory, cwdDemo)
+			t.Errorf("row %s: working_directory %q, want the fixture cwd %q (H3: verbatim, R5: never from the slug)", id, loc.WorkingDirectory, cwdDemo)
 			continue
 		}
 		found = true
 		if loc.DisplayName != "proyecto-demo "+agentloc.ShortSessionID(id) {
-			t.Errorf("display_name = %q, want %q (carpeta del proyecto + id corto)", loc.DisplayName, "proyecto-demo "+agentloc.ShortSessionID(id))
+			t.Errorf("display_name = %q, want %q (project folder + short id)", loc.DisplayName, "proyecto-demo "+agentloc.ShortSessionID(id))
 		}
 	}
 	if !found {
-		t.Fatal("ninguna fila de claude-code con el cwd del fixture en agent_locations (v1.6)")
+		t.Fatal("no claude-code row with the fixture cwd in agent_locations (v1.6)")
 	}
-	// El cwd en claro NO aparece en samples/attrs/outbox (frontera §6.2 intacta).
+	// The plaintext cwd does NOT appear in samples/attrs/outbox (§6.2 boundary intact).
 	var attrs string
 	if err := st.DB().QueryRow(`SELECT COALESCE(group_concat(COALESCE(attrs,'')),'') FROM samples`).Scan(&attrs); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(attrs, cwdDemo) || strings.Contains(attrs, "CLIENTES") {
-		t.Fatalf("cwd en claro en attrs de samples (v1.6: SOLO agent_locations)")
+		t.Fatalf("plaintext cwd in samples attrs (v1.6: ONLY agent_locations)")
 	}
 	var payloads string
 	if err := st.DB().QueryRow(`SELECT COALESCE(group_concat(payload),'') FROM sync_outbox`).Scan(&payloads); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(payloads, cwdDemo) || strings.Contains(payloads, "CLIENTES") {
-		t.Fatalf("cwd en claro en sync_outbox (v1.6: SOLO agent_locations)")
+		t.Fatalf("plaintext cwd in sync_outbox (v1.6: ONLY agent_locations)")
 	}
 }
 
-// TestAgentLocationsConservaSinLineasNuevas: segunda pasada SIN líneas nuevas
-// (offset al final) → la ubicación previa se conserva (el cwd recordado del
-// dedup alimenta agent_locations; upsert, v1.6).
+// TestAgentLocationsConservaSinLineasNuevas: second pass with NO new lines
+// (offset at the end) → the previous location is kept (the cwd remembered
+// by dedup feeds agent_locations; upsert, v1.6).
 func TestAgentLocationsConservaSinLineasNuevas(t *testing.T) {
 	home := t.TempDir()
 	slugDir := filepath.Join(home, ".claude", "projects", "proyecto-demo")
@@ -197,7 +198,7 @@ func TestAgentLocationsConservaSinLineasNuevas(t *testing.T) {
 	if err := daemonRunOnce(t, ps, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	// Segundo ciclo: el cursor está al final → sin líneas nuevas.
+	// Second cycle: the cursor is at the end → no new lines.
 	if err := daemonRunOnce(t, ps, &cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -215,14 +216,14 @@ func TestAgentLocationsConservaSinLineasNuevas(t *testing.T) {
 		if strings.HasPrefix(id, "claude-code:") {
 			n++
 			if loc.WorkingDirectory != "/home/dev/CLIENTES/proyecto-demo" {
-				t.Errorf("fila %s: working_directory = %q tras el 2.º ciclo sin líneas nuevas, want conservado", id, loc.WorkingDirectory)
+				t.Errorf("row %s: working_directory = %q after the 2nd cycle with no new lines, want preserved", id, loc.WorkingDirectory)
 			}
 			if loc.UpdatedAt < time.Now().Add(-time.Hour).UnixMilli() {
-				t.Errorf("fila %s: updated_at %d no refrescado en el 2.º ciclo", id, loc.UpdatedAt)
+				t.Errorf("row %s: updated_at %d not refreshed in the 2nd cycle", id, loc.UpdatedAt)
 			}
 		}
 	}
 	if n == 0 {
-		t.Fatal("sin filas de claude-code tras dos ciclos")
+		t.Fatal("no claude-code rows after two cycles")
 	}
 }

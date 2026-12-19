@@ -1,7 +1,7 @@
-# scout — goreleaser (§8.3): binario único estático, CGO_ENABLED=0, sin
-# empaquetado instalador en hito 1 (MSI/PKG/deb post-hito).
-# macOS sin firmar en hito 1 (Gatekeeper advertirá al primer run, R6; firma/
-# notarización post-hito).
+# scout — goreleaser (§8.3): single static binary, CGO_ENABLED=0, no
+# installer packaging in milestone 1 (MSI/PKG/deb post-milestone).
+# macOS unsigned in milestone 1 (Gatekeeper will warn on first run, R6;
+# signing/notarization post-milestone).
 version: 2
 
 project_name: scout
@@ -20,12 +20,12 @@ builds:
       - arm64
     ignore:
       - goos: windows
-        goarch: arm64 # opcional en hito 1 (§8.3)
+        goarch: arm64 # optional in milestone 1 (§8.3)
     ldflags:
       - -s -w -X main.version={{.Version}}
     binary: scout
 
 checksum:
-  name_template: checksums.txt # checksums por release (reproducibilidad §8.3)
+  name_template: checksums.txt # per-release checksums (reproducibility §8.3)
 
-# Sin brew/scoop/deb en hito 1 (sin instaladores).
+# No brew/scoop/deb in milestone 1 (no installers).

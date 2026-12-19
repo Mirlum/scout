@@ -1,64 +1,64 @@
-// Supervisión del daemon (Encargo 6, req 4): `install` la INSTALA (la tarea
-// programada / unidad systemd --user / LaunchAgent existentes ganan reinicio
-// automático al fallar — NADA se duplica: no hay comandos `service install`/
-// `service uninstall`), y `service status` la CONSULTA junto al estado del
-// daemon. doctor también la reporta (check nuevo). El estado depende del
-// mecanismo de cada OS:
+// Daemon supervision (Task 6, req 4): `install` SETS IT UP (the existing
+// scheduled task / systemd --user unit / LaunchAgent gain restart-on-failure
+// — NOTHING is duplicated: there are no `service install`/
+// `service uninstall` commands), and `service status` QUERIES it along with the
+// daemon state. doctor also reports it (new check). The state depends on each
+// OS's mechanism:
 //
-//   - Windows: la tarea programada existe Y lleva RestartOnFailure
-//     (RestartCount + RestartInterval — si el daemon muere, el Programador
-//     lo relanza).
-//   - Linux: la unidad systemd --user existe Y declara Restart=on-failure.
-//   - macOS: el LaunchAgent existe Y declara KeepAlive (semántica de
-//     reinicio al fallar: SuccessfulExit=false — se relanza solo si el
-//     daemon terminó con exit ≠ 0).
+//   - Windows: the scheduled task exists AND carries RestartOnFailure
+//     (RestartCount + RestartInterval — if the daemon dies, the Scheduler
+//     relaunches it).
+//   - Linux: the systemd --user unit exists AND declares Restart=on-failure.
+//   - macOS: the LaunchAgent exists AND declares KeepAlive (restart-on-failure
+//     semantics: SuccessfulExit=false — it relaunches only if the
+//     daemon exited with ≠ 0).
 //
-// La EJECUCIÓN real de systemctl/launchctl queda [A VERIFICAR por CI] (igual
-// que install); Windows se verifica en el host (test del ciclo de reinicio).
+// The real EXECUTION of systemctl/launchctl remains [TO BE VERIFIED by CI] (as
+// with install); Windows is verified on the host (restart cycle test).
 package cli
 
-// SupervisionInfo es el estado sondeado de la supervisión (install la crea;
-// service status/doctor la consultan).
+// SupervisionInfo is the probed state of the supervision (install creates it;
+// service status/doctor query it).
 type SupervisionInfo struct {
-	Sondeada  bool   `json:"sondeada"` // se pudo sondear el mecanismo del OS
+	Probed    bool   `json:"sondeada"` // the OS mechanism could be probed
 	Installed bool   `json:"installed"`
 	Restart   bool   `json:"restart_on_failure"`
 	Detail    string `json:"detail"`
-	Err       string `json:"error,omitempty"` // el sondeo NO fue concluyente
+	Err       string `json:"error,omitempty"` // the probe was NOT conclusive
 }
 
-// scoutTaskName es el nombre default de la tarea en Windows (el mismo
-// que install/uninstall usan por defecto; el flag --task-name oculto solo
-// existe para tests). En POSIX la unidad/plist tienen ruta fija.
+// scoutTaskName is the default task name on Windows (the same one
+// install/uninstall use by default; the hidden --task-name flag only
+// exists for tests). On POSIX the unit/plist have a fixed path.
 const scoutTaskName = "scout"
 
-// Header es el texto de la cabecera de status (Encargo 6, req 5): dice si hay
-// supervisión instalada y si el daemon se relanza solo.
+// Header is the status header text (Task 6, req 5): it says whether
+// supervision is installed and whether the daemon relaunches itself.
 func (s *SupervisionInfo) Header() string {
 	switch {
 	case s == nil:
-		return "" // no sondeada: la cabecera no dice nada (honesto)
+		return "" // not probed: the header says nothing (honest)
 	case s.Err != "":
-		return "desconocida (" + s.Err + ")"
+		return "unknown (" + s.Err + ")"
 	case s.Installed && s.Restart:
-		return "instalada (reinicio automático)"
+		return "installed (automatic restart)"
 	case s.Installed:
-		return "instalada SIN reinicio automático — reinstala con `scout install`"
+		return "installed WITHOUT automatic restart — reinstall with `scout install`"
 	default:
-		return "no instalada (corre `scout install`)"
+		return "not installed (run `scout install`)"
 	}
 }
 
-// sondearSupervision consulta el mecanismo del OS (tarea/unidad/plist) y si
-// declara reinicio automático. Jamás modifica nada: solo lectura. El nombre
-// default es el mismo que install/uninstall usan (scoutTaskName en
-// Windows; ruta fija de la unidad/plist en POSIX); los tests inyectan el
-// nombre de la tarea de test.
-func sondearSupervision() *SupervisionInfo {
+// probeSupervision queries the OS mechanism (task/unit/plist) and whether it
+// declares automatic restart. It never modifies anything: read-only. The
+// default name is the same one install/uninstall use (scoutTaskName on
+// Windows; fixed unit/plist path on POSIX); the tests inject the
+// test task's name.
+func probeSupervision() *SupervisionInfo {
 	s := supervisionProbe(scoutTaskName)
 	return &s
 }
 
-// supervisionProbe lo implementa cada OS (supervision_windows.go,
-// supervision_posix.go): taskName selecciona la tarea a sondear (POSIX lo
-// ignora: la unidad/plist tienen ruta fija).
+// supervisionProbe is implemented per OS (supervision_windows.go,
+// supervision_posix.go): taskName selects the task to probe (POSIX
+// ignores it: the unit/plist have a fixed path).

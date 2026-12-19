@@ -1,8 +1,8 @@
 //go:build !windows
 
-// Normalización en POSIX (Encargo 7, I5): solo ToSlash. En Linux/macOS el FS
-// SÍ distingue mayúsculas — plegarlas cambiaría la identidad de rutas
-// realmente distintas — y no hay formas cortas 8.3.
+// POSIX normalization (Assignment 7, I5): only ToSlash. On Linux/macOS the FS
+// IS case-sensitive — folding case would change the identity of genuinely
+// different paths — and there are no short 8.3 forms.
 
 package winpath
 
@@ -11,8 +11,8 @@ import (
 )
 
 func normalize(p string) string {
-	// Siempre convertir backslash a forward slash, independientemente del SO:
-	// filepath.ToSlash en POSIX solo reemplaza os.PathSeparator ('/'), dejando
-	// los '\' intactos, lo que rompería rutas de Windows usadas como claves.
+	// Always convert backslash to forward slash, regardless of the OS:
+	// filepath.ToSlash on POSIX only replaces os.PathSeparator ('/'), leaving
+	// '\' intact, which would break Windows paths used as keys.
 	return strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
 }

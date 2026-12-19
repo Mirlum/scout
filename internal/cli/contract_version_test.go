@@ -22,7 +22,7 @@ import (
 
 // cvLeido decodifica cualquier objeto JSON y devuelve el valor de
 // contract_version (o "" si falta).
-func cvLeido(t *testing.T, data []byte) string {
+func cvRead(t *testing.T, data []byte) string {
 	t.Helper()
 	var m map[string]any
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -32,10 +32,10 @@ func cvLeido(t *testing.T, data []byte) string {
 	return v
 }
 
-func cvExige(t *testing.T, nombre string, data string) {
+func cvRequires(t *testing.T, name string, data string) {
 	t.Helper()
-	if got := cvLeido(t, []byte(data)); got != ContractVersion {
-		t.Fatalf("%s: contract_version = %q, want %q\n%s", nombre, got, ContractVersion, data)
+	if got := cvRead(t, []byte(data)); got != ContractVersion {
+		t.Fatalf("%s: contract_version = %q, want %q\n%s", name, got, ContractVersion, data)
 	}
 }
 
@@ -59,12 +59,12 @@ func TestContractVersionStatusJSON(t *testing.T) {
 	if view.ContractVersion != ContractVersion {
 		t.Fatalf("StatusView.ContractVersion = %q, want %q", view.ContractVersion, ContractVersion)
 	}
-	cvExige(t, "status --json (caliente)", js)
+	cvRequires(t, "status --json (caliente)", js)
 }
 
 // TestContractVersionStatusJSONCaminoFrio: sin buffer → barrido frío; el
 // --json del camino frío declara contract_version también (ColdPath: true).
-func TestContractVersionStatusJSONCaminoFrio(t *testing.T) {
+func TestContractVersionStatusJSONColdPath(t *testing.T) {
 	ps := tmpPathSet(t)
 	home := filepath.Join(ps.Datadir, "home")
 	setTestHome(t, home)
@@ -73,12 +73,12 @@ func TestContractVersionStatusJSONCaminoFrio(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join("..", "..", "testdata", "fixtures", "opencode", "2.4.3", "doble-mundo")
-	for _, suf := range []string{"", "-wal", "-shm"} {
-		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suf))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suffix))
 		if err != nil {
 			t.Fatalf("fixture doble-mundo no instalable: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suf), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suffix), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,7 +93,7 @@ func TestContractVersionStatusJSONCaminoFrio(t *testing.T) {
 	if view.ContractVersion != ContractVersion {
 		t.Fatalf("StatusView.ContractVersion = %q, want %q", view.ContractVersion, ContractVersion)
 	}
-	cvExige(t, "status --json (frío)", js)
+	cvRequires(t, "status --json (frío)", js)
 }
 
 // ---------------------------------------------------------------- service status --json
@@ -115,7 +115,7 @@ func TestContractVersionServiceStatusJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cvExige(t, "service status --json", string(b))
+	cvRequires(t, "service status --json", string(b))
 }
 
 // ---------------------------------------------------------------- doctor --json
@@ -131,7 +131,7 @@ func TestContractVersionDoctorJSON(t *testing.T) {
 		t.Fatal("sin checks")
 	}
 	out := captureStdout(t, func() { renderDoctor(os.Stdout, checks, DoctorOptions{JSON: true}) })
-	cvExige(t, "doctor --json", out)
+	cvRequires(t, "doctor --json", out)
 }
 
 // ---------------------------------------------------------------- install / uninstall --json
@@ -145,7 +145,7 @@ func TestContractVersionInstallUninstallJSON(t *testing.T) {
 	}
 	for _, cmd := range []string{"install", "uninstall"} {
 		out := captureStdout(t, func() { renderSteps(os.Stdout, cmd, steps, true, false) })
-		cvExige(t, cmd+" --json", out)
+		cvRequires(t, cmd+" --json", out)
 	}
 
 	// Ruta REAL del comando uninstall (RunE → runUninstall → renderSteps):
@@ -162,7 +162,7 @@ func TestContractVersionInstallUninstallJSON(t *testing.T) {
 				t.Fatalf("uninstall --json: %v", err)
 			}
 		})
-		cvExige(t, "uninstall --json (ruta real)", out)
+		cvRequires(t, "uninstall --json (ruta real)", out)
 	})
 }
 
@@ -224,12 +224,12 @@ func TestContractVersionLiveJSON(t *testing.T) {
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	wr := writeBuffer(t, ps, liveAgents(base.UnixMilli()),
-		[]model.Sample{sampleOf(liveAgente, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
+		[]model.Sample{sampleOf(liveAgent, base.Add(-time.Minute).UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 
 	var out bytes.Buffer
-	lv := &liveVista{
+	lv := &liveView{
 		ps:       ps,
 		cfg:      defaultCfg(),
 		opts:     StatusOptions{Clock: ck, JSON: true},
@@ -239,24 +239,24 @@ func TestContractVersionLiveJSON(t *testing.T) {
 		errw:     io.Discard,
 		now:      ck.Now,
 	}
-	if err := lv.ciclo(ctx); err != nil { // baseline: sin eventos
+	if err := lv.cycle(ctx); err != nil { // baseline: sin eventos
 		t.Fatal(err)
 	}
 	ts := ck.t.Add(-time.Minute).UnixMilli()
 	if err := wr.PersistCycle(ctx, liveAgents(ts),
-		[]model.Sample{sampleOf(liveAgente, ts, model.EstadoCritical, "presupuesto agotado", 100, nil)},
+		[]model.Sample{sampleOf(liveAgent, ts, model.EstadoCritical, "presupuesto agotado", 100, nil)},
 		nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	ck.t = ck.t.Add(2 * time.Second)
-	if err := lv.ciclo(ctx); err != nil {
+	if err := lv.cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
 	lines := nonEmptyLines(out.String())
 	if len(lines) != 1 {
 		t.Fatalf("want 1 línea de evento JSON, hay %d: %q", len(lines), out.String())
 	}
-	var e eventoVivo
+	var e liveEvent
 	if err := json.Unmarshal([]byte(lines[0]), &e); err != nil {
 		t.Fatalf("la línea no es un objeto JSON: %v — %q", err, lines[0])
 	}
@@ -270,7 +270,7 @@ func TestContractVersionLiveJSON(t *testing.T) {
 // TestContractVersionIndependienteDeSchemaVersion: status --json devuelve
 // contract_version = "1.0" aunque el buffer declare otro schema_version
 // (p. ej. "1.2"); el campo no se lee del buffer, es la constante del paquete.
-func TestContractVersionIndependienteDeSchemaVersion(t *testing.T) {
+func TestContractVersionIndependentOfSchemaVersion(t *testing.T) {
 	ps := tmpPathSet(t)
 	now := time.Now().UnixMilli()
 	st := writeBuffer(t, ps,
@@ -290,7 +290,7 @@ func TestContractVersionIndependienteDeSchemaVersion(t *testing.T) {
 		t.Fatalf("StatusView.ContractVersion = %q, want %q (aún con schema_version=1.2 en el buffer)",
 			view.ContractVersion, ContractVersion)
 	}
-	cvExige(t, "status --json con schema_version ajeno", js)
+	cvRequires(t, "status --json con schema_version ajeno", js)
 }
 
 // buildExportBuffer está en export_test.go (mismo paquete).

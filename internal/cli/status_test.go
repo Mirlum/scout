@@ -58,8 +58,8 @@ func agentRow(id, harness, parent string, lastSeen int64) store.AgentRow {
 	return store.AgentRow{AgentID: id, Harness: harness, ProjectHash: "h" + strings.TrimPrefix(id, "a:root:"), ParentAgentID: parent, FirstSeen: lastSeen, LastSeen: lastSeen}
 }
 
-func sampleOf(id string, ts int64, estado model.Estado, reason string, tokens int64, attrs map[string]any) model.Sample {
-	s := model.Sample{AgentID: id, Ts: ts, Estado: estado, Confidence: model.ConfidenceMeasured, Reason: reason}
+func sampleOf(id string, ts int64, state model.Estado, reason string, tokens int64, attrs map[string]any) model.Sample {
+	s := model.Sample{AgentID: id, Ts: ts, Estado: state, Confidence: model.ConfidenceMeasured, Reason: reason}
 	if tokens > 0 {
 		tok := tokens
 		s.Tokens = &tok
@@ -100,36 +100,36 @@ func defaultCfg() config.Config { return config.Defaults() }
 
 // ---------------------------------------------------------------- C1 en lectura
 
-func TestEvalEstadoInRead(t *testing.T) {
+func TestEvaluateStateInRead(t *testing.T) {
 	now := int64(1_700_000_000_000)
 	staleAfter := 15 * time.Minute
 	fresh := now - 60_000 // hace 1 minuto (epoch ms)
-	vieja := now - int64(2*time.Hour.Milliseconds())
+	old := now - int64(2*time.Hour.Milliseconds())
 	cases := []struct {
-		name          string
-		persisted     string
-		persistedWhy  string
-		sampleTS      int64
-		daemonRunning bool
-		wantEstado    string
-		wantReason    string
+		name                string
+		persisted           string
+		persistedReasonCode string
+		sampleTS            int64
+		daemonRunning       bool
+		wantState           string
+		wantReason          string
 	}{
 		{"daemon vivo + muestra fresca → persistido", "OK", "actividad", fresh, true, "OK", "actividad"},
-		{"lock vivo pero muestra vieja → stale", "OK", "actividad", vieja, true, "UNKNOWN", "stale"},
+		{"lock vivo pero muestra vieja → stale", "OK", "actividad", old, true, "UNKNOWN", "stale"},
 		{"PID muerto/lock huérfano → daemon_not_running (aunque la muestra sea fresca)", "OK", "actividad", fresh, false, "UNKNOWN", "daemon_not_running"},
 		{"sin muestra → stale", "OK", "actividad", 0, true, "UNKNOWN", "stale"},
 		{"UNKNOWN persistido fresco viaja (A1 honesto no se descarta)", "UNKNOWN", "schema_unverified", fresh, true, "UNKNOWN", "schema_unverified"},
 		// Motivo específico preservado como secundario (unificación de
 		// caminos): el motivo global de lectura no borra la causa persistida.
 		{"daemon muerto + UNKNOWN persistido → compuesto", "UNKNOWN", "schema_drift", fresh, false, "UNKNOWN", "daemon_not_running + schema_drift"},
-		{"stale + UNKNOWN persistido → compuesto", "UNKNOWN", "schema_unverified", vieja, true, "UNKNOWN", "stale + schema_unverified"},
+		{"stale + UNKNOWN persistido → compuesto", "UNKNOWN", "schema_unverified", old, true, "UNKNOWN", "stale + schema_unverified"},
 		{"daemon muerto + motivo de OK persistido (no UNKNOWN) no se compone", "OK", "actividad", fresh, false, "UNKNOWN", "daemon_not_running"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			par := evalEstadoInRead(c.persisted, c.persistedWhy, c.sampleTS, now, staleAfter, c.daemonRunning)
-			if gotEstado, gotReason := string(par.Estado()), par.Motivo(); gotEstado != c.wantEstado || gotReason != c.wantReason {
-				t.Fatalf("evalEstadoInRead = (%q, %q), want (%q, %q)", gotEstado, gotReason, c.wantEstado, c.wantReason)
+			par := evaluateStateInRead(c.persisted, c.persistedReasonCode, c.sampleTS, now, staleAfter, c.daemonRunning)
+			if gotState, gotReason := string(par.Estado()), par.Motivo(); gotState != c.wantState || gotReason != c.wantReason {
+				t.Fatalf("evalEstadoInRead = (%q, %q), want (%q, %q)", gotState, gotReason, c.wantState, c.wantReason)
 			}
 		})
 	}
@@ -139,7 +139,7 @@ func TestEvalEstadoInRead(t *testing.T) {
 // camino caliente con buffer y lock (helper por OS en lockhold_*.go):
 // lock vivo + muestra fresca → OK preservado; lock vivo + muestra vieja →
 // UNKNOWN stale; sin lock → UNKNOWN daemon_not_running (aunque fresca).
-func TestStatusCaminoCalienteEstadosC1(t *testing.T) {
+func TestStatusHotPathStatesC1(t *testing.T) {
 	now := time.Now()
 
 	// CASO 1: lock VIVO + muestra fresca → estado persistido se conserva.
@@ -151,29 +151,29 @@ func TestStatusCaminoCalienteEstadosC1(t *testing.T) {
 	release := holdLockFile(t, ps1.DaemonLock)
 	exit, view, _, _ := runStatusCaptured(t, ps1, defaultCfg(), StatusOptions{})
 	release()
-	if exit != 0 || len(view.Agents) != 1 || view.Agents[0].Estado != "OK" || view.Agents[0].Reason != "actividad" {
+	if exit != 0 || len(view.Agents) != 1 || view.Agents[0].State != "OK" || view.Agents[0].Reason != "actividad" {
 		t.Fatalf("lock vivo + muestra fresca: exit=%d agents=%+v (want OK/actividad preservados, C1)", exit, view.Agents)
 	}
 
 	// CASO 2: lock VIVO + muestra vieja → UNKNOWN stale (distinción stale).
 	ps2 := tmpPathSet(t)
-	vieja := now.Add(-2 * time.Hour).UnixMilli()
+	old := now.Add(-2 * time.Hour).UnixMilli()
 	writeBuffer(t, ps2,
-		[]store.AgentRow{agentRow("a:root:s2", "opencode", "", vieja)},
-		[]model.Sample{sampleOf("a:root:s2", vieja, model.EstadoOK, "actividad", 50, nil)})
+		[]store.AgentRow{agentRow("a:root:s2", "opencode", "", old)},
+		[]model.Sample{sampleOf("a:root:s2", old, model.EstadoOK, "actividad", 50, nil)})
 	release2 := holdLockFile(t, ps2.DaemonLock)
-	exit2, view2, tabla2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
+	exit2, view2, table2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
 	release2()
 	if exit2 != 3 {
 		t.Fatalf("muestra vieja con lock vivo: exit=%d, want 3 (UNKNOWN persistente, §7)", exit2)
 	}
-	if view2.Agents[0].Estado != "UNKNOWN" || view2.Agents[0].Reason != "stale" {
-		t.Fatalf("lock vivo + muestra vieja = (%s,%s), want (UNKNOWN, stale) — distinción stale (C1)", view2.Agents[0].Estado, view2.Agents[0].Reason)
+	if view2.Agents[0].State != "UNKNOWN" || view2.Agents[0].Reason != "stale" {
+		t.Fatalf("lock vivo + muestra vieja = (%s,%s), want (UNKNOWN, stale) — distinción stale (C1)", view2.Agents[0].State, view2.Agents[0].Reason)
 	}
 	// MOTIVO/CONF en la tabla (req 2): el motivo y la confianza van juntos al
 	// estado (columnas compactas; la versión completa está en --json).
-	if !strings.Contains(tabla2, "stale") || !strings.Contains(tabla2, "med") {
-		t.Fatalf("la tabla no muestra motivo/conf junto al estado (req 2):\n%s", tabla2)
+	if !strings.Contains(table2, "stale") || !strings.Contains(table2, "meas") {
+		t.Fatalf("la tabla no muestra motivo/conf junto al estado (req 2):\n%s", table2)
 	}
 	// La historia en samples NO se reescribe (C1): la fila persistida sigue OK.
 	ro, err := store.Open(ps2.Buffer, store.ModeReadOnly)
@@ -185,8 +185,8 @@ func TestStatusCaminoCalienteEstadosC1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if views[0].SampleEstado != "OK" {
-		t.Fatalf("la historia en samples fue reescrita (C1): %s", views[0].SampleEstado)
+	if views[0].SampleState != "OK" {
+		t.Fatalf("la historia en samples fue reescrita (C1): %s", views[0].SampleState)
 	}
 
 	// CASO 3: SIN lock (PID muerto/lock huérfano) → daemon_not_running aunque
@@ -196,16 +196,16 @@ func TestStatusCaminoCalienteEstadosC1(t *testing.T) {
 		[]store.AgentRow{agentRow("a:root:s3", "opencode", "", fresh)},
 		[]model.Sample{sampleOf("a:root:s3", fresh, model.EstadoOK, "actividad", 7, nil)})
 	exit3, view3, _, _ := runStatusCaptured(t, ps3, defaultCfg(), StatusOptions{})
-	if exit3 != 3 || view3.Agents[0].Estado != "UNKNOWN" || view3.Agents[0].Reason != "daemon_not_running" {
-		t.Fatalf("sin lock: exit=%d (%s,%s), want (UNKNOWN, daemon_not_running) — distinción daemon muerto (C1)", exit3, view3.Agents[0].Estado, view3.Agents[0].Reason)
+	if exit3 != 3 || view3.Agents[0].State != "UNKNOWN" || view3.Agents[0].Reason != "daemon_not_running" {
+		t.Fatalf("sin lock: exit=%d (%s,%s), want (UNKNOWN, daemon_not_running) — distinción daemon muerto (C1)", exit3, view3.Agents[0].State, view3.Agents[0].Reason)
 	}
 }
 
 // relojFalso es el reloj inyectable de los tests de umbral (C1): Now()
 // devuelve un instante que el test avanza SIN dormir.
-type relojFalso struct{ t time.Time }
+type fakeClock struct{ t time.Time }
 
-func (r *relojFalso) Now() time.Time { return r.t }
+func (r *fakeClock) Now() time.Time { return r.t }
 
 // TestStatusUmbralConRelojInyectado (A1 de aceptación, reloj inyectable): los
 // umbrales C1 se testean SIN dormir — un reloj falso avanza "el tiempo" y el
@@ -215,13 +215,13 @@ func (r *relojFalso) Now() time.Time { return r.t }
 //   - daemon MUERTO (lock huérfano/PID muerto) + muestra FRESCA →
 //     UNKNOWN daemon_not_running (la distinción C1: lock huérfano/PID muerto
 //     = daemon_not_running aunque la muestra sea fresca).
-func TestStatusUmbralConRelojInyectado(t *testing.T) {
+func TestStatusThresholdWithInjectedClock(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC() // epoch fijo: determinista
-	ck := &relojFalso{t: base}
+	ck := &fakeClock{t: base}
 	clockOpts := func() StatusOptions { return StatusOptions{Clock: ck} }
 
 	// Reloj falso: Now() avanza "el tiempo" sin dormir (implementa cli.Clock).
-	avanzar := func(d time.Duration) { ck.t = ck.t.Add(d) }
+	advance := func(d time.Duration) { ck.t = ck.t.Add(d) }
 
 	// (1) daemon VIVO + muestra fresca (hace 1m) → estado persistido preservado.
 	ps1 := tmpPathSet(t)
@@ -229,31 +229,31 @@ func TestStatusUmbralConRelojInyectado(t *testing.T) {
 		[]store.AgentRow{agentRow("a:root:clk1", "opencode", "", base.UnixMilli())},
 		[]model.Sample{sampleOf("a:root:clk1", base.UnixMilli(), model.EstadoOK, "actividad", 100, nil)})
 	release := holdLockFile(t, ps1.DaemonLock)
-	avanzar(1 * time.Minute)
-	exit, view, tabla, _ := runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
+	advance(1 * time.Minute)
+	exit, view, table, _ := runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
 	defer release()
-	if exit != 0 || len(view.Agents) != 1 || view.Agents[0].Estado != "OK" || view.Agents[0].Reason != "actividad" {
+	if exit != 0 || len(view.Agents) != 1 || view.Agents[0].State != "OK" || view.Agents[0].Reason != "actividad" {
 		t.Fatalf("daemon vivo + muestra fresca: exit=%d agents=%+v (want OK preservado)", exit, view.Agents)
 	}
-	if !strings.Contains(tabla, "daemon: vivo (PID") || !strings.Contains(tabla, "última muestra hace 1m") {
-		t.Fatalf("cabecera sin salud del daemon (req 3):\n%s", strings.SplitN(tabla, "\n", 2)[0])
+	if !strings.Contains(table, "daemon: alive (PID") || !strings.Contains(table, "last sample 1m ago") {
+		t.Fatalf("cabecera sin salud del daemon (req 3):\n%s", strings.SplitN(table, "\n", 2)[0])
 	}
 
 	// (2) En el límite EXACTO de stale_after (15m) sigue OK (umbral >).
-	avanzar(14 * time.Minute) // total 15m desde la muestra
+	advance(14 * time.Minute) // total 15m desde la muestra
 	exit, view, _, _ = runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
-	if exit != 0 || view.Agents[0].Estado != "OK" {
-		t.Fatalf("en el límite exacto de stale_after (15m) el estado se degradó: exit=%d %s (umbral es estricto: > stale_after)", exit, view.Agents[0].Estado)
+	if exit != 0 || view.Agents[0].State != "OK" {
+		t.Fatalf("en el límite exacto de stale_after (15m) el estado se degradó: exit=%d %s (umbral es estricto: > stale_after)", exit, view.Agents[0].State)
 	}
 
 	// (3) Un minuto MÁS (muestra a 16m > stale_after) → UNKNOWN stale.
-	avanzar(1 * time.Minute)
-	exit, view, tabla, _ = runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
-	if exit != 3 || view.Agents[0].Estado != "UNKNOWN" || view.Agents[0].Reason != "stale" {
-		t.Fatalf("umbral stale cruzado: exit=%d (%s,%s), want (UNKNOWN, stale)", exit, view.Agents[0].Estado, view.Agents[0].Reason)
+	advance(1 * time.Minute)
+	exit, view, table, _ = runStatusCaptured(t, ps1, defaultCfg(), clockOpts())
+	if exit != 3 || view.Agents[0].State != "UNKNOWN" || view.Agents[0].Reason != "stale" {
+		t.Fatalf("umbral stale cruzado: exit=%d (%s,%s), want (UNKNOWN, stale)", exit, view.Agents[0].State, view.Agents[0].Reason)
 	}
-	if !strings.Contains(tabla, "stale") || !strings.Contains(tabla, "med") {
-		t.Fatalf("la tabla no muestra el motivo/conf del stale (req 2):\n%s", tabla)
+	if !strings.Contains(table, "stale") || !strings.Contains(table, "meas") {
+		t.Fatalf("la tabla no muestra el motivo/conf del stale (req 2):\n%s", table)
 	}
 
 	// (4) Daemon MUERTO con muestra FRESCA: lock huérfano (PID muerto en el
@@ -266,19 +266,19 @@ func TestStatusUmbralConRelojInyectado(t *testing.T) {
 	if err := os.WriteFile(ps4.DaemonLock, []byte("PID 999999 2026-01-01T00:00:00Z\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	avanzar(-16*time.Minute + 5*time.Minute) // muestra fresca de nuevo (hace 5m)
-	exit, view, tabla, _ = runStatusCaptured(t, ps4, defaultCfg(), clockOpts())
-	if exit != 3 || view.Agents[0].Estado != "UNKNOWN" || view.Agents[0].Reason != "daemon_not_running" {
-		t.Fatalf("lock huérfano + muestra fresca: exit=%d (%s,%s), want (UNKNOWN, daemon_not_running)", exit, view.Agents[0].Estado, view.Agents[0].Reason)
+	advance(-16*time.Minute + 5*time.Minute) // muestra fresca de nuevo (hace 5m)
+	exit, view, table, _ = runStatusCaptured(t, ps4, defaultCfg(), clockOpts())
+	if exit != 3 || view.Agents[0].State != "UNKNOWN" || view.Agents[0].Reason != "daemon_not_running" {
+		t.Fatalf("lock huérfano + muestra fresca: exit=%d (%s,%s), want (UNKNOWN, daemon_not_running)", exit, view.Agents[0].State, view.Agents[0].Reason)
 	}
-	if !strings.Contains(tabla, "daemon: no corriendo (PID 999999 muerto / lock huérfano)") {
-		t.Fatalf("cabecera sin el diagnóstico del lock huérfano (req 3):\n%s", strings.SplitN(tabla, "\n", 2)[0])
+	if !strings.Contains(table, "daemon: not running (PID 999999 dead / orphan lock)") {
+		t.Fatalf("cabecera sin el diagnóstico del lock huérfano (req 3):\n%s", strings.SplitN(table, "\n", 2)[0])
 	}
-	if !strings.Contains(tabla, "daemon_not_running") {
-		t.Fatalf("la tabla no muestra el motivo daemon_not_running (req 2):\n%s", tabla)
+	if !strings.Contains(table, "daemon_not_running") {
+		t.Fatalf("la tabla no muestra el motivo daemon_not_running (req 2):\n%s", table)
 	}
 	if view.LastSampleMS != base.UnixMilli() {
-		t.Fatalf("last_sample_ms=%d, want %d (req 3: la hora de la última muestra)", view.LastSampleMS, base.UnixMilli())
+		t.Fatalf("last_sample_ms=%d, want %d (req 3: la hora de la last sample)", view.LastSampleMS, base.UnixMilli())
 	}
 }
 
@@ -286,14 +286,14 @@ func TestStatusUmbralConRelojInyectado(t *testing.T) {
 // daemon es EL MISMO en doctor y status (SaludDaemon, salud.go) — comparados
 // contra el MISMO fixture de lock/lockfile en cuatro escenarios (el cuarto es
 // el camino de ERROR del sondeo del lock).
-func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
+func TestDoctorAndStatusAgreeOnDaemon(t *testing.T) {
 	fresh := func(ps paths.PathSet) {
 		ms := time.Now().UnixMilli()
 		writeBuffer(t, ps,
 			[]store.AgentRow{agentRow("a:root:ag", "opencode", "", ms)},
 			[]model.Sample{sampleOf("a:root:ag", ms, model.EstadoOK, "actividad", 10, nil)})
 	}
-	viejo := func(ps paths.PathSet) {
+	old := func(ps paths.PathSet) {
 		ms := time.Now().Add(-2 * time.Hour).UnixMilli()
 		writeBuffer(t, ps,
 			[]store.AgentRow{agentRow("a:root:ag", "opencode", "", ms)},
@@ -316,7 +316,7 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit, view, tabla, _ := runStatusCaptured(t, ps1, defaultCfg(), StatusOptions{})
+	exit, view, table, _ := runStatusCaptured(t, ps1, defaultCfg(), StatusOptions{})
 	release()
 	if exit != 0 {
 		t.Fatalf("status con daemon vivo: exit=%d", exit)
@@ -325,12 +325,12 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	if liv.State != CheckOK || liv.Detail != view.Daemon.Reason {
 		t.Fatalf("doctor liveness=%q vs status daemon.reason=%q — NO coinciden (unificación rota)", liv.Detail, view.Daemon.Reason)
 	}
-	fre := checkDe(checks, "frescura (C1)")
-	if fre.State != CheckOK || !strings.Contains(fre.Detail, "última muestra") {
+	fre := checkDe(checks, "freshness (C1)")
+	if fre.State != CheckOK || !strings.Contains(fre.Detail, "last sample") {
 		t.Fatalf("doctor frescura=%+v — sin el detalle compartido", fre)
 	}
-	if !strings.Contains(tabla, "daemon: vivo (PID") {
-		t.Fatalf("status header=%q sin la salud del daemon", strings.SplitN(tabla, "\n", 2)[0])
+	if !strings.Contains(table, "daemon: alive (PID") {
+		t.Fatalf("status header=%q sin la salud del daemon", strings.SplitN(table, "\n", 2)[0])
 	}
 
 	// (2) lock AUSENTE (PID muerto/lock huérfano) + muestra fresca: ambos
@@ -341,7 +341,7 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit2, view2, tabla2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
+	exit2, view2, table2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
 	if exit2 != 3 {
 		t.Fatalf("status sin lock: exit=%d, want 3", exit2)
 	}
@@ -349,21 +349,21 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	if liv2.State != CheckWARN || !strings.Contains(liv2.Detail, "daemon_not_running") {
 		t.Fatalf("doctor sin lock = %q (want WARN daemon_not_running)", liv2.Detail)
 	}
-	if view2.Daemon.Running || view2.Agents[0].Estado != "UNKNOWN" || view2.Agents[0].Reason != "daemon_not_running" {
-		t.Fatalf("status sin lock = %+v/%s (want daemon muerto + UNKNOWN daemon_not_running)", view2.Daemon, view2.Agents[0].Estado)
+	if view2.Daemon.Running || view2.Agents[0].State != "UNKNOWN" || view2.Agents[0].Reason != "daemon_not_running" {
+		t.Fatalf("status sin lock = %+v/%s (want daemon muerto + UNKNOWN daemon_not_running)", view2.Daemon, view2.Agents[0].State)
 	}
 	// El motivo del contrato aparece en AMBAS presentaciones: el detail de
 	// doctor y el motivo compuesto de status comparten el ReasonText del probe.
 	if !strings.Contains(liv2.Detail, view2.Daemon.Reason) {
 		t.Fatalf("doctor liveness=%q no contiene el ReasonText de status=%q", liv2.Detail, view2.Daemon.Reason)
 	}
-	if !strings.Contains(tabla2, "daemon: no corriendo") {
-		t.Fatalf("cabecera sin daemon muerto: %q", strings.SplitN(tabla2, "\n", 2)[0])
+	if !strings.Contains(table2, "daemon: not running") {
+		t.Fatalf("cabecera sin daemon muerto: %q", strings.SplitN(table2, "\n", 2)[0])
 	}
 
 	// (3) lock VIVO + muestra VIEJA: ambos coinciden en daemon vivo + STALE.
 	ps3 := tmpPathSet(t)
-	viejo(ps3)
+	old(ps3)
 	release3 := holdLockFile(t, ps3.DaemonLock)
 	checks3, _, err := runDoctor(context.Background(), ps3, defaultCfg(), DoctorOptions{})
 	if err != nil {
@@ -371,12 +371,12 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	}
 	_, view3, _, _ := runStatusCaptured(t, ps3, defaultCfg(), StatusOptions{JSON: true})
 	release3()
-	fre3 := checkDe(checks3, "frescura (C1)")
-	if fre3.State != CheckWARN || !strings.Contains(fre3.Detail, "más vieja que stale_after") {
+	fre3 := checkDe(checks3, "freshness (C1)")
+	if fre3.State != CheckWARN || !strings.Contains(fre3.Detail, "older than stale_after") {
 		t.Fatalf("doctor frescura con muestra vieja=%+v (want WARN stale_after)", fre3)
 	}
-	if view3.Agents[0].Estado != "UNKNOWN" || view3.Agents[0].Reason != "stale" {
-		t.Fatalf("status con muestra vieja=(%s,%s), want (UNKNOWN, stale) — doctor y status deben coincidir", view3.Agents[0].Estado, view3.Agents[0].Reason)
+	if view3.Agents[0].State != "UNKNOWN" || view3.Agents[0].Reason != "stale" {
+		t.Fatalf("status con muestra vieja=(%s,%s), want (UNKNOWN, stale) — doctor y status deben coincidir", view3.Agents[0].State, view3.Agents[0].Reason)
 	}
 
 	// (4) Sondeo del lock QUE FALLA (lockfile ilegible: un directorio ocupa
@@ -384,11 +384,11 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 	// VIEJA: el camino de ERROR también unifica (regresión de 5cf681c — el
 	// struct parcial de sondearSaludDaemon mantiene la frescura computable
 	// aunque el probe del lock falle: el error afecta al diagnóstico del
-	// LOCK, no a C1). Doctor: WARN "sondeo no disponible" en liveness y
-	// WARN stale en frescura — NUNCA el OK "última muestra nunca" que
+	// LOCK, no a C1). Doctor: WARN "probe not available" en liveness y
+	// WARN stale en frescura — NUNCA el OK "last sample nunca" que
 	// ocultaba el stale real; status: UNKNOWN stale (coinciden).
 	ps4 := tmpPathSet(t)
-	viejo(ps4)
+	old(ps4)
 	if err := os.Mkdir(ps4.DaemonLock, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -397,25 +397,25 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	liv4 := checkDe(checks4, "lock/liveness (C2)")
-	if liv4.State != CheckWARN || !strings.Contains(liv4.Detail, "sondeo no disponible") {
-		t.Fatalf("doctor liveness con sondeo roto = %+v (want WARN sondeo no disponible)", liv4)
+	if liv4.State != CheckWARN || !strings.Contains(liv4.Detail, "probe not available") {
+		t.Fatalf("doctor liveness con sondeo roto = %+v (want WARN probe not available)", liv4)
 	}
-	fre4 := checkDe(checks4, "frescura (C1)")
-	if fre4.State != CheckWARN || !strings.Contains(fre4.Detail, "más vieja que stale_after") {
-		t.Fatalf("doctor frescura en el camino de error = %+v (want WARN stale_after; el OK \"última muestra nunca\" ocultaría el stale real)", fre4)
+	fre4 := checkDe(checks4, "freshness (C1)")
+	if fre4.State != CheckWARN || !strings.Contains(fre4.Detail, "older than stale_after") {
+		t.Fatalf("doctor frescura en el camino de error = %+v (want WARN stale_after; el OK \"last sample nunca\" ocultaría el stale real)", fre4)
 	}
-	exit4, view4, tabla4, _ := runStatusCaptured(t, ps4, defaultCfg(), StatusOptions{})
+	exit4, view4, table4, _ := runStatusCaptured(t, ps4, defaultCfg(), StatusOptions{})
 	if exit4 != 3 {
 		t.Fatalf("status con sondeo roto + muestra vieja: exit=%d, want 3", exit4)
 	}
-	if view4.Daemon.Running || !strings.Contains(view4.Daemon.Reason, "sondeo del lock no disponible") {
+	if view4.Daemon.Running || !strings.Contains(view4.Daemon.Reason, "probe not available") {
 		t.Fatalf("status daemon=%+v (want running=false + motivo honesto del sondeo roto, C2)", view4.Daemon)
 	}
-	if view4.Agents[0].Estado != "UNKNOWN" || view4.Agents[0].Reason != "stale" {
-		t.Fatalf("status con sondeo roto + muestra vieja = (%s,%s), want (UNKNOWN, stale) — la unificación se mantiene en el camino de error", view4.Agents[0].Estado, view4.Agents[0].Reason)
+	if view4.Agents[0].State != "UNKNOWN" || view4.Agents[0].Reason != "stale" {
+		t.Fatalf("status con sondeo roto + muestra vieja = (%s,%s), want (UNKNOWN, stale) — la unificación se mantiene en el camino de error", view4.Agents[0].State, view4.Agents[0].Reason)
 	}
-	if !strings.Contains(tabla4, "sondeo no disponible") || !strings.Contains(tabla4, "última muestra hace") {
-		t.Fatalf("cabecera sin el diagnóstico honesto del sondeo roto + la última muestra real:\n%s", strings.SplitN(tabla4, "\n", 2)[0])
+	if !strings.Contains(table4, "probe not available") || !strings.Contains(table4, "last sample") {
+		t.Fatalf("cabecera sin el diagnóstico honesto del sondeo roto + la last sample real:\n%s", strings.SplitN(table4, "\n", 2)[0])
 	}
 }
 
@@ -427,17 +427,17 @@ func TestDoctorYStatusCoincidenEnDaemon(t *testing.T) {
 //     no-OK sin motivo (Validate en el límite de escritura);
 //   - en lectura, toda muestra no-OK del buffer restaura su motivo desde
 //     attrs (LoadAgentViews → SampleReason).
-func TestInvarianteEstadoNoOKConMotivo(t *testing.T) {
+func TestInvariantNonOKStateWithReason(t *testing.T) {
 	ms := time.Now().UnixMilli()
 	ps := tmpPathSet(t)
-	pares := []model.EstadoConMotivo{
+	pairs := []model.EstadoConMotivo{
 		model.WarningMotivado("running_sin_avance"),
 		model.CriticalMotivado("agent_turn_failed"), // motivo propio E1 opencode
 		model.UnknownMotivado(model.ReasonSchemaDrift),
 	}
 	var agents []store.AgentRow
 	var samples []model.Sample
-	for i, par := range pares {
+	for i, par := range pairs {
 		id := fmt.Sprintf("a:root:inv%d", i)
 		agents = append(agents, agentRow(id, "opencode", "", ms))
 		s := sampleOf(id, ms, "", "", 10, nil) // estado/motivo vacíos: SOLO el par decide
@@ -456,21 +456,21 @@ func TestInvarianteEstadoNoOKConMotivo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, v := range views {
-		if v.SampleEstado == string(model.EstadoOK) {
+		if v.SampleState == string(model.EstadoOK) {
 			continue
 		}
 		if v.SampleReason == "" {
-			t.Fatalf("muestra %s persistió estado %s SIN motivo (invariante attrs rota)", v.AgentID, v.SampleEstado)
+			t.Fatalf("muestra %s persistió estado %s SIN motivo (invariante attrs rota)", v.AgentID, v.SampleState)
 		}
-		if model.StatusReason(v.SampleReason).IsUnknownReason() != (v.SampleEstado == string(model.EstadoUnknown)) {
-			t.Fatalf("muestra %s = (%s,%s): motivos UNKNOWN solo en UNKNOWN (§1.5)", v.AgentID, v.SampleEstado, v.SampleReason)
+		if model.StatusReason(v.SampleReason).IsUnknownReason() != (v.SampleState == string(model.EstadoUnknown)) {
+			t.Fatalf("muestra %s = (%s,%s): motivos UNKNOWN solo en UNKNOWN (§1.5)", v.AgentID, v.SampleState, v.SampleReason)
 		}
 		attrs := store.ParseAttrsJSON(v.SampleAttrsJSON)
 		if attrs["status_reason"] != v.SampleReason {
 			t.Fatalf("muestra %s: attrs.status_reason=%v ≠ reason=%q (evade-vía-attrs)", v.AgentID, attrs["status_reason"], v.SampleReason)
 		}
-		if got := views[i]; got.SampleEstado != string(pares[i].Estado()) || got.SampleReason != pares[i].Motivo() {
-			t.Fatalf("muestra %s = (%s,%s), want (%s,%s) — el par no sobrevivió a la persistencia", got.AgentID, got.SampleEstado, got.SampleReason, pares[i].Estado(), pares[i].Motivo())
+		if got := views[i]; got.SampleState != string(pairs[i].Estado()) || got.SampleReason != pairs[i].Motivo() {
+			t.Fatalf("muestra %s = (%s,%s), want (%s,%s) — el par no sobrevivió a la persistencia", got.AgentID, got.SampleState, got.SampleReason, pairs[i].Estado(), pairs[i].Motivo())
 		}
 	}
 
@@ -490,7 +490,7 @@ func TestInvarianteEstadoNoOKConMotivo(t *testing.T) {
 // TestStatusHijaUnknownExit3: una hija UNKNOWN (anidada bajo una raíz OK,
 // dentro de la ventana y con daemon vivo) también dispara exit 3 (§7: UNKNOWN
 // persistente) — anyUnknown recorre el árbol completo (X2/D6).
-func TestStatusHijaUnknownExit3(t *testing.T) {
+func TestStatusChildUnknownExit3(t *testing.T) {
 	now := time.Now()
 	ms := now.UnixMilli()
 	ps := tmpPathSet(t)
@@ -511,7 +511,7 @@ func TestStatusHijaUnknownExit3(t *testing.T) {
 	if exit != 3 {
 		t.Fatalf("exit=%d, want 3 (hija UNKNOWN anidada es UNKNOWN persistente, §7)", exit)
 	}
-	if view.Summary.Agents != 1 || view.Summary.ByEstado["UNKNOWN"] != 1 {
+	if view.Summary.Agents != 1 || view.Summary.ByState["UNKNOWN"] != 1 {
 		t.Fatalf("summary=%+v (want 1 raíz, UNKNOWN:1 contado de la hija, X2)", view.Summary)
 	}
 	var r *AgentStatus
@@ -520,7 +520,7 @@ func TestStatusHijaUnknownExit3(t *testing.T) {
 			r = a
 		}
 	}
-	if r == nil || r.Estado != "OK" || len(r.Children) != 1 || r.Children[0].Estado != "UNKNOWN" || r.Children[0].Reason != "schema_drift" {
+	if r == nil || r.State != "OK" || len(r.Children) != 1 || r.Children[0].State != "UNKNOWN" || r.Children[0].Reason != "schema_drift" {
 		t.Fatalf("raíz=%+v (want OK con hija UNKNOWN/schema_drift anidada, D6)", r)
 	}
 	// El motivo específico preserva como secundario si el daemon muriera —
@@ -535,7 +535,7 @@ func TestStatusHijaUnknownExit3(t *testing.T) {
 // TestStatusLecturaReadonlyConcurrente: la CLI lee mientras un escritor
 // persiste ciclos (WAL, D5): sin SQLITE_BUSY ni bloqueo perceptible; el
 // buffer NO se toca desde la lectura (la historia se conserva).
-func TestStatusLecturaReadonlyConcurrente(t *testing.T) {
+func TestStatusConcurrentReadOnlyRead(t *testing.T) {
 	ps := tmpPathSet(t)
 	writer := writeBuffer(t, ps,
 		[]store.AgentRow{agentRow("a:root:w1", "opencode", "", time.Now().UnixMilli())},
@@ -579,7 +579,7 @@ func TestStatusLecturaReadonlyConcurrente(t *testing.T) {
 // TestStatusRaicesConHijosAnidados: "agentes" = SESIONES RAÍZ activas; las
 // hijas (parent_agent_id poblado) se muestran ANIDADAS y NO inflan el conteo
 // (X2/D6); --all muestra también lo fuera de ventana (incl. huérfanos).
-func TestStatusRaicesConHijosAnidados(t *testing.T) {
+func TestStatusRootsWithNestedChildren(t *testing.T) {
 	now := time.Now()
 	ms := now.UnixMilli()
 	ps := tmpPathSet(t)
@@ -651,14 +651,14 @@ func TestStatusRaicesConHijosAnidados(t *testing.T) {
 	if oldRow == nil {
 		t.Fatal("--all no mostró el agente fuera de ventana (A3/X2)")
 	}
-	if oldRow.Estado != "UNKNOWN" || oldRow.Reason != "stale" {
-		t.Fatalf("old con --all = (%s,%s), want (UNKNOWN, stale) — la evaluación en lectura aplica igual (C1)", oldRow.Estado, oldRow.Reason)
+	if oldRow.State != "UNKNOWN" || oldRow.Reason != "stale" {
+		t.Fatalf("old con --all = (%s,%s), want (UNKNOWN, stale) — la evaluación en lectura aplica igual (C1)", oldRow.State, oldRow.Reason)
 	}
 }
 
 // TestStatusVentanaActivaA3: el override --window acorta/estira la ventana
 // (A3); default = 24 h.
-func TestStatusVentanaActivaA3(t *testing.T) {
+func TestStatusActiveWindowA3(t *testing.T) {
 	now := time.Now()
 	ps := tmpPathSet(t)
 	oldMS := now.Add(-2 * time.Hour).UnixMilli()
@@ -684,7 +684,7 @@ func TestStatusVentanaActivaA3(t *testing.T) {
 
 // TestStatusResumenYJSON: tokens/costo de la ventana salen del rollup (C5);
 // el --json tiene la estructura del contrato.
-func TestStatusResumenYJSON(t *testing.T) {
+func TestStatusSummaryAndJSON(t *testing.T) {
 	now := time.Now()
 	ms := now.UnixMilli()
 	ps := tmpPathSet(t)
@@ -711,8 +711,8 @@ func TestStatusResumenYJSON(t *testing.T) {
 	if !view.Summary.HasCost || view.Summary.Cost < 0.249 || view.Summary.Cost > 0.251 {
 		t.Fatalf("Summary.Cost=%f HasCost=%v, want 0.25/true", view.Summary.Cost, view.Summary.HasCost)
 	}
-	if view.Summary.ByEstado["OK"] != 1 {
-		t.Fatalf("ByEstado=%v, want OK:1", view.Summary.ByEstado)
+	if view.Summary.ByState["OK"] != 1 {
+		t.Fatalf("ByEstado=%v, want OK:1", view.Summary.ByState)
 	}
 
 	// --json: estructura parseable con los campos del contrato.
@@ -727,8 +727,8 @@ func TestStatusResumenYJSON(t *testing.T) {
 	if parsed.Agents[0].Reason == "" {
 		t.Fatal("agente sin motivo (§1.5: el estado sin motivo no es una muestra válida)")
 	}
-	if parsed.Summary.ByEstado == nil || parsed.Summary.ByEstado["OK"] != 1 {
-		t.Fatalf("json ByEstado=%v", parsed.Summary.ByEstado)
+	if parsed.Summary.ByState == nil || parsed.Summary.ByState["OK"] != 1 {
+		t.Fatalf("json ByEstado=%v", parsed.Summary.ByState)
 	}
 }
 
@@ -739,7 +739,7 @@ func ptrFloat(v float64) *float64 { return &v }
 // TestStatusCaminoCalienteSubSegundo: con buffer lleno (200 agentes × 5
 // muestras) la lectura es < 1 s (§13 camino caliente; medición básica — el
 // test formal del presupuesto es el paso 6, resbudget).
-func TestStatusCaminoCalienteSubSegundo(t *testing.T) {
+func TestStatusHotPathSubSecond(t *testing.T) {
 	if testing.Short() {
 		t.Skip("medición de rendimiento omitida en -short")
 	}
@@ -775,7 +775,7 @@ func TestStatusCaminoCalienteSubSegundo(t *testing.T) {
 
 // TestStatusBufferInexistente: sin buffer y sin datos de harnesses → mensaje
 // claro (nunca stacktrace) + exit 3 (no instalado).
-func TestStatusBufferInexistente(t *testing.T) {
+func TestStatusMissingBuffer(t *testing.T) {
 	ps := tmpPathSet(t)
 	// HOME sintético VACÍO: ningún harness con datos (D3).
 	home := filepath.Join(ps.Datadir, "home")
@@ -787,7 +787,7 @@ func TestStatusBufferInexistente(t *testing.T) {
 	if exit != 3 {
 		t.Fatalf("exit=%d, want 3 (no instalado, §7)", exit)
 	}
-	if !strings.Contains(out+errw, "no hay buffer") || !strings.Contains(out+errw, "scout watch") {
+	if !strings.Contains(out+errw, "no buffer") || !strings.Contains(out+errw, "scout watch") {
 		t.Fatalf("sin el mensaje claro de permisos: out=%q err=%q", out, errw)
 	}
 	if fileExists(ps.Buffer) {
@@ -797,7 +797,7 @@ func TestStatusBufferInexistente(t *testing.T) {
 
 // TestStatusBufferVersionFutura: buffer de una versión futura → el mensaje
 // claro del store (§5), jamás un stacktrace.
-func TestStatusBufferVersionFutura(t *testing.T) {
+func TestStatusBufferFutureVersion(t *testing.T) {
 	ps := tmpPathSet(t)
 	writeBuffer(t, ps,
 		[]store.AgentRow{agentRow("a:root:v", "opencode", "", time.Now().UnixMilli())},
@@ -818,7 +818,7 @@ func TestStatusBufferVersionFutura(t *testing.T) {
 	if rerr == nil {
 		t.Fatal("status sobre buffer de versión futura NO falló")
 	}
-	if !strings.Contains(rerr.Error(), "schema_version desajustado") {
+	if !strings.Contains(rerr.Error(), "schema_version mismatch") {
 		t.Fatalf("sin el mensaje claro del store (§5): %v", rerr)
 	}
 }
@@ -838,7 +838,7 @@ func setTestHome(t *testing.T, home string) {
 // con aviso, UNKNOWN daemon_not_running + lo que el barrido encuentra; los
 // hijos anidan bajo su padre (doble mundo/h2: parent_id D6) y NADA se
 // escribe (ni buffer, ni cursors).
-func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
+func TestStatusColdPathOpenCodeFixture(t *testing.T) {
 	ps := tmpPathSet(t)
 	home := filepath.Join(ps.Datadir, "home")
 	setTestHome(t, home)
@@ -848,12 +848,12 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join("..", "..", "testdata", "fixtures", "opencode", "2.4.3", "doble-mundo")
-	for _, suf := range []string{"", "-wal", "-shm"} {
-		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suf))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suffix))
 		if err != nil {
 			t.Fatalf("fixture doble-mundo no instalable: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suf), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suffix), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -862,7 +862,7 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 	if exit != 3 {
 		t.Fatalf("exit=%d, want 3 (todo el camino frío es UNKNOWN, C1)", exit)
 	}
-	if !strings.Contains(errw, "camino frío") {
+	if !strings.Contains(errw, "cold path") {
 		t.Fatalf("sin el aviso explícito del camino frío (A4): %q", errw)
 	}
 	if view.Daemon.Running {
@@ -872,8 +872,8 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 		t.Fatal("el barrido frío no encontró agentes (fixture real-shape instalado)")
 	}
 	for _, a := range view.Agents {
-		if a.Estado != "UNKNOWN" || !strings.Contains(a.Reason, "daemon_not_running") {
-			t.Fatalf("agente %s = (%s,%s), want UNKNOWN daemon_not_running (C1)", a.AgentID, a.Estado, a.Reason)
+		if a.State != "UNKNOWN" || !strings.Contains(a.Reason, "daemon_not_running") {
+			t.Fatalf("agente %s = (%s,%s), want UNKNOWN daemon_not_running (C1)", a.AgentID, a.State, a.Reason)
 		}
 	}
 	// Hijos anidados bajo su padre (D6/X2) si el fixture trae parent_id.
@@ -898,7 +898,7 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 	}
 	// MOTIVO/CONF en la tabla (req 2) y cabecera de salud del daemon (req 3):
 	// el camino frío es UNKNOWN daemon_not_running con el daemon muerto.
-	if !strings.Contains(out, "daemon_not_running") || !strings.Contains(out, "daemon: no corriendo") {
+	if !strings.Contains(out, "daemon_not_running") || !strings.Contains(out, "daemon: not running") {
 		t.Fatalf("la tabla sin el motivo del UNKNOWN o la cabecera sin la salud del daemon:\n%s", out)
 	}
 }
@@ -907,7 +907,7 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 
 // TestStatusTokensEncargo9 — distinguir "0 nuevos" de "0 en la vida" (Encargo
 // 9): la columna TOKENS (compartida por status y --live) y el --json con los
-// acumulados de la sesión (attrs.tokens_input/_output de la última muestra).
+// acumulados de la sesión (attrs.tokens_input/_output de la last sample).
 // Fixture: buffer SIN rollup en la ventana (tokens_window=0 para todos, como
 // un buffer congelado sin daemon) con tres sesiones:
 //
@@ -915,11 +915,11 @@ func TestStatusCaminoFrioFixtureOpenCode(t *testing.T) {
 //   - terapp: 0 REAL acumulado en attrs (sesión de 111 ms con llamada
 //     fallida, motivo propio) → "0" sin sufijo (regla decidida: la tabla no
 //     marca el 0 real — el MOTIVO y el --json distinguen);
-//   - sindatos: última muestra SIN acumulado en attrs → "0" sin sufijo.
+//   - sindatos: last sample SIN acumulado en attrs → "0" sin sufijo.
 //
-// Además, con el buffer congelado (muestra más vieja que stale_after) la
+// Además, con el buffer congelado (muestra older than stale_after) la
 // cabecera avisa con la sugerencia accionable (Encargo 9, req 3).
-func TestStatusTokensEncargo9(t *testing.T) {
+func TestStatusTokensTask9(t *testing.T) {
 	now := time.Now()
 	ms := now.UnixMilli()
 	ps := tmpPathSet(t)
@@ -944,15 +944,15 @@ func TestStatusTokensEncargo9(t *testing.T) {
 
 	// Tabla: el histórico muestra el acumulado como contexto; los otros dos
 	// quedan como "0" sin sufijo (y NADIE muestra "(total 0)").
-	_, _, tabla, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
-	if !strings.Contains(tabla, "0 (total 41.6M)") {
-		t.Fatalf("la tabla no muestra el acumulado del histórico (Encargo 9):\n%s", tabla)
+	_, _, table, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
+	if !strings.Contains(table, "0 (total 41.6M)") {
+		t.Fatalf("la tabla no muestra el acumulado del histórico (Encargo 9):\n%s", table)
 	}
-	if strings.Contains(tabla, "(total 0") {
-		t.Fatalf("la tabla pinta sufijo de total sobre un cero:\n%s", tabla)
+	if strings.Contains(table, "(total 0") {
+		t.Fatalf("la tabla pinta sufijo de total sobre un cero:\n%s", table)
 	}
-	if !strings.Contains(tabla, "agent_turn_failed") {
-		t.Fatalf("el 0 real (terapp) no distingue su situación vía motivo (req 2):\n%s", tabla)
+	if !strings.Contains(table, "agent_turn_failed") {
+		t.Fatalf("el 0 real (terapp) no distingue su situación vía motivo (req 2):\n%s", table)
 	}
 
 	// --json: los acumulados de attrs viajan como tokens_total_in/out con la
@@ -963,7 +963,7 @@ func TestStatusTokensEncargo9(t *testing.T) {
 	if err := json.Unmarshal([]byte(js), &parsed); err != nil {
 		t.Fatalf("--json no parseable: %v\n%s", err, js)
 	}
-	de := func(id string) *AgentStatus {
+	makeAgent := func(id string) *AgentStatus {
 		for _, a := range parsed.Agents {
 			if a.AgentID == id {
 				return a
@@ -972,7 +972,7 @@ func TestStatusTokensEncargo9(t *testing.T) {
 		t.Fatalf("%s no está en el --json: %+v", id, parsed.Agents)
 		return nil
 	}
-	hist, terapp, sindatos := de("a:root:hist"), de("a:root:terapp"), de("a:root:sindatos")
+	hist, terapp, noData := makeAgent("a:root:hist"), makeAgent("a:root:terapp"), makeAgent("a:root:sindatos")
 	if hist.TokensWindow != 0 || hist.TokensTotalIn == nil || *hist.TokensTotalIn != 40_000_000 || hist.TokensTotalOut == nil || *hist.TokensTotalOut != 1_600_000 {
 		t.Fatalf("hist en --json = window=%d in=%v out=%v (want 0/40M/1.6M)", hist.TokensWindow, hist.TokensTotalIn, hist.TokensTotalOut)
 	}
@@ -984,8 +984,8 @@ func TestStatusTokensEncargo9(t *testing.T) {
 	if !strings.Contains(js, `"tokens_total_in": 0`) {
 		t.Fatalf("el 0 real no viaja explícito en el JSON (sin-datos y 0-medido quedarían indistinguibles):\n%s", js)
 	}
-	if sindatos.TokensTotalIn != nil || sindatos.TokensTotalOut != nil {
-		t.Fatalf("sindatos en --json = in=%v out=%v (want ausentes: sin datos)", sindatos.TokensTotalIn, sindatos.TokensTotalOut)
+	if noData.TokensTotalIn != nil || noData.TokensTotalOut != nil {
+		t.Fatalf("sindatos en --json = in=%v out=%v (want ausentes: sin datos)", noData.TokensTotalIn, noData.TokensTotalOut)
 	}
 	if view.Summary.Tokens != 0 {
 		t.Fatalf("Summary.Tokens=%d (la ventana sigue siendo la métrica del resumen; el fix no toca lógica, Encargo 9)", view.Summary.Tokens)
@@ -995,29 +995,29 @@ func TestStatusTokensEncargo9(t *testing.T) {
 	// stale_after → UNKNOWN stale en lectura (C1) y la cabecera con la
 	// sugerencia accionable. La columna TOKENS conserva el contexto.
 	ps2 := tmpPathSet(t)
-	vieja := now.Add(-2 * time.Hour).UnixMilli()
+	old := now.Add(-2 * time.Hour).UnixMilli()
 	writeBuffer(t, ps2,
-		[]store.AgentRow{agentRow("a:root:hist", "opencode", "", vieja)},
-		[]model.Sample{sampleOf("a:root:hist", vieja, model.EstadoOK, "actividad", 0,
+		[]store.AgentRow{agentRow("a:root:hist", "opencode", "", old)},
+		[]model.Sample{sampleOf("a:root:hist", old, model.EstadoOK, "actividad", 0,
 			map[string]any{"tokens_input": 40_000_000.0, "tokens_output": 1_600_000.0})})
 	release2 := holdLockFile(t, ps2.DaemonLock)
 	defer release2()
-	exit2, _, tabla2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
+	exit2, _, table2, _ := runStatusCaptured(t, ps2, defaultCfg(), StatusOptions{})
 	if exit2 != 3 {
 		t.Fatalf("buffer congelado: exit=%d, want 3 (UNKNOWN stale, C1)", exit2)
 	}
-	if !strings.Contains(tabla2, "corre `scout watch` para refrescar") {
-		t.Fatalf("la cabecera no avisa con la sugerencia accionable (Encargo 9 req 3):\n%s", strings.SplitN(tabla2, "\n", 2)[0])
+	if !strings.Contains(table2, "run `scout watch` to refresh") {
+		t.Fatalf("la cabecera no avisa con la sugerencia accionable (Encargo 9 req 3):\n%s", strings.SplitN(table2, "\n", 2)[0])
 	}
-	if !strings.Contains(tabla2, "0 (total 41.6M)") {
-		t.Fatalf("la columna TOKENS perdió el contexto con el buffer congelado:\n%s", tabla2)
+	if !strings.Contains(table2, "0 (total 41.6M)") {
+		t.Fatalf("la columna TOKENS perdió el contexto con el buffer congelado:\n%s", table2)
 	}
 }
 
 // TestStatusCaminoFrioSinNada: sin fixture tampoco → mensaje claro (ya
 // cubierto en TestStatusBufferInexistente); aquí se verifica que un buffer
 // ABSENT con datos parciales del fixture responde con lo que encuentra.
-func TestStatusCaminoFrioSchemaUnverifiedClaudeCode(t *testing.T) {
+func TestStatusColdPathUnverifiedSchemaClaudeCode(t *testing.T) {
 	ps := tmpPathSet(t)
 	home := filepath.Join(ps.Datadir, "home")
 	setTestHome(t, home)
@@ -1035,7 +1035,7 @@ func TestStatusCaminoFrioSchemaUnverifiedClaudeCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, view, _, errw := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
-	if !strings.Contains(errw, "camino frío") {
+	if !strings.Contains(errw, "cold path") {
 		t.Fatalf("sin aviso del camino frío: %q", errw)
 	}
 	found := false

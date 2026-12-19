@@ -1,16 +1,17 @@
-// `scout export` (§7/A3, paso 5 §12): volcado local del histórico
-// completo (fuera de la ventana activa) a JSONL o CSV, para consumo externo o
-// como base del push futuro a la central (post-hito). Sin red: escribe al
-// stdout o al archivo indicado, nada más.
+// `scout export` (§7/A3, step 5 §12): local dump of the full history
+// (outside the active window) to JSONL or CSV, for external consumption or
+// as the base of the future push to the central (post-milestone). No
+// network: it writes to stdout or the given file, nothing else.
 //
-// Lee samples + samples_rollup + agents (C5: la serie larga sobrevive a la
-// poda del crudo a 7 días). La salida respeta redact (§6.2): todo lo que
-// sale ya salió redactado en la ESCRITURA — los project_hash van COMO HASH
-// (jamás se intentan resolver) y los attrs son solo-métricas; los cursors
-// (internos, C4) NO se exportan. Rutas (v1.6, punto 3): el export NO lleva
-// rutas por defecto (paths.path_policy = hash, como hoy); basename → solo
-// la carpeta del proyecto; clear → ruta completa (con advertencia de
-// privacidad). La política NUNCA toca status local ni agent_locations.
+// Reads samples + samples_rollup + agents (C5: the long series survives
+// the 7-day pruning of the raw data). The output honors redact (§6.2):
+// everything that leaves was already redacted at WRITE time — project_hash
+// travel AS HASH (never attempted to be resolved) and attrs are
+// metrics-only; cursors (internal, C4) are NOT exported. Paths (v1.6,
+// point 3): export carries NO paths by default (paths.path_policy = hash,
+// as today); basename → only the project folder; clear → full path (with a
+// privacy warning). The policy NEVER touches local status nor
+// agent_locations.
 package cli
 
 import (
@@ -31,19 +32,19 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// ExportOptions parametriza el volcado.
+// ExportOptions parameterizes the dump.
 type ExportOptions struct {
-	Format  string // "jsonl" | "csv" (§7: [--format jsonl]; --json/--csv son azúcares)
+	Format  string // "jsonl" | "csv" (§7: [--format jsonl]; --json/--csv are sugars)
 	JSON    bool
 	CSV     bool
-	Since   string // duración ("24h") o fecha RFC3339 (rango de fechas)
+	Since   string // duration ("24h") or RFC3339 date (date range)
 	Until   string
 	Out     string
 	Harness string
 	Agent   string
 }
 
-// exportRecord es UNA fila del volcado JSONL (kind discrimina el tipo).
+// exportRecord is ONE row of the JSONL dump (kind discriminates the type).
 type exportRecord struct {
 	Kind          string          `json:"kind"` // export | agent | sample | rollup
 	GeneratedAtMS int64           `json:"generated_at_ms,omitempty"`
@@ -53,7 +54,7 @@ type exportRecord struct {
 	AgentID       string          `json:"agent_id,omitempty"`
 	Harness       string          `json:"harness,omitempty"`
 	Version       string          `json:"version,omitempty"`
-	ProjectHash   string          `json:"project_hash,omitempty"` // hash, jamás ruta (§6.2)
+	ProjectHash   string          `json:"project_hash,omitempty"` // hash, never a path (§6.2)
 	ParentAgentID string          `json:"parent_agent_id,omitempty"`
 	FirstSeenMS   int64           `json:"first_seen_ms,omitempty"`
 	LastSeenMS    int64           `json:"last_seen_ms,omitempty"`
@@ -61,36 +62,36 @@ type exportRecord struct {
 	Ts            string          `json:"ts,omitempty"` // RFC3339
 	Model         string          `json:"model,omitempty"`
 	Tokens        *int64          `json:"tokens,omitempty"`
-	Estado        string          `json:"estado,omitempty"`
+	State         string          `json:"estado,omitempty"`
 	Confidence    string          `json:"confidence,omitempty"`
 	Reason        string          `json:"reason,omitempty"`
-	Attrs         json.RawMessage `json:"attrs,omitempty"` // ya redactado en la escritura (§6.2)
+	Attrs         json.RawMessage `json:"attrs,omitempty"` // already redacted at write time (§6.2)
 	BucketStartMS int64           `json:"bucket_start_ms,omitempty"`
 	TokensIn      int64           `json:"tokens_in,omitempty"`
 	TokensOut     int64           `json:"tokens_out,omitempty"`
 	CostUSD       *float64        `json:"cost_usd,omitempty"`
-	MaxEstado     string          `json:"max_estado,omitempty"`
+	MaxState      string          `json:"max_estado,omitempty"`
 	SamplesCount  int             `json:"rollup_samples,omitempty"`
-	// WorkingDirectory/DisplayName (v1.6, punto 3): SOLO con
-	// paths.path_policy != hash (default = sin rutas, como hoy). El valor
-	// sale TRANSFORMADO por la política (basename = solo carpeta; clear =
-	// ruta completa); JAMÁS sale la ruta sin pedirlo explícitamente.
+	// WorkingDirectory/DisplayName (v1.6, point 3): ONLY when
+	// paths.path_policy != hash (default = no paths, as today). The value
+	// goes out TRANSFORMED by the policy (basename = folder only; clear =
+	// full path); the path NEVER goes out unless explicitly requested.
 	WorkingDirectory string `json:"working_directory,omitempty"`
 	DisplayName      string `json:"display_name,omitempty"`
-	// ContractVersion (paso 2, RF-0.11/RNF-08): versión del contrato de
-	// salida --json. SOLO la cabecera kind="export" la lleva (valor
-	// ContractVersion); los registros de datos (agent/sample/rollup) NO la
-	// repiten: es JSONL y el contrato lo declara la cabecera. Por eso lleva
-	// omitempty — es la EXCEPCIÓN a la regla "siempre presente" del resto
-	// de superficies --json: un registro de datos la deja vacía y se omite
-	// de la línea. Al FINAL para no alterar el orden de las claves
-	// existentes.
+	// ContractVersion (step 2, RF-0.11/RNF-08): version of the --json
+	// output contract. ONLY the kind="export" header carries it (value
+	// ContractVersion); data records (agent/sample/rollup) do NOT repeat
+	// it: it's JSONL and the header declares the contract. Hence omitempty
+	// — it is the EXCEPTION to the "always present" rule of the other
+	// --json surfaces: a data record leaves it empty and it is omitted
+	// from the line. At the END so the order of the existing keys is not
+	// altered.
 	ContractVersion string `json:"contract_version,omitempty"`
 }
 
-// csvColumns es la unión de columnas del CSV (§7/A3: una fila por registro,
-// blank donde no aplica). v1.6: working_directory/display_name solo se
-// llenan cuando paths.path_policy lo permite (hash → blank).
+// csvColumns is the union of CSV columns (§7/A3: one row per record,
+// blank where it does not apply). v1.6: working_directory/display_name are
+// only filled when paths.path_policy allows it (hash → blank).
 var csvColumns = []string{
 	"kind", "agent_id", "harness", "ts_ms", "ts", "model", "tokens",
 	"estado", "confidence", "reason", "cost_usd",
@@ -103,7 +104,7 @@ func newExportCmd() *cobra.Command {
 	var opts ExportOptions
 	cmd := &cobra.Command{
 		Use:   "export",
-		Short: "Volcado local del histórico (samples + rollup + agents) a JSONL o CSV (§7)",
+		Short: "Local dump of the history (samples + rollup + agents) to JSONL or CSV (§7)",
 		RunE: func(c *cobra.Command, args []string) error {
 			ps, cfg, err := resolvePathsAndConfig(c)
 			if err != nil {
@@ -115,7 +116,7 @@ func newExportCmd() *cobra.Command {
 			}
 			if opts.CSV {
 				if opts.Format == "jsonl" && opts.JSON {
-					return fmt.Errorf("--json y --csv son excluyentes (§7: un solo formato por corrida)")
+					return fmt.Errorf("--json and --csv are mutually exclusive (§7: one format per run)")
 				}
 				opts.Format = "csv"
 			}
@@ -123,24 +124,24 @@ func newExportCmd() *cobra.Command {
 				opts.Format = "jsonl"
 			}
 			if opts.Format != "jsonl" && opts.Format != "csv" {
-				return fmt.Errorf("--format %q no conocido: jsonl|csv", opts.Format)
+				return fmt.Errorf("--format %q unknown: jsonl|csv", opts.Format)
 			}
 			return runExport(c.Context(), ps, cfg, opts, os.Stdout, os.Stderr)
 		},
 	}
 	cmd.Flags().StringVar(&opts.Format, "format", "", "jsonl (default) | csv (§7)")
-	cmd.Flags().BoolVar(&opts.JSON, "json", false, "azúcar de --format jsonl")
-	cmd.Flags().BoolVar(&opts.CSV, "csv", false, "azúcar de --format csv")
-	cmd.Flags().StringVar(&opts.Since, "since", "", "límite inferior: duración (24h) o fecha RFC3339; vacío = TODO el histórico (A3)")
-	cmd.Flags().StringVar(&opts.Until, "until", "", "límite superior: duración (24h) o fecha RFC3339; vacío = hasta ahora")
-	cmd.Flags().StringVar(&opts.Out, "out", "", "escribe a PATH en lugar de stdout (sin red: disco local)")
-	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filtra por harness exacto")
-	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filtra por substring del id de agente")
+	cmd.Flags().BoolVar(&opts.JSON, "json", false, "sugar for --format jsonl")
+	cmd.Flags().BoolVar(&opts.CSV, "csv", false, "sugar for --format csv")
+	cmd.Flags().StringVar(&opts.Since, "since", "", "lower bound: duration (24h) or RFC3339 date; empty = the WHOLE history (A3)")
+	cmd.Flags().StringVar(&opts.Until, "until", "", "upper bound: duration (24h) or RFC3339 date; empty = until now")
+	cmd.Flags().StringVar(&opts.Out, "out", "", "write to PATH instead of stdout (no network: local disk)")
+	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filter by exact harness")
+	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filter by agent id substring")
 	return cmd
 }
 
-// parseRange convierte --since/--until (duración relativa al ahora o fecha
-// RFC3339) a epoch ms; 0 = sin límite.
+// parseRange converts --since/--until (duration relative to now or RFC3339
+// date) to epoch ms; 0 = no limit.
 func parseRange(now time.Time, since, until string) (int64, int64, error) {
 	conv := func(v string) (int64, error) {
 		if strings.TrimSpace(v) == "" {
@@ -152,7 +153,7 @@ func parseRange(now time.Time, since, until string) (int64, int64, error) {
 		if t, err := time.Parse(time.RFC3339, v); err == nil {
 			return t.UnixMilli(), nil
 		}
-		return 0, fmt.Errorf("%q no es una duración (24h) ni una fecha RFC3339", v)
+		return 0, fmt.Errorf("%q is neither a duration (24h) nor an RFC3339 date", v)
 	}
 	s, err := conv(since)
 	if err != nil {
@@ -167,13 +168,13 @@ func parseRange(now time.Time, since, until string) (int64, int64, error) {
 
 func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts ExportOptions, stdout io.Writer, stderr io.Writer) error {
 	if !fileExists(ps.Buffer) {
-		// Mensaje claro (nunca stacktrace): export NO escanea (solo status
-		// tiene camino frío); sin buffer no hay histórico.
-		return fmt.Errorf("no hay buffer en %s: corre `scout watch` primero para generar histórico", ps.Buffer)
+		// Clear message (never a stacktrace): export does NOT scan (only
+		// status has a cold path); with no buffer there is no history.
+		return fmt.Errorf("no buffer at %s: run `scout watch` first to generate history", ps.Buffer)
 	}
 	st, err := store.Open(ps.Buffer, store.ModeReadOnly)
 	if err != nil {
-		return err // mensajes claros del store (versión futura, D2)
+		return err // clear messages from the store (future version, D2)
 	}
 	defer st.Close()
 
@@ -187,7 +188,7 @@ func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Ex
 	if opts.Out != "" {
 		f, err := os.Create(opts.Out)
 		if err != nil {
-			return fmt.Errorf("creando --out %s: %w", opts.Out, err)
+			return fmt.Errorf("creating --out %s: %w", opts.Out, err)
 		}
 		defer f.Close()
 		out = f
@@ -205,10 +206,10 @@ func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Ex
 	if err != nil {
 		return err
 	}
-	// agent_locations (v1.6, LOCAL-ONLY): la ÚNICA fuente de rutas para el
-	// export. La política paths.path_policy (SOLO export/push futuro; nunca
-	// status local) decide si viajan y en qué forma: hash (default) → sin
-	// rutas (como hoy), basename → solo la carpeta, clear → ruta completa.
+	// agent_locations (v1.6, LOCAL-ONLY): the ONE source of paths for the
+	// export. The paths.path_policy (ONLY export/future push; never local
+	// status) decides whether they travel and in what form: hash (default)
+	// → no paths (as today), basename → folder only, clear → full path.
 	policy := strings.ToLower(strings.TrimSpace(cfg.Paths.PathPolicy))
 	if policy == "" {
 		policy = "hash"
@@ -218,7 +219,7 @@ func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Ex
 		return err
 	}
 	if policy == "clear" {
-		fmt.Fprintln(stderr, "ADVERTENCIA de privacidad (v1.6): paths.path_policy = clear — el export lleva rutas de proyecto EN CLARO (nombres de usuario/clientes/repos); cualquier destino del volcado las recibe tal cual (§6.2)")
+		fmt.Fprintln(stderr, "PRIVACY WARNING (v1.6): paths.path_policy = clear — the export carries project paths IN CLEAR TEXT (user/client/repo names); any dump destination receives them as-is (§6.2)")
 	}
 
 	now := time.Now()
@@ -232,32 +233,32 @@ func runExport(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Ex
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stderr, "export: %d registro(s) (%d agents, %d samples, %d rollup) -> %s\n",
-		n, len(agents), len(samples), len(rollups), destino(opts.Out))
+	fmt.Fprintf(stderr, "export: %d record(s) (%d agents, %d samples, %d rollup) -> %s\n",
+		n, len(agents), len(samples), len(rollups), destination(opts.Out))
 	return nil
 }
 
-func destino(outPath string) string {
+func destination(outPath string) string {
 	if outPath != "" {
 		return outPath
 	}
 	return "stdout"
 }
 
-// pathFields aplica paths.path_policy (v1.6, punto 3) SOLO al export:
+// pathFields applies paths.path_policy (v1.6, point 3) ONLY to the export:
 //
-//	hash     → sin campos de ruta (default: como hoy, §6.2);
-//	basename → working_directory = nombre de la carpeta (+ display_name);
-//	clear    → working_directory = ruta completa (+ display_name).
+//	hash     → no path fields (default: as today, §6.2);
+//	basename → working_directory = the folder's basename (+ display_name);
+//	clear    → working_directory = the full path (+ display_name).
 //
-// La política JAMÁS toca status local ni agent_locations (LOCAL-ONLY).
+// The policy NEVER touches local status nor agent_locations (LOCAL-ONLY).
 func pathFields(policy, dir, displayName string) (wd, dn string) {
 	switch policy {
 	case "basename":
 		return agentloc.Basename(dir), displayName
 	case "clear":
 		return dir, displayName
-	default: // hash (y cualquier valor futuro): como hoy — sin rutas
+	default: // hash (and any future value): as today — no paths
 		return "", ""
 	}
 }
@@ -289,7 +290,7 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 			FirstSeenMS: a.FirstSeen, LastSeenMS: a.LastSeen,
 		}
 		if loc, ok := locations[a.AgentID]; ok {
-			// v1.6: los campos de ruta SOLO si path_policy lo permite.
+			// v1.6: the path fields ONLY if path_policy allows it.
 			rec.WorkingDirectory, rec.DisplayName = pathFields(policy, loc.WorkingDirectory, loc.DisplayName)
 		}
 		if err := emit(rec); err != nil {
@@ -300,7 +301,7 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 		rec := exportRecord{
 			Kind: "sample", AgentID: s.AgentID, Harness: s.Harness,
 			TsMS: s.Ts, Ts: time.UnixMilli(s.Ts).UTC().Format(time.RFC3339),
-			Model: s.Model, Estado: s.Estado, Confidence: s.Confidence,
+			Model: s.Model, State: s.State, Confidence: s.Confidence,
 			Reason: store.StatusReasonOf(s.AttrsJSON),
 		}
 		if s.Tokens.Valid {
@@ -308,7 +309,7 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 			rec.Tokens = &t
 		}
 		if s.AttrsJSON != "" {
-			rec.Attrs = json.RawMessage(s.AttrsJSON) // §6.2: ya redactado en la escritura; se exporta TAL CUAL
+			rec.Attrs = json.RawMessage(s.AttrsJSON) // §6.2: already redacted at write time; exported AS IS
 		}
 		if err := emit(rec); err != nil {
 			return n, err
@@ -319,7 +320,7 @@ func writeJSONL(w io.Writer, now time.Time, f store.ExportFilters, agents []stor
 			Kind: "rollup", AgentID: r.AgentID, Harness: r.Harness,
 			BucketStartMS: r.BucketStart,
 			TokensIn:      r.TokensIn, TokensOut: r.TokensOut,
-			MaxEstado: r.MaxEstado, SamplesCount: r.Samples,
+			MaxState: r.MaxState, SamplesCount: r.Samples,
 		}
 		if r.Cost.Valid {
 			c := r.Cost.Float64
@@ -347,7 +348,7 @@ func writeCSV(w io.Writer, now time.Time, f store.ExportFilters, agents []store.
 		_ = cw.Write(out)
 		n++
 	}
-	// Cabecera de export como fila kind=export.
+	// Export header as a kind=export row.
 	row(map[string]string{"kind": "export",
 		"ts_ms": strconv.FormatInt(now.UnixMilli(), 10),
 	})
@@ -359,8 +360,8 @@ func writeCSV(w io.Writer, now time.Time, f store.ExportFilters, agents []store.
 			"first_seen_ms":   strconv.FormatInt(a.FirstSeen, 10),
 			"last_seen_ms":    strconv.FormatInt(a.LastSeen, 10),
 		}
-		// v1.6: working_directory/display_name SOLO si path_policy lo permite
-		// (hash → blank; nunca una ruta sin pedirlo explícitamente).
+		// v1.6: working_directory/display_name ONLY if path_policy allows it
+		// (hash → blank; never a path without explicitly asking for it).
 		if loc, ok := locations[a.AgentID]; ok {
 			vals["working_directory"], vals["display_name"] = pathFields(policy, loc.WorkingDirectory, loc.DisplayName)
 		}
@@ -371,7 +372,7 @@ func writeCSV(w io.Writer, now time.Time, f store.ExportFilters, agents []store.
 			"kind": "sample", "agent_id": s.AgentID, "harness": s.Harness,
 			"ts_ms": strconv.FormatInt(s.Ts, 10),
 			"ts":    time.UnixMilli(s.Ts).UTC().Format(time.RFC3339),
-			"model": s.Model, "estado": s.Estado, "confidence": s.Confidence,
+			"model": s.Model, "estado": s.State, "confidence": s.Confidence,
 			"reason": store.StatusReasonOf(s.AttrsJSON),
 		}
 		if s.Tokens.Valid {
@@ -385,7 +386,7 @@ func writeCSV(w io.Writer, now time.Time, f store.ExportFilters, agents []store.
 			"bucket_start_ms": strconv.FormatInt(r.BucketStart, 10),
 			"tokens_in":       strconv.FormatInt(r.TokensIn, 10),
 			"tokens_out":      strconv.FormatInt(r.TokensOut, 10),
-			"max_estado":      r.MaxEstado,
+			"max_estado":      r.MaxState,
 			"rollup_samples":  strconv.Itoa(r.Samples),
 		}
 		if r.Cost.Valid {

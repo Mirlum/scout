@@ -1,8 +1,8 @@
 package redact
 
-// Errores de parseo/redacción (regla D1, §6.2/§9.2): un error de parseo
-// registra offset y hash del elemento — JAMÁS la línea cruda que falló. La
-// vía habitual de fuga de contenido a logs es precisamente esta.
+// Parse/redaction errors (rule D1, §6.2/§9.2): a parse error records the
+// offset and hash of the element — NEVER the raw line that failed. This is
+// the usual path by which content leaks into logs.
 
 import (
 	"crypto/sha256"
@@ -10,19 +10,19 @@ import (
 	"fmt"
 )
 
-// ParseError es el error seguro de parseo (D1): identifica la posición por
-// offset + hash del elemento sin exponer el contenido.
+// ParseError is the safe parse error (D1): identifies the position by
+// element offset + hash without exposing the content.
 type ParseError struct {
-	Offset   int64  `json:"offset"`       // offset del elemento que falló (bytes en la fuente)
-	ElemHash string `json:"element_hash"` // hash (sha256 truncado, hex 16) del elemento: identifica SIN exponer
-	Cause    string `json:"cause"`        // causa CORTA del parser (p. ej. "unexpected end of JSON input")
+	Offset   int64  `json:"offset"`       // offset of the failed element (bytes in the source)
+	ElemHash string `json:"element_hash"` // hash of the element (sha256 truncated, 16-byte hex): identifies it WITHOUT exposing it
+	Cause    string `json:"cause"`        // SHORT parser cause (e.g. "unexpected end of JSON input")
 }
 
-// NewParseError construye el error de parseo seguro desde la línea/fila cruda
-// que falló: toma el hash de raw y descarta raw. La causa debe ser el error
-// corto del parser (encoding/json no emite la entrada); se aplica además el
-// redactor de patrones a la causa como defensa (p. ej. un parser que ya
-// interpoló contenido con formato sk-… no fuga el patrón).
+// NewParseError constructs the safe parse error from the raw line/row
+// that failed: it hashes raw and discards raw. The cause must be the
+// parser's short error (encoding/json does not emit the input); the pattern
+// redactor is also applied to the cause as a defense (e.g. a parser that
+// already interpolated content formatted as sk-… does not leak the pattern).
 func NewParseError(offset int64, raw []byte, cause error) *ParseError {
 	sum := sha256.Sum256(raw)
 	msg := ""
@@ -36,8 +36,8 @@ func NewParseError(offset int64, raw []byte, cause error) *ParseError {
 	}
 }
 
-// Error — el formato garantiza por construcción que la línea cruda no
-// aparece: solo offset, hash de elemento y causa corta (D1).
+// Error — the format guarantees by construction that the raw line does
+// not appear: only the offset, element hash, and short cause (D1).
 func (e *ParseError) Error() string {
-	return fmt.Sprintf("parse error en offset %d (elemento %s): %s", e.Offset, e.ElemHash, e.Cause)
+	return fmt.Sprintf("parse error at offset %d (element %s): %s", e.Offset, e.ElemHash, e.Cause)
 }

@@ -6,39 +6,39 @@ import (
 	"strings"
 )
 
-// Estado es un estado del contrato de estados del agente (§1.5, v1.2 con C1).
-// UNKNOWN es honestidad, no error: nunca se degrada a OK por silencio y viaja
-// siempre con su motivo (§1.5 "Reglas del contrato").
+// Estado is a state of the agent state contract (§1.5, v1.2 with C1).
+// UNKNOWN represents honesty, not an error: it never silently degrades to OK
+// and always travels with its reason (§1.5 "Contract rules").
 type Estado string
 
 const (
-	// EstadoOK: la fuente crece (actividad reciente), o hay procesos vivos del
-	// harness en reposo legítimo (corroboración por harness, A2).
+	// EstadoOK: the source is growing (recent activity), or harness processes
+	// are alive in legitimate idle state (harness corroboration, A2).
 	EstadoOK Estado = "OK"
-	// EstadoWarning: sin crecimiento de la fuente de forma prolongada CON
-	// procesos vivos del harness (posible turno atascado), o consumo sobre
-	// umbral (tokens/costo por ventana sobre el tope configurado).
+	// EstadoWarning: the source has not grown for an extended period WHILE
+	// harness processes are alive (possible stuck turn), or consumption exceeds
+	// the threshold (tokens/cost per window above the configured limit).
 	EstadoWarning Estado = "WARNING"
-	// EstadoCritical: dos niveles (v1.2, A2) — por-harness (garantizado):
-	// ningún proceso vivo del harness con actividad reciente de turno;
-	// por-sesión (best-effort, condicionado a cwd, solo con enlace verificado
-	// y confidence: measured); o presupuesto agotado (tope consumido).
+	// EstadoCritical: two levels (v1.2, A2) — per-harness (guaranteed): no
+	// live harness process with recent turn activity; per-session
+	// (best-effort, conditioned on cwd and only with a verified link and
+	// confidence: measured); or exhausted budget (limit consumed).
 	EstadoCritical Estado = "CRITICAL"
-	// EstadoUnknown: el shape observado no matchea ningún fixture validado
-	// (schema_unverified, A1), rotura de formato conocida (schema_drift),
-	// fuente ilegible (source_unreadable), daemon caído (daemon_not_running)
-	// o última muestra vieja (stale) — los dos últimos se evalúan EN LECTURA
-	// (C1).
+	// EstadoUnknown: the observed shape does not match any validated fixture
+	// (schema_unverified, A1), there is a known format break (schema_drift),
+	// the source is unreadable (source_unreadable), the daemon is down
+	// (daemon_not_running), or the latest sample is old (stale) — the last
+	// two are evaluated ON READ (C1).
 	EstadoUnknown Estado = "UNKNOWN"
 )
 
-// Estados en orden canónico (para docs/doctor); la severidad real está en
-// Severity() y MaxEstado().
+// States in canonical order (for docs/doctor); the actual severity is in
+// Severity() and MaxState().
 func Estados() []Estado {
 	return []Estado{EstadoOK, EstadoWarning, EstadoCritical, EstadoUnknown}
 }
 
-// Valid informa si e es uno de los cuatro estados del contrato (§1.5).
+// Valid reports whether e is one of the four contract states (§1.5).
 func (e Estado) Valid() bool {
 	switch e {
 	case EstadoOK, EstadoWarning, EstadoCritical, EstadoUnknown:
@@ -47,9 +47,9 @@ func (e Estado) Valid() bool {
 	return false
 }
 
-// Severity devuelve la severidad del estado para max_estado del rollup
-// (§5, samples_rollup.max_estado): OK < WARNING < CRITICAL; UNKNOWN se cuenta
-// aparte (devuelve -1: no compite en la escala de severidad).
+// Severity returns the state severity for the rollup's max_estado
+// (§5, samples_rollup.max_estado): OK < WARNING < CRITICAL; UNKNOWN is counted
+// separately (returns -1: it does not compete on the severity scale).
 func (e Estado) Severity() int {
 	switch e {
 	case EstadoOK:
@@ -59,22 +59,22 @@ func (e Estado) Severity() int {
 	case EstadoCritical:
 		return 2
 	default:
-		return -1 // UNKNOWN y cualquier valor inválido: cuenta aparte
+		return -1 // UNKNOWN and any invalid value: counted separately
 	}
 }
 
-// IsUnknown informa si el estado es UNKNOWN.
+// IsUnknown reports whether the state is UNKNOWN.
 func (e Estado) IsUnknown() bool { return e == EstadoUnknown }
 
-// MaxEstado calcula la máxima severidad de un conjunto de estados según el
-// contrato del rollup horario (§5): OK < WARNING < CRITICAL, con UNKNOWN
-// contado APARTE (los UNKNOWN no degradan ni elevan el máximo del bucket).
-// Si el conjunto está vacío o solo contiene UNKNOWN, el resultado es OK
-// (severidad mínima): la decisión de cómo presentar un bucket 100 % UNKNOWN
-// es de presentación (status/doctor), no del agregado.
-func MaxEstado(estados []Estado) Estado {
+// MaxState calculates the maximum severity of a set of states according to
+// the hourly rollup contract (§5): OK < WARNING < CRITICAL, with UNKNOWN
+// counted SEPARATELY (UNKNOWN states neither degrade nor raise the bucket's
+// maximum). If the set is empty or contains only UNKNOWN, the result is OK
+// (minimum severity): how to present a bucket that is 100% UNKNOWN is a
+// presentation decision (status/doctor), not an aggregation decision.
+func MaxState(states []Estado) Estado {
 	worst := EstadoOK
-	for _, e := range estados {
+	for _, e := range states {
 		if e == EstadoUnknown {
 			continue
 		}
@@ -85,24 +85,24 @@ func MaxEstado(estados []Estado) Estado {
 	return worst
 }
 
-// Confidence acompaña a cada muestra (§1.5, ajuste v1.1 #2).
+// Confidence accompanies every sample (§1.5, v1.1 adjustment #2).
 type Confidence string
 
 const (
-	// ConfidenceMeasured: valores leídos directamente de la fuente.
+	// ConfidenceMeasured: values read directly from the source.
 	ConfidenceMeasured Confidence = "measured"
-	// ConfidenceEstimated: valores derivados (tokens reconstruidos por
-	// diferencia de acumulados, costo estimado por pricing, liveness inferida
-	// por reconciliación en lugar de evento observado).
+	// ConfidenceEstimated: derived values (tokens reconstructed from the
+	// difference between cumulative values, cost estimated from pricing,
+	// liveness inferred through reconciliation rather than an observed event).
 	ConfidenceEstimated Confidence = "estimated"
 )
 
-// Confidences en orden canónico.
+// Confidences in canonical order.
 func Confidences() []Confidence {
 	return []Confidence{ConfidenceMeasured, ConfidenceEstimated}
 }
 
-// Valid informa si c es una confidence del contrato (§1.5).
+// Valid reports whether c is a confidence from the contract (§1.5).
 func (c Confidence) Valid() bool {
 	switch c {
 	case ConfidenceMeasured, ConfidenceEstimated:
@@ -111,31 +111,31 @@ func (c Confidence) Valid() bool {
 	return false
 }
 
-// StatusReason es el motivo del estado. Los cinco motivos de UNKNOWN (§1.5)
-// están tipados; los estados OK/WARNING/CRITICAL llevan motivos libres pero
-// SIEMPRE no vacíos ("el estado sin motivo no es una muestra válida", §1.5).
+// StatusReason is the reason for a state. The five UNKNOWN reasons (§1.5)
+// are typed; OK/WARNING/CRITICAL states carry free-form reasons that are
+// ALWAYS non-empty ("a state without a reason is not a valid sample", §1.5).
 type StatusReason string
 
 const (
-	// ReasonSchemaUnverified (A1): el shape observado no matchea ningún
-	// fixture validado (decisión por hash del schema observado).
+	// ReasonSchemaUnverified (A1): the observed shape does not match any
+	// validated fixture (decision based on the observed schema hash).
 	ReasonSchemaUnverified StatusReason = "schema_unverified"
-	// ReasonSchemaDrift: rotura de formato conocida — hash desconocido con
-	// tasa de líneas no reconocidas sobre umbral (§9.5).
+	// ReasonSchemaDrift: known format break — unknown hash with the rate of
+	// unrecognized lines above the threshold (§9.5).
 	ReasonSchemaDrift StatusReason = "schema_drift"
-	// ReasonSourceUnreadable: la fuente es ilegible (permisos, BD corrupta o
-	// bloqueada, archivo truncado, -wal/-shm inaccesibles — D2).
+	// ReasonSourceUnreadable: the source is unreadable (permissions, corrupt or
+	// locked database, truncated file, inaccessible -wal/-shm files — D2).
 	ReasonSourceUnreadable StatusReason = "source_unreadable"
-	// ReasonDaemonNotRunning (C1): el lock del daemon está huérfano o el PID
-	// está muerto — se evalúa EN LECTURA (status/doctor), nunca es estado
-	// persistido de una muestra.
+	// ReasonDaemonNotRunning (C1): the daemon lock is orphaned or the PID is
+	// dead — evaluated ON READ (status/doctor), never persisted as a sample
+	// state.
 	ReasonDaemonNotRunning StatusReason = "daemon_not_running"
-	// ReasonStale (C1): la última muestra supera stale_after (config) — se
-	// evalúa EN LECTURA, la historia en samples no se reescribe.
+	// ReasonStale (C1): the latest sample exceeds stale_after (config) —
+	// evaluated ON READ; the history in samples is not rewritten.
 	ReasonStale StatusReason = "stale"
 )
 
-// UnknownReasons en orden canónico (§1.5).
+// UnknownReasons in canonical order (§1.5).
 func UnknownReasons() []StatusReason {
 	return []StatusReason{
 		ReasonSchemaUnverified, ReasonSchemaDrift, ReasonSourceUnreadable,
@@ -143,123 +143,127 @@ func UnknownReasons() []StatusReason {
 	}
 }
 
-// ---------------------------------------------------------------- EstadoConMotivo
+// --------------------------- EstadoConMotivo
 
-// EstadoConMotivo es el par (estado, motivo) INSEPARABLE del contrato §1.5.
-// Es la forma SANCIONADA de producir un estado: los campos no exportados
-// fuerzan a pasar por los constructors, y un estado no-OK SIN motivo es
-// IMPOSIBLE DE CONSTRUIR (en compilación, no en runtime):
+// EstadoConMotivo is the INSEPARABLE (state, reason) pair from the §1.5
+// contract. It is the SANCTIONED way to produce a state: the unexported fields
+// force callers through the constructors, and a non-OK state WITHOUT a reason
+// is IMPOSSIBLE TO CONSTRUCT (at compile time, not at runtime):
 //
-//   - UNKNOWN solo sale de UnknownMotivado, que EXIGE un StatusReason tipado
-//     (uno de los cinco de §1.5): omitir el argumento no compila; pasar ""
-//     exige un cast explícito — evasión, no omisión — y el constructor la
-//     rechaza con panic (error de programación, como un índice fuera de
-//     rango).
-//   - OK/WARNING/CRITICAL salen de OKMotivado/WarningMotivado/
-//     CriticalMotivado, que EXIGEN pasar un motivo (omisión no compila);
-//     el motivo es libre (p. ej. "agent_turn_failed", motivo propio E1 de
-//     opencode) pero NO vacío (panics ante evasión) y nunca puede ser uno
-//     de los motivos tipados de UNKNOWN (§1.5: son honestidad del
-//     observador, no diagnóstico de régimen del agente).
+//   - UNKNOWN can only come from UnknownMotivado, which REQUIRES a typed
+//     StatusReason (one of the five from §1.5): omitting the argument does not
+//     compile; passing "" requires an explicit cast — evasion, not omission —
+//     and the constructor rejects it with a panic (a programming error, like an
+//     out-of-range index).
+//   - OK/WARNING/CRITICAL come from OKMotivado/WarningMotivado/
+//     CriticalMotivado, which REQUIRE a reason (omission does not compile);
+//     the reason is free-form (e.g. "agent_turn_failed", opencode's own E1
+//     reason) but NOT empty (they panic on evasion) and can never be one of
+//     the typed UNKNOWN reasons (§1.5: they express observer honesty, not a
+//     diagnosis of the agent's operating condition).
 //
-// Sample (la representación plana de persistencia/JSON) conserva sus campos
-// para el escaneo de la BD; Validate SIGUE siendo la barrera en los límites
-// de E/S (BD, outbox). La invariante del contrato se garantiza AQUÍ, en el
-// punto donde el estado SE DECIDE.
+// Sample (the flat persistence/JSON representation) retains its fields for
+// database scanning; Validate REMAINS the barrier at I/O boundaries
+// (database, outbox). The contract invariant is guaranteed HERE, at the point
+// where the state is DECIDED.
 type EstadoConMotivo struct {
-	estado Estado
-	motivo string
+	state  Estado
+	reason string
 }
 
-// Estado devuelve el estado del par.
-func (p EstadoConMotivo) Estado() Estado { return p.estado }
+// Estado returns the state's value.
+func (p EstadoConMotivo) Estado() Estado { return p.state }
 
-// Motivo devuelve el motivo del par (SIEMPRE no vacío, §1.5).
-func (p EstadoConMotivo) Motivo() string { return p.motivo }
+// Motivo returns the pair's reason (ALWAYS non-empty, §1.5).
+func (p EstadoConMotivo) Motivo() string { return p.reason }
 
-// motivoLibre valida un motivo libre (OK/WARNING/CRITICAL): no vacío y jamás
-// uno de los motivos tipados de UNKNOWN. Panic = evasión explícita, no dato.
-func motivoLibre(estado Estado, motivo string) string {
-	if strings.TrimSpace(motivo) == "" {
-		panic(fmt.Sprintf("model: estado %s SIN motivo — el estado sin motivo no es una muestra válida (§1.5): el constructor exige un motivo no vacío", estado))
+// freeReason validates a free-form reason (OK/WARNING/CRITICAL): non-empty
+// and never one of the typed UNKNOWN reasons. Panic = explicit evasion, not
+// data.
+func freeReason(state Estado, reason string) string {
+	if strings.TrimSpace(reason) == "" {
+		panic(fmt.Sprintf("model: state %s WITHOUT a reason — a state without a reason is not a valid sample (§1.5): the constructor requires a non-empty reason", state))
 	}
-	if StatusReason(motivo).IsUnknownReason() {
-		panic(fmt.Sprintf("model: motivo %q de UNKNOWN en estado %s — los motivos UNKNOWN pertenecen SOLO a UNKNOWN (§1.5, C1)", motivo, estado))
+	if StatusReason(reason).IsUnknownReason() {
+		panic(fmt.Sprintf("model: UNKNOWN reason %q in state %s — UNKNOWN reasons belong ONLY to UNKNOWN (§1.5, C1)", reason, state))
 	}
-	return motivo
+	return reason
 }
 
-// OKMotivado construye un estado OK con su motivo libre (no vacío).
-func OKMotivado(motivo string) EstadoConMotivo {
-	return EstadoConMotivo{estado: EstadoOK, motivo: motivoLibre(EstadoOK, motivo)}
+// OKMotivado constructs an OK state with its free-form reason (non-empty).
+func OKMotivado(reason string) EstadoConMotivo {
+	return EstadoConMotivo{state: EstadoOK, reason: freeReason(EstadoOK, reason)}
 }
 
-// WarningMotivado construye un estado WARNING con su motivo libre (no vacío).
-func WarningMotivado(motivo string) EstadoConMotivo {
-	return EstadoConMotivo{estado: EstadoWarning, motivo: motivoLibre(EstadoWarning, motivo)}
+// WarningMotivado constructs a WARNING state with its free-form reason
+// (non-empty).
+func WarningMotivado(reason string) EstadoConMotivo {
+	return EstadoConMotivo{state: EstadoWarning, reason: freeReason(EstadoWarning, reason)}
 }
 
-// CriticalMotivado construye un estado CRITICAL con su motivo libre
-// (no vacío; p. ej. "agent_turn_failed", motivo propio E1 de opencode).
-func CriticalMotivado(motivo string) EstadoConMotivo {
-	return EstadoConMotivo{estado: EstadoCritical, motivo: motivoLibre(EstadoCritical, motivo)}
+// CriticalMotivado constructs a CRITICAL state with its free-form reason
+// (non-empty; e.g. "agent_turn_failed", opencode's own E1 reason).
+func CriticalMotivado(reason string) EstadoConMotivo {
+	return EstadoConMotivo{state: EstadoCritical, reason: freeReason(EstadoCritical, reason)}
 }
 
-// UnknownMotivado construye un estado UNKNOWN con uno de los CINCO
-// StatusReason tipados de §1.5 (omisión no compila; un cast con "" o con un
-// valor fuera de la lista PANICA: evasión, no omisión).
+// UnknownMotivado constructs an UNKNOWN state with one of the FIVE typed
+// StatusReason values from §1.5 (omission does not compile; a cast with "" or
+// a value outside the list PANICS: evasion, not omission).
 func UnknownMotivado(r StatusReason) EstadoConMotivo {
 	if !r.IsUnknownReason() {
-		panic(fmt.Sprintf("model: UNKNOWN con motivo %q no válido: los motivos son %v (§1.5)", string(r), UnknownReasons()))
+		panic(fmt.Sprintf("model: invalid UNKNOWN reason %q: valid reasons are %v (§1.5)", string(r), UnknownReasons()))
 	}
-	return EstadoConMotivo{estado: EstadoUnknown, motivo: string(r)}
+	return EstadoConMotivo{state: EstadoUnknown, reason: string(r)}
 }
 
-// EstadoConMotivoPersistido reconstruye el par desde datos PERSISTIDOS (BD,
-// outbox) — la frontera externa: los valores no los decide este proceso, así
-// que un par inválido (estado sin motivo, UNKNOWN con motivo libre, motivo
-// UNKNOWN en estado de régimen) devuelve ERROR y el caller degrada con
-// honestidad (C1: nunca se presenta un estado sin motivo).
-func EstadoConMotivoPersistido(estado, motivo string) (EstadoConMotivo, error) {
-	e := Estado(estado)
+// EstadoConMotivoPersistido reconstructs the pair from PERSISTED data
+// (database, outbox) — the external boundary: this process does not decide
+// these values, so an invalid pair (state without a reason, UNKNOWN with a
+// free-form reason, UNKNOWN reason in a regular state) returns an ERROR and
+// the caller degrades honestly (C1: a state without a reason is never
+// presented).
+func EstadoConMotivoPersistido(state, reason string) (EstadoConMotivo, error) {
+	e := Estado(state)
 	if !e.Valid() {
-		return EstadoConMotivo{}, fmt.Errorf("estado %q fuera del contrato (§1.5): %v", estado, Estados())
+		return EstadoConMotivo{}, fmt.Errorf("state %q outside the contract (§1.5): %v", state, Estados())
 	}
-	if strings.TrimSpace(motivo) == "" {
-		return EstadoConMotivo{}, fmt.Errorf("estado %s persistido SIN motivo (§1.5: el estado sin motivo no es una muestra válida)", estado)
+	if strings.TrimSpace(reason) == "" {
+		return EstadoConMotivo{}, fmt.Errorf("persisted state %s WITHOUT a reason (§1.5: a state without a reason is not a valid sample)", state)
 	}
-	if e == EstadoUnknown && !StatusReason(motivo).IsUnknownReason() {
-		return EstadoConMotivo{}, fmt.Errorf("UNKNOWN persistido con motivo %q no válido: los motivos son %v (§1.5)", motivo, UnknownReasons())
+	if e == EstadoUnknown && !StatusReason(reason).IsUnknownReason() {
+		return EstadoConMotivo{}, fmt.Errorf("persisted UNKNOWN with invalid reason %q: valid reasons are %v (§1.5)", reason, UnknownReasons())
 	}
-	if e != EstadoUnknown && StatusReason(motivo).IsUnknownReason() {
-		return EstadoConMotivo{}, fmt.Errorf("motivo %q de UNKNOWN persistido en estado %s (§1.5, C1)", motivo, e)
+	if e != EstadoUnknown && StatusReason(reason).IsUnknownReason() {
+		return EstadoConMotivo{}, fmt.Errorf("persisted UNKNOWN reason %q in state %s (§1.5, C1)", reason, e)
 	}
-	return EstadoConMotivo{estado: e, motivo: motivo}, nil
+	return EstadoConMotivo{state: e, reason: reason}, nil
 }
 
-// ConSecundaria compone el motivo de PRESENTACIÓN (unificación de caminos,
-// C1): un motivo GLOBAL de lectura (daemon_not_running/stale) anula la
-// confianza de la muestra pero NO borra la causa específica persistida (A1) —
-// se preserva como SECUNDARIA en "primary + secondary". Solo tiene sentido
-// sobre UNKNOWN (panic si no: error de programación); una secundaria vacía o
-// igual a la primaria no compone nada.
-func (p EstadoConMotivo) ConSecundaria(secundaria StatusReason) EstadoConMotivo {
-	if p.estado != EstadoUnknown {
-		panic(fmt.Sprintf("model: ConSecundaria sobre estado %s — la composición solo aplica a UNKNOWN (C1)", p.estado))
+// ConSecundaria composes the PRESENTATION reason (path unification, C1): a
+// GLOBAL read-time reason (daemon_not_running/stale) cancels the sample's
+// confidence but does NOT erase the specific persisted cause (A1) — it is
+// preserved as the SECONDARY reason in "primary + secondary". It only makes
+// sense for UNKNOWN (panics otherwise: a programming error); an empty
+// secondary reason or one equal to the primary composes nothing.
+func (p EstadoConMotivo) ConSecundaria(secondary StatusReason) EstadoConMotivo {
+	if p.state != EstadoUnknown {
+		panic(fmt.Sprintf("model: ConSecundaria on state %s — composition only applies to UNKNOWN (C1)", p.state))
 	}
-	if secundaria == "" || secundaria == StatusReason(p.motivo) {
+	if secondary == "" || secondary == StatusReason(p.reason) {
 		return p
 	}
-	return EstadoConMotivo{estado: p.estado, motivo: p.motivo + " + " + string(secundaria)}
+	return EstadoConMotivo{state: p.state, reason: p.reason + " + " + string(secondary)}
 }
 
-// Aplicar es la forma SANCIONADA de poblar Estado/Reason de una muestra a
-// partir del par tipado (la invariante viaja completa hacia la persistencia).
+// Aplicar is the SANCTIONED way to populate a sample's Estado/Reason from the
+// typed pair (the invariant travels intact into persistence).
 func (s *Sample) Aplicar(p EstadoConMotivo) {
-	s.Estado, s.Reason = p.estado, p.motivo
+	s.Estado, s.Reason = p.state, p.reason
 }
 
-// IsUnknownReason informa si r es uno de los cinco motivos de UNKNOWN (§1.5).
+// IsUnknownReason reports whether r is one of the five UNKNOWN reasons
+// (§1.5).
 func (r StatusReason) IsUnknownReason() bool {
 	switch r {
 	case ReasonSchemaUnverified, ReasonSchemaDrift, ReasonSourceUnreadable,
@@ -269,49 +273,59 @@ func (r StatusReason) IsUnknownReason() bool {
 	return false
 }
 
-// AttrsBytesMax es el tope del JSON de attrs por muestra (§5, samples.attrs,
-// límite S6a): "JSON SOLO-MÉTRICAS (allowlist; ≤ 8 KB)".
+// AttrsBytesMax is the limit for a sample's attrs JSON (§5, samples.attrs,
+// S6a limit): "metrics-only JSON (allowlist; ≤ 8 KB)".
 const AttrsBytesMax = 8 * 1024
 
-// Sample es una muestra del contrato (§1.5, §5): el corazón del hito 1. Es el
-// modelo que parse → redact → aggregate producen y que store persiste.
+// Sample is a sample from the contract (§1.5, §5): the heart of milestone 1.
+// It is the model produced by parse → redact → aggregate and persisted by
+// store.
 type Sample struct {
-	AgentID    string         `json:"agent_id"`         // '<harness>:<fuente-segura>:<id-nativo>' (C4: sin rutas en claro)
-	Ts         int64          `json:"ts"`               // epoch ms
-	Model      string         `json:"model,omitempty"`  // nombre del modelo (allowlist)
-	Tokens     *int64         `json:"tokens,omitempty"` // tokens del periodo (in+out; desglose en attrs si existe)
-	Estado     Estado         `json:"estado"`           // 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN' (§1.5)
-	Confidence Confidence     `json:"confidence"`       // 'measured' | 'estimated' (§1.5) — NOT NULL en samples
-	Reason     string         `json:"reason"`           // motivo del estado (§1.5: nunca vacío; UNKNOWN usa StatusReason)
-	Attrs      map[string]any `json:"attrs,omitempty"`  // JSON solo-métricas (≤ 8 KB): status_reason, cost_usd, conteo de tools… Nada de contenido.
+	// AgentID is '<harness>:<safe-source>:<native-id>' (C4: no cleartext
+	// paths).
+	AgentID string `json:"agent_id"`
+	Ts      int64  `json:"ts"`              // epoch ms
+	Model   string `json:"model,omitempty"` // model name (allowlist)
+	// Tokens are the period tokens (in+out; breakdown in attrs if available).
+	Tokens *int64 `json:"tokens,omitempty"`
+	// Estado is 'OK' | 'WARNING' | 'CRITICAL' | 'UNKNOWN' (§1.5).
+	Estado Estado `json:"estado"`
+	// Confidence is 'measured' | 'estimated' (§1.5) — NOT NULL in samples.
+	Confidence Confidence `json:"confidence"`
+	// Reason is the state reason (§1.5: never empty; UNKNOWN uses
+	// StatusReason).
+	Reason string `json:"reason"`
+	// Attrs is metrics-only JSON (≤ 8 KB): status_reason, cost_usd, tool
+	// count… No content.
+	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
-// Validate aplica el contrato de estados (§1.5) sobre la muestra:
-//   - estado y confidence válidos;
-//   - motivo SIEMPRE presente ("el estado sin motivo no es una muestra
-//     válida");
-//   - UNKNOWN exige uno de los cinco StatusReason tipados;
-//   - los motivos UNKNOWN pertenecen SOLO a UNKNOWN (nunca a
-//     OK/WARNING/CRITICAL: son honestidad, no diagnóstico de régimen);
-//   - attrs dentro del tope de 8 KB (S6a, §5).
+// Validate applies the state contract (§1.5) to the sample:
+//   - valid state and confidence;
+//   - a reason is ALWAYS present ("a state without a reason is not a valid
+//     sample");
+//   - UNKNOWN requires one of the five typed StatusReason values;
+//   - UNKNOWN reasons belong ONLY to UNKNOWN (never to OK/WARNING/CRITICAL:
+//     they express honesty, not a diagnosis of the operating condition);
+//   - attrs within the 8 KB limit (S6a, §5).
 func (s Sample) Validate() error {
 	if s.AgentID == "" {
-		return fmt.Errorf("muestra sin agent_id (C4: '<harness>:<fuente-segura>:<id-nativo>')")
+		return fmt.Errorf("sample without agent_id (C4: '<harness>:<safe-source>:<native-id>')")
 	}
 	if !s.Estado.Valid() {
-		return fmt.Errorf("estado %q fuera del contrato (§1.5): %v", string(s.Estado), Estados())
+		return fmt.Errorf("state %q outside the contract (§1.5): %v", string(s.Estado), Estados())
 	}
 	if !s.Confidence.Valid() {
-		return fmt.Errorf("confidence %q fuera del contrato (§1.5): %v", string(s.Confidence), Confidences())
+		return fmt.Errorf("confidence %q outside the contract (§1.5): %v", string(s.Confidence), Confidences())
 	}
 	if strings.TrimSpace(s.Reason) == "" {
-		return fmt.Errorf("el estado sin motivo no es una muestra válida (§1.5)")
+		return fmt.Errorf("a state without a reason is not a valid sample (§1.5)")
 	}
 	if s.Estado == EstadoUnknown && !StatusReason(s.Reason).IsUnknownReason() {
-		return fmt.Errorf("UNKNOWN con motivo %q no válido: los motivos son %v (§1.5)", s.Reason, UnknownReasons())
+		return fmt.Errorf("invalid UNKNOWN reason %q: valid reasons are %v (§1.5)", s.Reason, UnknownReasons())
 	}
 	if s.Estado != EstadoUnknown && StatusReason(s.Reason).IsUnknownReason() {
-		return fmt.Errorf("motivo %q de UNKNOWN en estado %s: los motivos UNKNOWN pertenecen solo a UNKNOWN (§1.5, C1)", s.Reason, s.Estado)
+		return fmt.Errorf("UNKNOWN reason %q in state %s: UNKNOWN reasons belong only to UNKNOWN (§1.5, C1)", s.Reason, s.Estado)
 	}
 	if len(s.Attrs) > 0 {
 		if err := ValidateAttrs(s.Attrs); err != nil {
@@ -321,14 +335,14 @@ func (s Sample) Validate() error {
 	return nil
 }
 
-// ValidateAttrs verifica el tope del JSON de attrs (≤ 8 KB, §5/S6a).
+// ValidateAttrs verifies the attrs JSON limit (≤ 8 KB, §5/S6a).
 func ValidateAttrs(attrs map[string]any) error {
 	b, err := json.Marshal(attrs)
 	if err != nil {
-		return fmt.Errorf("attrs no serializables a JSON: %w", err)
+		return fmt.Errorf("attrs are not JSON-serializable: %w", err)
 	}
 	if len(b) > AttrsBytesMax {
-		return fmt.Errorf("attrs exceden %d bytes (%d): límite S6a, §5", AttrsBytesMax, len(b))
+		return fmt.Errorf("attrs exceed %d bytes (%d): S6a limit, §5", AttrsBytesMax, len(b))
 	}
 	return nil
 }

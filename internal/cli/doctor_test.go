@@ -1,9 +1,9 @@
 package cli
 
-// Tests de `scout doctor` (paso 5, §7 + riesgos): cada check con caso
-// OK/WARN/FAIL — hash_key_id alterado → FAIL R8, -wal sin -shm → WARN (G2),
-// claude-code schema_unverified (ORD), DACL/permisos, exit 3 con FAILs y
-// estructura --json.
+// Tests for `scout doctor` (step 5, §7 + risks): each check with an
+// OK/WARN/FAIL case — altered hash_key_id → FAIL R8, -wal without -shm → WARN
+// (G2), claude-code schema_unverified (ORD), DACL/permissions, exit 3 with
+// FAILs and --json structure.
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 	"github.com/mirlum/scout/internal/store"
 )
 
-// findCheck busca el primer check de group+name (prefijo).
+// findCheck finds the first check of group+name (prefix).
 func findCheck(checks []Check, group, name string) (Check, bool) {
 	for _, c := range checks {
 		if c.Group == group && strings.HasPrefix(c.Name, name) {
@@ -28,9 +28,9 @@ func findCheck(checks []Check, group, name string) (Check, bool) {
 	return Check{}, false
 }
 
-// TestDoctorHostFresco: sin buffer, sin clave, sin datos de harnesses →
-// nada FAIL (WARN/INFO honestos) y exit 0.
-func TestDoctorHostFresco(t *testing.T) {
+// TestDoctorFreshHost: no buffer, no key, no harness data → nothing FAIL
+// (honest WARN/INFO) and exit 0.
+func TestDoctorFreshHost(t *testing.T) {
 	ps := tmpPathSet(t)
 	home := filepath.Join(ps.Datadir, "home")
 	setTestHome(t, home)
@@ -39,24 +39,24 @@ func TestDoctorHostFresco(t *testing.T) {
 		t.Fatalf("runDoctor: %v", err)
 	}
 	if exit != 0 {
-		t.Fatalf("exit=%d en un host fresco (want 0: solo WARN/INFO): %v", exit, checks)
+		t.Fatalf("exit=%d on a fresh host (want 0: only WARN/INFO): %v", exit, checks)
 	}
-	if c, ok := findCheck(checks, "hash.key", "existencia/longitud"); !ok || c.State != CheckWARN {
-		t.Fatalf("hash.key ausente = %+v, want WARN", c)
+	if c, ok := findCheck(checks, "hash.key", "existence/length"); !ok || c.State != CheckWARN {
+		t.Fatalf("missing hash.key = %+v, want WARN", c)
 	}
-	if c, ok := findCheck(checks, "rutas", "datadir"); !ok {
-		t.Fatalf("check datadir ausente: %+v", checks)
+	if c, ok := findCheck(checks, "paths", "datadir"); !ok {
+		t.Fatalf("datadir check missing: %+v", checks)
 	} else if c.State != CheckOK {
-		// t.TempDir() YA crea el datadir del PathSet sintético → el check
-		// verifica existencia + escritura real y da OK (el caso WARN "no
-		// existe" es del host real, no de este PathSet).
-		t.Fatalf("datadir resuelta y escribible = %+v, want OK", c)
+		// t.TempDir() ALREADY creates the synthetic PathSet's datadir → the
+		// check verifies existence + real write and gives OK (the WARN
+		// "does not exist" case is from a real host, not this PathSet).
+		t.Fatalf("datadir resolved and writable = %+v, want OK", c)
 	}
 }
 
-// TestDoctorDatadirEscribible: datadir existente → OK con prueba de
-// escritura real (principio 1: solo dentro del datadir propio).
-func TestDoctorDatadirEscribible(t *testing.T) {
+// TestDoctorWritableDatadir: existing datadir → OK with a real write probe
+// (principle 1: only inside the own datadir).
+func TestDoctorWritableDatadir(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
 		t.Fatal(err)
@@ -65,17 +65,17 @@ func TestDoctorDatadirEscribible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, ok := findCheck(checks, "rutas", "datadir"); !ok || c.State != CheckOK {
-		t.Fatalf("datadir creado = %+v, want OK", c)
+	if c, ok := findCheck(checks, "paths", "datadir"); !ok || c.State != CheckOK {
+		t.Fatalf("datadir created = %+v, want OK", c)
 	}
 	if _, err := os.Stat(filepath.Join(ps.Datadir, ".doctor-write-probe")); !os.IsNotExist(err) {
-		t.Fatalf("la sonda de escritura quedó en el datadir (debe autolimpiarse): %v", err)
+		t.Fatalf("the write probe stayed in the datadir (must self-clean): %v", err)
 	}
 }
 
-// TestDoctorHashKeyMismatchFAILR8: la huella de hash.key alterada a propósito
-// vs meta.hash_key_id → FAIL con la explicación de pérdida de correlación
-// (R8) y exit 3.
+// TestDoctorHashKeyMismatchFAILR8: hash.key's fingerprint altered on purpose
+// vs meta.hash_key_id → FAIL with the correlation-loss explanation (R8) and
+// exit 3.
 func TestDoctorHashKeyMismatchFAILR8(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
@@ -99,22 +99,22 @@ func TestDoctorHashKeyMismatchFAILR8(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, ok := findCheck(checks, "hash.key", "huella (R8)")
+	c, ok := findCheck(checks, "hash.key", "fingerprint (R8)")
 	if !ok || c.State != CheckFAIL {
-		t.Fatalf("huella alterada = %+v, want FAIL (R8)", c)
+		t.Fatalf("altered fingerprint = %+v, want FAIL (R8)", c)
 	}
-	for _, palabra := range []string{"correlacionables", "irrecuperable", "hash.key"} {
-		if !strings.Contains(c.Detail, palabra) {
-			t.Fatalf("FAIL R8 sin la explicación de %q: %q", palabra, c.Detail)
+	for _, word := range []string{"no longer correlatable", "irrecoverable", "hash.key"} {
+		if !strings.Contains(c.Detail, word) {
+			t.Fatalf("FAIL R8 without the explanation of %q: %q", word, c.Detail)
 		}
 	}
 	if exit != 3 {
-		t.Fatalf("exit=%d con FAIL, want 3 (§7)", exit)
+		t.Fatalf("exit=%d with FAIL, want 3 (§7)", exit)
 	}
 }
 
-// TestDoctorHashKeyHuellaOK: clave + buffer SIN alterar → OK.
-func TestDoctorHashKeyHuellaOK(t *testing.T) {
+// TestDoctorHashKeyFingerprintOK: key + buffer UNALTERED → OK.
+func TestDoctorHashKeyFingerprintOK(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
 		t.Fatal(err)
@@ -135,22 +135,22 @@ func TestDoctorHashKeyHuellaOK(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, ok := findCheck(checks, "hash.key", "huella (R8)"); !ok || c.State != CheckOK {
-		t.Fatalf("huella correcta = %+v, want OK", c)
+	if c, ok := findCheck(checks, "hash.key", "fingerprint (R8)"); !ok || c.State != CheckOK {
+		t.Fatalf("correct fingerprint = %+v, want OK", c)
 	}
 	if exit == 3 {
 		for _, c := range checks {
 			if c.State == CheckFAIL {
-				t.Fatalf("FAIL inesperado: %+v", c)
+				t.Fatalf("unexpected FAIL: %+v", c)
 			}
 		}
 	}
 }
 
-// TestDoctorHashKeyPermisos: la clave creada por redact (0600/DACL solo-
-// usuario) pasa el check; en POSIX, un chmod laxo lo rompe (en Windows la
-// verificación es la DACL real, keyperm_windows.go).
-func TestDoctorHashKeyPermisos(t *testing.T) {
+// TestDoctorHashKeyPermissions: the key created by redact (0600/DACL
+// single-user) passes the check; on POSIX a lax chmod breaks it (on Windows
+// the verification is the real DACL, keyperm_windows.go).
+func TestDoctorHashKeyPermissions(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
 		t.Fatal(err)
@@ -159,14 +159,14 @@ func TestDoctorHashKeyPermisos(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ok, detail := keyPermsOK(ps.HashKey); !ok {
-		t.Fatalf("hash.key creada por redact NO pasa el check: %s", detail)
+		t.Fatalf("redact-created hash.key does NOT pass the check: %s", detail)
 	}
 }
 
-// TestDoctorWalSinShmWARN (G2/D2): fixture harness-cerrado (BD con -wal SIN
-// -shm) instalado como data dir de opencode → WARN con la explicación del
-// harness cerrado, jamás FAIL.
-func TestDoctorWalSinShmWARN(t *testing.T) {
+// TestDoctorWalWithoutShmWARN (G2/D2): closed-harness fixture (DB with -wal
+// WITHOUT -shm) installed as opencode's data dir → WARN with the
+// closed-harness explanation, never FAIL.
+func TestDoctorWalWithoutShmWARN(t *testing.T) {
 	ps := tmpPathSet(t)
 	home := filepath.Join(ps.Datadir, "home")
 	setTestHome(t, home)
@@ -175,12 +175,12 @@ func TestDoctorWalSinShmWARN(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join("..", "..", "testdata", "fixtures", "opencode", "2.4.3", "harness-cerrado")
-	for _, suf := range []string{"", "-wal"} { // SIN -shm: el fixture del caso G2
-		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suf))
+	for _, suffix := range []string{"", "-wal"} { // WITHOUT -shm: the G2 case's fixture
+		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suffix))
 		if err != nil {
-			t.Fatalf("fixture harness-cerrado no instalable: %v", err)
+			t.Fatalf("harness-cerrado fixture not installable: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suf), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suffix), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -190,26 +190,26 @@ func TestDoctorWalSinShmWARN(t *testing.T) {
 	}
 	var found bool
 	for _, c := range checks {
-		if c.Group == "fuentes" && strings.Contains(c.Name, "sidecars") {
+		if c.Group == "sources" && strings.Contains(c.Name, "sidecars") {
 			found = true
 			if c.State != CheckWARN {
-				t.Fatalf("-wal sin -shm = %+v, want WARN (G2)", c)
+				t.Fatalf("-wal without -shm = %+v, want WARN (G2)", c)
 			}
-			for _, palabra := range []string{"-shm", "harness cerrado"} {
-				if !strings.Contains(c.Detail, palabra) {
-					t.Fatalf("WARN G2 sin la explicación de %q: %q", palabra, c.Detail)
+			for _, word := range []string{"-shm", "harness closed"} {
+				if !strings.Contains(c.Detail, word) {
+					t.Fatalf("WARN G2 without the explanation of %q: %q", word, c.Detail)
 				}
 			}
 		}
 	}
 	if !found {
-		t.Fatalf("sin check de sidecars sobre el fixture G2: %+v", checks)
+		t.Fatalf("no sidecars check over the G2 fixture: %+v", checks)
 	}
 }
 
-// TestDoctorBDVivaSidecarsOK: fixture bd-viva (.db/-wal/-shm reales) → OK
-// "los tres archivos accesibles" (D2/O7).
-func TestDoctorBDVivaSidecarsOK(t *testing.T) {
+// TestDoctorLiveDBSidecarsOK: live-db fixture (.db/-wal/-shm real) → OK
+// "the three files are accessible" (D2/O7).
+func TestDoctorLiveDBSidecarsOK(t *testing.T) {
 	ps := tmpPathSet(t)
 	home := filepath.Join(ps.Datadir, "home")
 	setTestHome(t, home)
@@ -218,12 +218,12 @@ func TestDoctorBDVivaSidecarsOK(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := filepath.Join("..", "..", "testdata", "fixtures", "opencode", "2.4.3", "bd-viva")
-	for _, suf := range []string{"", "-wal", "-shm"} {
-		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suf))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		b, err := os.ReadFile(filepath.Join(src, "opencode.db"+suffix))
 		if err != nil {
-			t.Fatalf("fixture bd-viva no instalable: %v", err)
+			t.Fatalf("bd-viva fixture not installable: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suf), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, "opencode.db"+suffix), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -232,20 +232,20 @@ func TestDoctorBDVivaSidecarsOK(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range checks {
-		if c.Group == "fuentes" && strings.Contains(c.Name, "sidecars") {
+		if c.Group == "sources" && strings.Contains(c.Name, "sidecars") {
 			if c.State != CheckOK {
-				t.Fatalf("bd-viva con los 3 sidecars = %+v, want OK (D2)", c)
+				t.Fatalf("bd-viva with the 3 sidecars = %+v, want OK (D2)", c)
 			}
 			return
 		}
 	}
-	t.Fatalf("sin check de sidecars: %+v", checks)
+	t.Fatalf("no sidecars check: %+v", checks)
 }
 
-// TestDoctorManifestosA1: con observación de schema del fixture REAL del
-// host → OK "verificado"; claude-code lleva la nota HONESTA de verificado con
-// captura real (ORD); hermes placeholder.
-func TestDoctorManifestosA1(t *testing.T) {
+// TestDoctorManifestsA1: with a schema observation from the REAL host
+// fixture → OK "verified"; claude-code carries the HONEST verified-with-real-
+// capture note (ORD); hermes placeholder.
+func TestDoctorManifestsA1(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
 		t.Fatal(err)
@@ -267,33 +267,33 @@ func TestDoctorManifestosA1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var okObs, notaClaude, notaHermes bool
+	var observedOK, claudeNote, hermesNote bool
 	for _, c := range checks {
-		if c.Group != "manifiestos" {
+		if c.Group != "manifests" {
 			continue
 		}
-		if strings.HasPrefix(c.Name, "opencode (") && c.State == CheckOK && strings.Contains(c.Detail, "verificado") {
-			okObs = true
+		if strings.HasPrefix(c.Name, "opencode (") && c.State == CheckOK && strings.Contains(c.Detail, "verified") {
+			observedOK = true
 		}
-		if c.Name == "claude-code nota" && c.State == CheckWARN && strings.Contains(c.Detail, "verificado con captura real 2.1.347") {
-			notaClaude = true
+		if c.Name == "claude-code note" && c.State == CheckWARN && strings.Contains(c.Detail, "verified with real capture 2.1.347") {
+			claudeNote = true
 		}
-		if c.Name == "hermes nota" && c.State == CheckWARN {
-			notaHermes = true
+		if c.Name == "hermes note" && c.State == CheckWARN {
+			hermesNote = true
 		}
 	}
-	if !okObs {
-		t.Fatalf("opencode sin check OK de schema verificado (A1): %+v", checks)
+	if !observedOK {
+		t.Fatalf("opencode without an OK verified-schema check (A1): %+v", checks)
 	}
-	if !notaClaude {
-		t.Fatal("sin la nota honesta de claude-code verificado con captura real 2.1.347")
+	if !claudeNote {
+		t.Fatal("without the honest claude-code note verified with real capture 2.1.347")
 	}
-	if !notaHermes {
-		t.Fatal("sin la nota de hermes placeholder (§2.3)")
+	if !hermesNote {
+		t.Fatal("without the hermes placeholder note (§2.3)")
 	}
 }
 
-// TestDoctorDaemonChecks: liveness C2 y frescura C1 también aquí.
+// TestDoctorDaemonChecks: liveness C2 and freshness C1 are here too.
 func TestDoctorDaemonChecks(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
@@ -303,15 +303,15 @@ func TestDoctorDaemonChecks(t *testing.T) {
 		[]store.AgentRow{agentRow("a:root:d1", "opencode", "", timeNowMS())},
 		[]model.Sample{sampleOf("a:root:d1", timeNowMS(), model.EstadoOK, "actividad", 1, nil)})
 	_ = st
-	// Sin lock: daemon_not_running en doctor (C1).
+	// No lock: daemon_not_running in doctor (C1).
 	checks, _, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c, ok := findCheck(checks, "daemon", "lock/liveness"); !ok || c.State != CheckWARN || !strings.Contains(c.Detail, "daemon_not_running") {
-		t.Fatalf("daemon sin lock = %+v, want WARN daemon_not_running (C1)", c)
+		t.Fatalf("daemon without lock = %+v, want WARN daemon_not_running (C1)", c)
 	}
-	// Con lock y muestra fresca: OK.
+	// With lock and fresh sample: OK.
 	release := holdLockFile(t, ps.DaemonLock)
 	defer release()
 	checks, _, err = runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
@@ -319,27 +319,28 @@ func TestDoctorDaemonChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c, ok := findCheck(checks, "daemon", "lock/liveness"); !ok || c.State != CheckOK {
-		t.Fatalf("daemon con lock = %+v, want OK (C2)", c)
+		t.Fatalf("daemon with lock = %+v, want OK (C2)", c)
 	}
-	if c, ok := findCheck(checks, "daemon", "frescura"); !ok || c.State != CheckOK {
-		t.Fatalf("frescura con muestra fresca = %+v, want OK (C1)", c)
+	if c, ok := findCheck(checks, "daemon", "freshness"); !ok || c.State != CheckOK {
+		t.Fatalf("freshness with a fresh sample = %+v, want OK (C1)", c)
 	}
 }
 
-// TestDoctorDoctorJSON: --json parseable.
-func TestDoctorDoctorJSON(t *testing.T) {
+// TestDoctorJSON: --json parseable.
+func TestDoctorJSON(t *testing.T) {
 	ps := tmpPathSet(t)
 	checks, _, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{JSON: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// El render JSON es del comando; aquí se valida la serialización del tipo.
+	// The JSON render belongs to the command; here the type's serialization
+	// is validated.
 	if len(checks) == 0 {
-		t.Fatal("sin checks")
+		t.Fatal("no checks")
 	}
 	raw, err := json.Marshal(map[string]any{"checks": checks})
 	if err != nil {
-		t.Fatalf("checks no serializables: %v", err)
+		t.Fatalf("checks not serializable: %v", err)
 	}
 	var parsed struct {
 		Checks []Check `json:"checks"`
@@ -348,13 +349,13 @@ func TestDoctorDoctorJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(parsed.Checks) != len(checks) {
-		t.Fatalf("json perdió checks: %d vs %d", len(parsed.Checks), len(checks))
+		t.Fatalf("json lost checks: %d vs %d", len(parsed.Checks), len(checks))
 	}
 }
 
-// TestDoctorRLIMITNoAplica: en Windows el check reporta N/A (§2.5); en POSIX
-// reporta soft/hard reales.
-func TestDoctorRLIMITNoAplica(t *testing.T) {
+// TestDoctorRLIMITDoesNotApply: on Windows the check reports N/A (§2.5); on
+// POSIX it reports the real soft/hard values.
+func TestDoctorRLIMITDoesNotApply(t *testing.T) {
 	ps := tmpPathSet(t)
 	checks, _, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
 	if err != nil {
@@ -362,16 +363,16 @@ func TestDoctorRLIMITNoAplica(t *testing.T) {
 	}
 	c, ok := findCheck(checks, "rlimit (§2.5)", "RLIMIT_NOFILE")
 	if !ok {
-		t.Fatal("sin check rlimit")
+		t.Fatal("no rlimit check")
 	}
 	if c.State != CheckINFO && c.State != CheckOK && c.State != CheckWARN {
-		t.Fatalf("rlimit = %+v, estado fuera del vocabulario", c)
+		t.Fatalf("rlimit = %+v, state outside the vocabulary", c)
 	}
 }
 
-// TestDoctorBufferVersionFuturaFAIL: buffer de una versión futura → FAIL de
-// apertura readonly (D2) y el resto de checks de buffer se omiten honestos.
-func TestDoctorBufferVersionFuturaFAIL(t *testing.T) {
+// TestDoctorBufferFutureVersionFAIL: buffer from a future version → FAIL on
+// readonly open (D2) and the rest of the buffer checks are honestly skipped.
+func TestDoctorBufferFutureVersionFAIL(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
 		t.Fatal(err)
@@ -386,27 +387,27 @@ func TestDoctorBufferVersionFuturaFAIL(t *testing.T) {
 	st.Close()
 	checks, exit, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
 	if err != nil {
-		t.Fatalf("runDoctor: %v (el FAIL va en checks, no en error)", err)
+		t.Fatalf("runDoctor: %v (the FAIL goes in checks, not in the error)", err)
 	}
-	c, ok := findCheck(checks, "buffer", "apertura readonly (D5)")
+	c, ok := findCheck(checks, "buffer", "readonly open (D5)")
 	if !ok || c.State != CheckFAIL {
-		t.Fatalf("apertura de versión futura = %+v, want FAIL", c)
+		t.Fatalf("future-version open = %+v, want FAIL", c)
 	}
 	if exit != 3 {
-		t.Fatalf("exit=%d con FAIL, want 3 (§7)", exit)
+		t.Fatalf("exit=%d with FAIL, want 3 (§7)", exit)
 	}
 }
 
-// TestDoctorIdentidadI6 (Encargo 7): el doctor REPORTA el contrato de
-// identidad del buffer (identity_version/identity_migrated — hoy solo los
-// escriben la migración y los tests). Buffer nuevo → OK (sin migración);
-// identity_version no-1 → WARN.
-func TestDoctorIdentidadI6(t *testing.T) {
+// TestDoctorIdentityI6 (Task 7): doctor REPORTS the buffer's identity
+// contract (identity_version/identity_migrated — today only the migration
+// and the tests write them). New buffer → OK (no migration);
+// identity_version != 1 → WARN.
+func TestDoctorIdentityI6(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	// Buffer FRESCO: identity_version='1' existe sin migración (I6).
+	// FRESH buffer: identity_version='1' exists without migration (I6).
 	st, err := store.Open(ps.Buffer, store.ModeWriter)
 	if err != nil {
 		t.Fatal(err)
@@ -416,15 +417,15 @@ func TestDoctorIdentidadI6(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, ok := findCheck(checks, "buffer", "identidad (I6)")
+	c, ok := findCheck(checks, "buffer", "identity (I6)")
 	if !ok || c.State != CheckOK {
-		t.Fatalf("buffer nuevo identidad = %+v, want OK (I6: identity_version existe también en buffers frescos)", c)
+		t.Fatalf("new buffer identity = %+v, want OK (I6: identity_version also exists in fresh buffers)", c)
 	}
-	if !strings.Contains(c.Detail, "sin migración") {
-		t.Fatalf("detalle del buffer nuevo = %q, want 'sin migración'", c.Detail)
+	if !strings.Contains(c.Detail, "no migration") {
+		t.Fatalf("new buffer detail = %q, want 'no migration'", c.Detail)
 	}
 
-	// identity_version no-1 → WARN.
+	// identity_version != 1 → WARN.
 	st2, err := store.Open(ps.Buffer, store.ModeWriter)
 	if err != nil {
 		t.Fatal(err)
@@ -437,32 +438,32 @@ func TestDoctorIdentidadI6(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, ok := findCheck(checks2, "buffer", "identidad (I6)")
+	c2, ok := findCheck(checks2, "buffer", "identity (I6)")
 	if !ok || c2.State != CheckWARN {
 		t.Fatalf("identity_version = '2' → %+v, want WARN (I6)", c2)
 	}
 }
 
-// TestDoctorManifiestoInvalidoFAIL: un override manifests.d inválido → FAIL
-// del override (§3.1: deshabilita solo ese harness) y exit 3.
-func TestDoctorManifiestoInvalidoFAIL(t *testing.T) {
+// TestDoctorInvalidManifestFAIL: an invalid manifests.d override → FAIL on
+// the override (§3.1: disables only that harness) and exit 3.
+func TestDoctorInvalidManifestFAIL(t *testing.T) {
 	ps := tmpPathSet(t)
 	if err := ps.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	roto := filepath.Join(ps.ManifestsD, "roto.yaml")
-	if err := os.WriteFile(roto, []byte("harness: [sin cerrar\n"), 0o644); err != nil {
+	broken := filepath.Join(ps.ManifestsD, "roto.yaml")
+	if err := os.WriteFile(broken, []byte("harness: [sin cerrar\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	checks, exit, err := runDoctor(context.Background(), ps, defaultCfg(), DoctorOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, ok := findCheck(checks, "manifiestos", "override roto.yaml")
+	c, ok := findCheck(checks, "manifests", "override roto.yaml")
 	if !ok || c.State != CheckFAIL {
-		t.Fatalf("override inválido = %+v, want FAIL", c)
+		t.Fatalf("invalid override = %+v, want FAIL", c)
 	}
 	if exit != 3 {
-		t.Fatalf("exit=%d con FAIL, want 3 (§7)", exit)
+		t.Fatalf("exit=%d with FAIL, want 3 (§7)", exit)
 	}
 }

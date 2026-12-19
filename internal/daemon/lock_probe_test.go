@@ -1,9 +1,9 @@
 package daemon
 
-// Tests del sondeo del lock desde la CLI (paso 5, C1/C2): ProbeLock NO toma
-// el lock — lo SONDEA (LOCK_EX|LOCK_NB y soltar). El PID dentro del archivo
-// permite distinguir stale (lock vivo, muestra vieja) de
-// daemon_not_running (PID muerto o lock huérfano).
+// Tests of the lock probe from the CLI (step 5, C1/C2): ProbeLock does NOT
+// take the lock — it PROBES it (LOCK_EX|LOCK_NB and release). The PID inside
+// the file tells stale (live lock, old sample) from daemon_not_running
+// (dead PID or orphan lock).
 
 import (
 	"os"
@@ -12,24 +12,24 @@ import (
 	"testing"
 )
 
-func TestProbeLockSinArchivo(t *testing.T) {
+func TestProbeLockWithoutFile(t *testing.T) {
 	p, err := ProbeLock(filepath.Join(t.TempDir(), "daemon.lock"))
 	if err != nil {
-		t.Fatalf("ProbeLock sin archivo: %v", err)
+		t.Fatalf("ProbeLock without file: %v", err)
 	}
 	if p.Exists || p.Held || p.HolderPID != 0 {
-		t.Fatalf("ProbeLock sin archivo = %+v, want Exists=false, Held=false, HolderPID=0", p)
+		t.Fatalf("ProbeLock without file = %+v, want Exists=false, Held=false, HolderPID=0", p)
 	}
 	if p.Running() {
-		t.Fatal("Running()=true sin archivo de lock (C1)")
+		t.Fatal("Running()=true without a lock file (C1)")
 	}
 }
 
-func TestProbeLockHuerfano(t *testing.T) {
+func TestProbeLockOrphan(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "daemon.lock")
-	// Lock huérfano: archivo CON PID muerto, lock NO tomado (writeHolder
-	// queda como registro tras release, C2).
+	// Orphan lock: file WITH a dead PID, lock NOT taken (writeHolder stays as
+	// a record after the release, C2).
 	if err := os.WriteFile(path, []byte("PID 999999 2026-01-01T00:00:00Z\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -44,14 +44,14 @@ func TestProbeLockHuerfano(t *testing.T) {
 		t.Fatalf("HolderPID=%d, want 999999", p.HolderPID)
 	}
 	if p.PIDAlive {
-		t.Fatal("PIDAlive=true para un PID muerto (999999): la lectura no puede distinguir stale de daemon_not_running (C1)")
+		t.Fatal("PIDAlive=true for a dead PID (999999): the reading cannot tell stale from daemon_not_running (C1)")
 	}
 	if !strings.Contains(p.ReasonText(), "daemon_not_running") {
 		t.Fatalf("ReasonText=%q sin el motivo del contrato (C1)", p.ReasonText())
 	}
 }
 
-func TestProbeLockHeldPorProcesoVivo(t *testing.T) {
+func TestProbeLockHeldByLiveProcess(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "daemon.lock")
 	l, err := acquireLock(path)
@@ -63,26 +63,26 @@ func TestProbeLockHeldPorProcesoVivo(t *testing.T) {
 		t.Fatalf("ProbeLock con lock tomado: %v", err)
 	}
 	if !p.Held {
-		t.Fatalf("ProbeLock con lock tomado = %+v, want Held=true (C2: el kernel libera al morir, un proceso vivo lo posee)", p)
+		t.Fatalf("ProbeLock with the lock taken = %+v, want Held=true (C2: the kernel releases it on death, a live process owns it)", p)
 	}
 	if p.HolderPID != os.Getpid() {
-		t.Fatalf("HolderPID=%d, want %d (PID dentro del archivo, §1.4)", p.HolderPID, os.Getpid())
+		t.Fatalf("HolderPID=%d, want %d (the PID inside the file, §1.4)", p.HolderPID, os.Getpid())
 	}
 	if !p.PIDAlive {
-		t.Fatal("PIDAlive=false para el proceso del propio test")
+		t.Fatal("PIDAlive=false for the process of the test itself")
 	}
 	if p.Running() != true {
-		t.Fatal("Running()=false con lock tomado (C1)")
+		t.Fatal("Running()=false with the lock taken (C1)")
 	}
-	if !strings.Contains(p.ReasonText(), "vivo") {
-		t.Fatalf("ReasonText=%q sin la señal de daemon vivo (C1)", p.ReasonText())
+	if !strings.Contains(p.ReasonText(), "daemon alive") {
+		t.Fatalf("ReasonText=%q without the live-daemon signal (C1)", p.ReasonText())
 	}
-	// El sondeo SUELTA: tras liberar el holder, una nueva adquisición debe
-	// lograrlo (ProbeLock jamás conserva el lock del daemon, C2/D5).
+	// The probe RELEASES: after the holder releases it, a new acquisition must
+	// succeed (ProbeLock NEVER keeps the daemon's lock, C2/D5).
 	l.release()
 	l2, err := acquireLock(path)
 	if err != nil {
-		t.Fatalf("ProbeLock dejó el lock tomado (C2): %v", err)
+		t.Fatalf("ProbeLock left the lock taken (C2): %v", err)
 	}
 	l2.release()
 }

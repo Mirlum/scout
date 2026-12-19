@@ -1,16 +1,16 @@
-[Hscout status --live — cada 2s — ventana 24h — daemon: vivo (PID 999999) · última muestra hace 40s[K
-3 agentes (raíz) (+1 hijos anidados) — por estado: OK 2 · WARNING 1 · UNKNOWN 1[K
-tokens ventana: 15.9k — costo ventana: $0.0123[K
+[Hscout status --live — every 2s — window 24h — daemon: alive (PID 999999) · last sample 40s ago[K
+3 agents (root) (+1 nested children) — by state: OK 2 · WARNING 1 · UNKNOWN 1[K
+window tokens: 15.9k — window cost: $0.0123[K
 [K
-SESIÓN       HARNESS   ESTADO                   MOTIVO              CONF      MODELO  TOKENS  COSTO    UBICACIÓN  ÚLTIM…[K
------------  --------  -----------------------  ------------------  --------  ------  ------  -------  ---------  ------[K
-mi-proyect…  opencode  OK                       actividad_reciente  medido    qwen3…  11.6k   $0.0123  /work/mi…  40s[K
-terapp 15g…  opencode  WARNING                  sin procesos vivos  estimado  qwen3…  940     $0.0000  /work/te…  1m[K
-└─ planifi…  opencode  OK                       actividad_reciente  medido    qwen3…  3.40k   -        /work/te…  1m[K
-proyecto-h…  opencode  UNKNOWN (OK hace 20.0h)  stale               medido    qwen3…  0       -        /work/pr…  20.0h[K
+SESSION       HARNESS   STATE                   REASON              CONF       MODEL   TOKENS  COST     LOCATION  LAST …[K
+------------  --------  ----------------------  ------------------  ---------  ------  ------  -------  --------  ------[K
+mi-proyecto…  opencode  OK                      actividad_reciente  measured   qwen3…  11.6k   $0.0123  /work/m…  40s[K
+terapp 15gxl  opencode  WARNING                 sin procesos vivos  estimated  qwen3…  940     $0.0000  /work/t…  1m[K
+└─ planific…  opencode  OK                      actividad_reciente  measured   qwen3…  3.40k   -        /work/t…  1m[K
+proyecto-hi…  opencode  UNKNOWN (OK 20.0h ago)  stale               measured   qwen3…  0       -        /work/p…  20.0h[K
 [K
-eventos:[K
-  hace 4s: terapp 15gxl pasó a WARNING[K
+events:[K
+  4s ago: terapp 15gxl is now WARNING[K
 [K
-(datos de hace 0s · Ctrl+C para salir)[K
+(data from 0s ago · Ctrl+C to exit)[K
 [0J

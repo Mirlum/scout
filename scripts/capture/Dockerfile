@@ -1,13 +1,13 @@
-# Contenedor de captura de Claude Code (para verificar el parser de Scout).
-# NO incluye ninguna clave. La clave entra por variable de entorno en `docker run`.
-# Sin apt-get (evita desfase de reloj de la VM de Docker Desktop): la imagen
-# node:20-bookworm-slim ya trae ca-certificates para npm.
+# Claude Code capture container (to verify Scout's parser).
+# Includes NO key. The key enters via environment variable in `docker run`.
+# No apt-get (avoids clock skew on the Docker Desktop VM): the
+# node:20-bookworm-slim image already ships ca-certificates for npm.
 FROM node:20-bookworm-slim
 
-# Claude Code (binario `claude`).
+# Claude Code (`claude` binary).
 RUN npm install -g @anthropic-ai/claude-code
 
-# Mock Anthropic-compatible (solo para la pasada de validación sin clave).
+# Anthropic-compatible mock (only for the keyless validation pass).
 COPY mock.js /opt/capture/mock.js
 COPY entrypoint.sh /opt/capture/entrypoint.sh
 RUN chmod +x /opt/capture/entrypoint.sh

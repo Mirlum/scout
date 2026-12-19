@@ -23,7 +23,7 @@ import (
 // temporal (los rcs y la unidad/plist caen bajo el tmp). El flujo corre SIN
 // autostart (NoTask) para no activar supervisores del runner de CI; el
 // archivo de autostart se verifica en TestInstallAutostartEscritoPOSIX.
-func TestInstallUninstallIdempotentePOSIX(t *testing.T) {
+func TestInstallUninstallIdempotentPOSIX(t *testing.T) {
 	home := isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	taskName := testTaskName(t)
@@ -50,7 +50,7 @@ func TestInstallUninstallIdempotentePOSIX(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install idempotente: %v\n%s", err, renderStepsString(steps2))
 	}
-	if s := stepNamed(steps2, "PATH de usuario"); s == nil || !strings.Contains(s.Detail, "ya está") {
+	if s := stepNamed(steps2, "user PATH"); s == nil || !strings.Contains(s.Detail, "already") {
 		t.Fatalf("PATH idempotente: %+v", s)
 	}
 
@@ -91,7 +91,7 @@ func TestInstallUninstallIdempotentePOSIX(t *testing.T) {
 // escribe correcto (unidad systemd --user en Linux, LaunchAgent en macOS) —
 // contenido verificado contra las plantillas golden. La activación real
 // (systemctl/launchctl) queda [A VERIFICAR por CI].
-func TestInstallAutostartEscritoPOSIX(t *testing.T) {
+func TestInstallAutostartWrittenPOSIX(t *testing.T) {
 	isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	_, dest, err := installDest()
@@ -130,7 +130,7 @@ func TestInstallAutostartEscritoPOSIX(t *testing.T) {
 
 // TestInstallPATHSesionYaContiene: si ~/.local/bin ya está en el PATH de la
 // sesión, install NO toca ningún rc (idempotente).
-func TestInstallPATHSesionYaContiene(t *testing.T) {
+func TestInstallPATHSessionAlreadyContains(t *testing.T) {
 	isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	_, dest, err := installDest()
@@ -142,7 +142,7 @@ func TestInstallPATHSesionYaContiene(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	if s := stepNamed(steps, "PATH de usuario"); s == nil || !strings.Contains(s.Detail, "ya está en el PATH de la sesión") {
+	if s := stepNamed(steps, "user PATH"); s == nil || !strings.Contains(s.Detail, "already in the session") {
 		t.Fatalf("PATH de sesión: %+v", s)
 	}
 	home, _ := homeDirOrErr()
@@ -155,7 +155,7 @@ func TestInstallPATHSesionYaContiene(t *testing.T) {
 
 // TestUninstallRcSoloLineasScout (mutación-reversión): uninstall borra
 // SOLO las líneas del entry; el resto del rc queda EXACTO.
-func TestUninstallRcSoloLineasScout(t *testing.T) {
+func TestUninstallRCSOnlyScoutLines(t *testing.T) {
 	home := isolateInstallEnv(t)
 	fakeSourceBinary(t)
 	taskName := testTaskName(t)

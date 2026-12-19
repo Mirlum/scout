@@ -1,7 +1,7 @@
 package aggregate
 
-// Tests del paso 4: intervalos/deltas, truncado 8 KB (S6a, vía store) y cap
-// del estado de dedup (H1) con consolidación.
+// Tests for step 4: intervals/deltas, 8 KB truncation (S6a, through store),
+// and the dedup-state cap (H1) with consolidation.
 
 import (
 	"context"
@@ -18,8 +18,8 @@ import (
 func mkSample(agentID string, ts int64, in, out int64, cost float64, hasCost bool) model.Sample {
 	attrs := map[string]any{}
 	if in != 0 || out != 0 {
-		// float64: los attrs viajan por JSON (como en samples.attrs, §5) —
-		// CumulativeOf extrae con el mismo shape que la DB.
+		// float64: attrs travel through JSON (as in samples.attrs, §5) —
+		// CumulativeOf extracts the same shape as the database.
 		attrs["tokens_input"] = float64(in)
 		attrs["tokens_output"] = float64(out)
 	}
@@ -38,55 +38,55 @@ func mkSample(agentID string, ts int64, in, out int64, cost float64, hasCost boo
 	}
 }
 
-// TestDeltasContraAcumulados: los parsers emiten ACUMULADOS por sesión (R14
-// session_v2_columns / H1 sumUsage); el rollup necesita el consumo DEL
-// PERIODO: delta = cum(muestra) − cum(muestra anterior del agente).
-func TestDeltasContraAcumulados(t *testing.T) {
+// TestDeltasAgainstCumulative: parsers emit per-session CUMULATIVE values
+// (R14 session_v2_columns / H1 sumUsage); the rollup needs PERIOD
+// consumption: delta = cum(sample) − cum(previous sample for the agent).
+func TestDeltasAgainstCumulative(t *testing.T) {
 	agent := "opencode:opencode.db:ses_1"
 	t1 := int64(3_900_000_000)
 	t2 := t1 + 1000
 	t3 := int64(7_500_000_000)
 
 	var prev Cumulative
-	// Primera muestra: baseline 0 → delta = acumulado completo (consumo
-	// histórico atribuido al primer bucket del agente).
+	// First sample: baseline 0 → delta = the full cumulative value (historical
+	// consumption attributed to the agent's first bucket).
 	d1 := DeltaOf(prev, mkSample(agent, t1, 100, 50, 0.25, true))
 	if d1.TokensIn != 100 || d1.TokensOut != 50 || d1.Cost != 0.25 {
 		t.Fatalf("delta1 = %+v, want in=100 out=50 cost=0.25", d1)
 	}
 	if d1.BucketStart != HourBucket(t1) {
-		t.Fatalf("bucket1 = %d, want %d (alineación horaria)", d1.BucketStart, HourBucket(t1))
+		t.Fatalf("bucket1 = %d, want %d (hourly alignment)", d1.BucketStart, HourBucket(t1))
 	}
 	prev = CumulativeOf(mkSample(agent, t1, 100, 50, 0.25, true))
-	// Segunda muestra (mismo bucket, más consumo): delta del periodo.
+	// Second sample (same bucket, more consumption): the period delta.
 	d2 := DeltaOf(prev, mkSample(agent, t2, 300, 100, 0.75, true))
 	if d2.TokensIn != 200 || d2.TokensOut != 50 || d2.Cost != 0.5 {
 		t.Fatalf("delta2 = %+v, want in=200 out=50 cost=0.5", d2)
 	}
 	prev = CumulativeOf(mkSample(agent, t2, 300, 100, 0.75, true))
-	// Tercera en OTRO bucket: delta propio, bucket propio.
+	// Third sample in ANOTHER bucket: its own delta and bucket.
 	d3 := DeltaOf(prev, mkSample(agent, t3, 310, 100, 0.75, true))
 	if d3.TokensIn != 10 || d3.TokensOut != 0 || d3.BucketStart != HourBucket(t3) {
 		t.Fatalf("delta3 = %+v, want in=10 out=0 bucket=%d", d3, HourBucket(t3))
 	}
 }
 
-// TestDeltaNegativoClamp: un estado reiniciado (transcript reescrito bajo el
-// cursor, R13) hace RETROCEDER el acumulado — el delta se clampa a 0: esos
-// tokens ya fueron contados bajo la serie anterior.
-func TestDeltaNegativoClamp(t *testing.T) {
+// TestNegativeDeltaClamped: a reset state (transcript rewritten under the
+// cursor, R13) makes the cumulative value MOVE BACKWARD — the delta is
+// clamped to 0: those tokens were already counted in the previous series.
+func TestNegativeDeltaClamped(t *testing.T) {
 	agent := "claude-code:s1.jsonl:s1"
 	prev := Cumulative{In: 500, Out: 200}
 	d := DeltaOf(prev, mkSample(agent, 1000, 100, 50, 0, false))
 	if d.TokensIn != 0 || d.TokensOut != 0 {
-		t.Fatalf("delta negativo = in=%d out=%d, want 0/0 (clamp)", d.TokensIn, d.TokensOut)
+		t.Fatalf("negative delta = in=%d out=%d, want 0/0 (clamped)", d.TokensIn, d.TokensOut)
 	}
 }
 
-// TestDeltaSinDesgloseTotalEnIn: sin desglose en attrs, el total va a
-// tokens_in (§5 rollup: "desglose si la fuente lo provee (attrs); si no,
-// total en tokens_in").
-func TestDeltaSinDesgloseTotalEnIn(t *testing.T) {
+// TestDeltaWithoutBreakdownUsesTotalIn: without a breakdown in attrs, the
+// total goes to tokens_in (§5 rollup: "breakdown if the source provides it
+// (attrs); otherwise, total in tokens_in").
+func TestDeltaWithoutBreakdownUsesTotalIn(t *testing.T) {
 	s := model.Sample{
 		AgentID: "x", Ts: 1000, Estado: model.EstadoOK, Confidence: model.ConfidenceMeasured,
 		Reason: "actividad_reciente",
@@ -95,23 +95,23 @@ func TestDeltaSinDesgloseTotalEnIn(t *testing.T) {
 	s.Tokens = &tok
 	d := DeltaOf(Cumulative{}, s)
 	if d.TokensIn != 777 || d.TokensOut != 0 {
-		t.Fatalf("delta sin desglose = %+v, want in=777 out=0", d)
+		t.Fatalf("delta without breakdown = %+v, want in=777 out=0", d)
 	}
 }
 
-// TestSinCostoNoAparece: cost_source: none (H3) → sin costo en el delta.
-func TestSinCostoNoAparece(t *testing.T) {
+// TestNoCostIsAbsent: cost_source: none (H3) → no cost in the delta.
+func TestNoCostIsAbsent(t *testing.T) {
 	d := DeltaOf(Cumulative{}, mkSample("x", 1000, 10, 5, 0, false))
 	if d.HasCost {
-		t.Fatalf("delta con costo sin fuente: %+v (cost_source none, H3)", d)
+		t.Fatalf("delta with cost but no source: %+v (cost_source none, H3)", d)
 	}
 }
 
-// TestOutboxKinds: kind por estado (§5); los UNKNOWN de schema son 'drift';
-// stale/daemon_not_running JAMÁS se persisten (C1: evaluación en lectura).
+// TestOutboxKinds: kind by state (§5); schema UNKNOWN samples are 'drift';
+// stale/daemon_not_running are NEVER persisted (C1: evaluated on read).
 func TestOutboxKinds(t *testing.T) {
 	cases := []struct {
-		estado model.Estado
+		state  model.Estado
 		reason string
 		want   string
 	}{
@@ -123,53 +123,55 @@ func TestOutboxKinds(t *testing.T) {
 		{model.EstadoUnknown, string(model.ReasonSourceUnreadable), "sample"},
 	}
 	for _, tc := range cases {
-		s := model.Sample{AgentID: "x", Estado: tc.estado, Reason: tc.reason, Confidence: model.ConfidenceMeasured}
+		s := model.Sample{AgentID: "x", Estado: tc.state, Reason: tc.reason, Confidence: model.ConfidenceMeasured}
 		if got := OutboxKind(s); got != tc.want {
-			t.Errorf("OutboxKind(%s/%s) = %s, want %s", tc.estado, tc.reason, got, tc.want)
+			t.Errorf("OutboxKind(%s/%s) = %s, want %s", tc.state, tc.reason, got, tc.want)
 		}
 	}
 }
 
-// TestBudgetEval: WARNING por consumo sobre umbral y CRITICAL por
-// presupuesto agotado (§1.5); SOLO eleva — el CRITICAL por fallo de agente
-// (E1) no se baja. El caller pasa el consumo POR VENTANA ya sumado (deltas
-// de samples_rollup dentro de la ventana + delta de la muestra en curso):
-// el acumulado de sesión JAMÁS entra (inflaría la ventana con el histórico).
+// TestBudgetEval: WARNING for consumption above the threshold and CRITICAL for
+// exhausted budget (§1.5); it ONLY raises the state — a CRITICAL caused by an
+// agent failure (E1) is not lowered. The caller passes PER-WINDOW consumption
+// already summed (deltas from samples_rollup inside the window + the delta of
+// the current sample): the session cumulative value NEVER enters (it would
+// inflate the window with the history).
 func TestBudgetEval(t *testing.T) {
 	b := Budget{WindowMS: 24 * 3_600_000, WarningTokens: 100, CriticalTokens: 1000, WarningCost: 1.0, CriticalCost: 10.0}
-	if par, ok := BudgetEval(50, 0, b); ok {
-		t.Fatalf("50 < warning(100): %s/%s disparó", par.Estado(), par.Motivo())
+	if pair, ok := BudgetEval(50, 0, b); ok {
+		t.Fatalf("50 < warning(100): %s/%s triggered", pair.Estado(), pair.Motivo())
 	}
-	if par, ok := BudgetEval(900, 0, b); !ok || par.Estado() != model.EstadoWarning || par.Motivo() != "budget_warning" {
-		t.Fatalf("900 en ventana ≥ 100 warning: %s/%s", par.Estado(), par.Motivo())
+	if pair, ok := BudgetEval(900, 0, b); !ok || pair.Estado() != model.EstadoWarning || pair.Motivo() != "budget_warning" {
+		t.Fatalf("900 in window ≥ 100 warning: %s/%s", pair.Estado(), pair.Motivo())
 	}
-	if par, ok := BudgetEval(1500, 0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "budget_exhausted" {
-		t.Fatalf("1500 en ventana ≥ 1000 critical: %s/%s", par.Estado(), par.Motivo())
+	if pair, ok := BudgetEval(1500, 0, b); !ok || pair.Estado() != model.EstadoCritical || pair.Motivo() != "budget_exhausted" {
+		t.Fatalf("1500 in window ≥ 1000 critical: %s/%s", pair.Estado(), pair.Motivo())
 	}
-	// Por costo.
-	if par, ok := BudgetEval(0, 11.0, b); !ok || par.Estado() != model.EstadoCritical || par.Motivo() != "budget_exhausted" {
-		t.Fatalf("costo 11 ≥ 10: %s/%s", par.Estado(), par.Motivo())
+	// By cost.
+	if pair, ok := BudgetEval(0, 11.0, b); !ok || pair.Estado() != model.EstadoCritical || pair.Motivo() != "budget_exhausted" {
+		t.Fatalf("cost 11 ≥ 10: %s/%s", pair.Estado(), pair.Motivo())
 	}
-	// Desactivado (WindowMS 0) y sin umbrales.
-	if par, _ := BudgetEval(500, 0, Budget{}); par.Estado() != "" {
-		t.Fatalf("budget desactivado elevó el estado: %s", par.Estado())
+	// Disabled (WindowMS 0) and without thresholds.
+	if pair, _ := BudgetEval(500, 0, Budget{}); pair.Estado() != "" {
+		t.Fatalf("disabled budget raised the state: %s", pair.Estado())
 	}
 }
 
-func mkState(fuente string, prefix string, turns int) *parse.JSONLSourceState {
+func mkState(source string, prefix string, turns int) *parse.JSONLSourceState {
 	st := &parse.JSONLSourceState{
-		Fuente: fuente,
+		Fuente: source,
 		Usage:  map[string]parse.JSONLUsage{},
 	}
 	for i := 0; i < turns; i++ {
-		id := fmt.Sprintf("%s_%03d", prefix, i) // lexicográfico = orden de la pasada
+		id := fmt.Sprintf("%s_%03d", prefix, i) // lexicographic = pass order
 		st.Usage[id] = parse.JSONLUsage{InputTokens: 10, OutputTokens: 5}
 	}
 	return st
 }
 
-// openDedupStore abre un buffer temporal (el almacén POR FILAS del estado
-// de dedup, §5 v1.5) y el store encima. legacyPath vacío = sin legado.
+// openDedupStore opens a temporary buffer (the BY-ROW store for the dedup
+// state, §5 v1.5) and the state store on top. An empty legacyPath means no
+// legacy file.
 func openDedupStore(t *testing.T, dir string) (*store.Store, *DedupStateStore) {
 	t.Helper()
 	s, err := store.Open(filepath.Join(dir, "buffer.db"), store.ModeWriter)
@@ -186,8 +188,8 @@ func newDedup(t *testing.T, dir string, cap, totalCap int) (*store.Store, *Dedup
 	return s, NewDedupStateStore(s, "", cap, totalCap)
 }
 
-// totalesDe suma el usage de un estado (el invariante EXACTO del golden).
-func totalesDe(st *parse.JSONLSourceState) parse.JSONLUsage {
+// totalsOf sums a state's usage (the EXACT golden invariant).
+func totalsOf(st *parse.JSONLSourceState) parse.JSONLUsage {
 	var total parse.JSONLUsage
 	for _, u := range st.Usage {
 		total = total.Add(u)
@@ -195,54 +197,54 @@ func totalesDe(st *parse.JSONLSourceState) parse.JSONLUsage {
 	return total
 }
 
-// TestCapDelEstadoDedupConsolidacion: con cap, las entradas más viejas se
-// CONSOLIDAN (no se pierden): los totales acumulados quedan EXACTOS y la
-// memoria queda acotada a O(cap).
-func TestCapDelEstadoDedupConsolidacion(t *testing.T) {
+// TestDedupStateCapConsolidation: with a cap, the oldest entries are
+// CONSOLIDATED (not lost): the cumulative totals remain EXACT and memory is
+// bounded by O(cap).
+func TestDedupStateCapConsolidation(t *testing.T) {
 	dir := t.TempDir()
 	_, d := newDedup(t, dir, 8, 0)
 
-	// La fuente devuelta por Ingest es la clave del mapa de states: usar la
-	// MISMA clave (fuente-segura, C4).
-	fuente := "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl"
+	// The source returned by Ingest is the states map key: use the SAME key
+	// (safe source, C4).
+	source := "a1b2c3d4-e5f6-4a1b-8c2d-3e4f5a6b7c8d.jsonl"
 	res := &parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{
-		fuente: mkState(fuente, "old", 12),
+		source: mkState(source, "old", 12),
 	}}
 	d.Ingest(res, nil)
 
-	st, _ := d.State(fuente)
+	st, _ := d.State(source)
 	if st == nil {
-		t.Fatal("estado no registrado")
+		t.Fatal("state not recorded")
 	}
 	if len(st.Usage) > 8 {
-		t.Fatalf("usage = %d entradas, want ≤ cap 8 (memoria acotada)", len(st.Usage))
+		t.Fatalf("usage = %d entries, want ≤ cap 8 (bounded memory)", len(st.Usage))
 	}
-	// Totales EXACTOS: consolidación = suma asociativa, nada se pierde.
-	if got := totalesDe(st); got.InputTokens != 120 || got.OutputTokens != 60 {
-		t.Fatalf("totales tras consolidación = %+v, want 120/60 (la consolidación NO pierde métricas)", got)
+	// EXACT totals: consolidation is associative addition, nothing is lost.
+	if got := totalsOf(st); got.InputTokens != 120 || got.OutputTokens != 60 {
+		t.Fatalf("totals after consolidation = %+v, want 120/60 (consolidation does NOT lose metrics)", got)
 	}
-	// La entrada consolidada existe.
+	// The consolidated entry exists.
 	if _, ok := st.Usage[ConsolidatedKey]; !ok {
-		t.Fatal("falta la entrada consolidada (los evictados deben sumarse, no desaparecer)")
+		t.Fatal("missing consolidated entry (evicted entries must be summed, not disappear)")
 	}
-	// El ALMACÉN por filas quedó igual de acotado y con totales exactos:
-	// un reinicio (nueva instancia sobre el MISMO buffer) recarga el estado
-	// consolidado por filas — nada se pierde entre el archivo y las filas.
+	// The BY-ROW store is equally bounded and has exact totals: a restart (a
+	// new instance over the SAME buffer) reloads the consolidated state from
+	// the rows — nothing is lost between the file and the rows.
 	d2 := NewDedupStateStore(storeOf(t, dir), "", 512, 0)
-	stR, _ := d2.State(fuente)
-	if stR == nil {
-		t.Fatal("el estado no sobrevivió en las filas del buffer")
+	stReloaded, _ := d2.State(source)
+	if stReloaded == nil {
+		t.Fatal("state did not survive in the buffer rows")
 	}
-	if len(stR.Usage) != len(st.Usage) {
-		t.Fatalf("filas recargadas = %d, want %d (el almacén replica el estado acotado)", len(stR.Usage), len(st.Usage))
+	if len(stReloaded.Usage) != len(st.Usage) {
+		t.Fatalf("reloaded rows = %d, want %d (the store replicates the bounded state)", len(stReloaded.Usage), len(st.Usage))
 	}
-	if got := totalesDe(stR); got != totalesDe(st) {
-		t.Fatalf("totales de las filas = %+v, want %+v", got, totalesDe(st))
+	if got := totalsOf(stReloaded); got != totalsOf(st) {
+		t.Fatalf("row totals = %+v, want %+v", got, totalsOf(st))
 	}
 }
 
-// storeOf abre el buffer existente de dir como una nueva instancia
-// (reinicio simulado).
+// storeOf opens the existing buffer in dir as a new instance (simulated
+// restart).
 func storeOf(t *testing.T, dir string) *store.Store {
 	t.Helper()
 	s, err := store.Open(filepath.Join(dir, "buffer.db"), store.ModeWriter)
@@ -253,22 +255,22 @@ func storeOf(t *testing.T, dir string) *store.Store {
 	return s
 }
 
-// TestDedupCargarReacotaNextOrdSinDuplicar cubre B4: una fuente persistida
-// POR ENCIMA del cap se re-acota al cargarla (cargar). El next_ord del lote
-// debe partir del PERSISTIDO (meta.NextOrd), no de un mapa de memoria vacío:
-// antes, el consolidado nacía con ord=0 (al frente) y next_ord quedaba en 1,
-// duplicando ords con el resto (1..N) y corrompiendo el FIFO.
-func TestDedupCargarReacotaNextOrdSinDuplicar(t *testing.T) {
+// TestDedupLoadRecapsNextOrdWithoutDuplicates covers B4: a persisted source
+// ABOVE the cap is recapped when loaded. The batch's next_ord must start from
+// the PERSISTED value (meta.NextOrd), not an empty in-memory map: previously,
+// the consolidated entry was born with ord=0 (at the front) and next_ord
+// remained 1, duplicating ords with the rest (1..N) and corrupting the FIFO.
+func TestDedupLoadRecapsNextOrdWithoutDuplicates(t *testing.T) {
 	dir := t.TempDir()
 	s, _ := openDedupStore(t, dir)
-	const fuente = "f1"
+	const source = "f1"
 	const n = 12
 	lot := store.DedupLot{Meta: store.DedupSourceRow{
-		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: n, UpdatedAt: 3000,
+		Source: source, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: n, UpdatedAt: 3000,
 	}}
 	for i := 0; i < n; i++ {
 		lot.Upserts = append(lot.Upserts, store.DedupUsageRow{
-			Fuente: fuente, ID: fmt.Sprintf("msg_%02d", i),
+			Source: source, ID: fmt.Sprintf("msg_%02d", i),
 			InputTokens: 10, OutputTokens: 5, Ord: int64(i),
 		})
 	}
@@ -276,50 +278,50 @@ func TestDedupCargarReacotaNextOrdSinDuplicar(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Nueva instancia con cap 8: cargar re-acota 12 → 5 (4 vivos + consolidado).
+	// New instance with cap 8: load recaps 12 → 5 (4 live + consolidated).
 	d := NewDedupStateStore(storeOf(t, dir), "", 8, 0)
-	st, _ := d.State(fuente)
+	st, _ := d.State(source)
 	if st == nil {
-		t.Fatal("el estado no se cargó del almacén")
+		t.Fatal("state was not loaded from the store")
 	}
-	if got := d.nextOrd[fuente]; got != n+1 {
-		t.Fatalf("next_ord en memoria tras re-acotar = %d, want %d (parte del persistido + el consolidado)", got, n+1)
+	if got := d.nextOrd[source]; got != n+1 {
+		t.Fatalf("in-memory next_ord after recapping = %d, want %d (starts from persisted + consolidated)", got, n+1)
 	}
 	if err := d.Save(); err != nil {
 		t.Fatal(err)
 	}
-	meta, rows, ok, err := s.LoadDedupSource(fuente)
+	meta, rows, ok, err := s.LoadDedupSource(source)
 	if err != nil || !ok {
 		t.Fatalf("LoadDedupSource: ok=%v err=%v", ok, err)
 	}
 	if meta.NextOrd != n+1 {
-		t.Fatalf("next_ord persistido = %d, want %d", meta.NextOrd, n+1)
+		t.Fatalf("persisted next_ord = %d, want %d", meta.NextOrd, n+1)
 	}
 	if len(rows) != 5 {
-		t.Fatalf("filas re-acotadas = %d, want 5 (4 vivos + consolidado, igual que el camino en memoria)", len(rows))
+		t.Fatalf("recapped rows = %d, want 5 (4 live + consolidated, same as the in-memory path)", len(rows))
 	}
 	ords := map[int64]bool{}
-	var ordsList []int64
+	var ordList []int64
 	var totalIn, totalOut int64
 	for _, r := range rows {
 		if ords[r.Ord] {
-			t.Fatalf("ord duplicado %d tras re-acotar (FIFO corrupta): %+v", r.Ord, rows)
+			t.Fatalf("duplicate ord %d after recapping (corrupt FIFO): %+v", r.Ord, rows)
 		}
 		ords[r.Ord] = true
-		ordsList = append(ordsList, r.Ord)
+		ordList = append(ordList, r.Ord)
 		totalIn += r.InputTokens
 		totalOut += r.OutputTokens
 	}
-	t.Logf("B4 tras cargar/re-acotar: next_ord=%d, ords=%v (consolidado al final, sin duplicados)", meta.NextOrd, ordsList)
+	t.Logf("B4 after load/recap: next_ord=%d, ords=%v (consolidated at the end, without duplicates)", meta.NextOrd, ordList)
 	if totalIn != n*10 || totalOut != n*5 {
-		t.Fatalf("totales = %d/%d, want %d/%d (la re-acotación no pierde métricas)", totalIn, totalOut, n*10, n*5)
+		t.Fatalf("totals = %d/%d, want %d/%d (recapping does not lose metrics)", totalIn, totalOut, n*10, n*5)
 	}
 	last := rows[len(rows)-1]
 	if last.ID != ConsolidatedKey || last.Ord != n {
-		t.Fatalf("el consolidado no quedó al FINAL del FIFO con ord=%d: %+v", n, last)
+		t.Fatalf("consolidated entry did not remain at the END of the FIFO with ord=%d: %+v", n, last)
 	}
-	// El orden en memoria no conserva ids evictados (el frente 0..7 salió).
-	for _, id := range d.order[fuente] {
+	// The in-memory order does not retain evicted ids (the 0..7 front left).
+	for _, id := range d.order[source] {
 		if id == "__consolidated__" {
 			continue
 		}
@@ -330,111 +332,113 @@ func TestDedupCargarReacotaNextOrdSinDuplicar(t *testing.T) {
 			}
 		}
 		if ord < 8 {
-			t.Fatalf("id evictado %s (ord %d) sigue en el orden de la cache: %v", id, ord, d.order[fuente])
+			t.Fatalf("evicted id %s (ord %d) remains in the cache order: %v", id, ord, d.order[source])
 		}
 	}
 }
 
-// TestDedupForgetLimpiaAlmacen: Forget (cableado al reset por file-id en el
-// daemon) borra filas Y fila-meta de la fuente y limpia la cache; la fuente
-// se reconstruye desde cero en la siguiente pasada.
-func TestDedupForgetLimpiaAlmacen(t *testing.T) {
+// TestDedupForgetClearsStore: Forget (wired to the daemon's file-id reset)
+// deletes the rows AND the source's metadata row and clears the cache; the
+// source is rebuilt from scratch on the next pass.
+func TestDedupForgetClearsStore(t *testing.T) {
 	dir := t.TempDir()
 	s, d := newDedup(t, dir, 512, 0)
-	const fuente = "f1"
+	const source = "f1"
 	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{
-		fuente: mkState(fuente, "m", 3),
+		source: mkState(source, "m", 3),
 	}}, nil)
-	if _, _, ok, err := s.LoadDedupSource(fuente); err != nil || !ok {
-		t.Fatalf("estado previo al Forget: ok=%v err=%v", ok, err)
+	if _, _, ok, err := s.LoadDedupSource(source); err != nil || !ok {
+		t.Fatalf("state before Forget: ok=%v err=%v", ok, err)
 	}
-	d.Forget(fuente)
-	if _, _, ok, err := s.LoadDedupSource(fuente); err != nil || ok {
-		t.Fatalf("la fuente sobrevivió al Forget: ok=%v err=%v", ok, err)
+	d.Forget(source)
+	if _, _, ok, err := s.LoadDedupSource(source); err != nil || ok {
+		t.Fatalf("source survived Forget: ok=%v err=%v", ok, err)
 	}
 	if n, err := s.CountDedupRows(context.Background()); err != nil || n != 0 {
-		t.Fatalf("dedup_state tras Forget = %d (err %v), want 0", n, err)
+		t.Fatalf("dedup_state after Forget = %d (err %v), want 0", n, err)
 	}
-	if st, _ := d.State(fuente); st != nil {
-		t.Fatalf("la cache sobrevivió al Forget: %+v", st)
+	if st, _ := d.State(source); st != nil {
+		t.Fatalf("cache survived Forget: %+v", st)
 	}
 }
 
-// TestDedupForgetPurgarLoteConsolidacion cubre el hueco de la re-revisión:
-// `cargar` encola un lote de consolidación cuando la fuente persistida excede
-// el cap. Si el file-id cambia en el MISMO ciclo, `Forget` + re-parse deben
-// descartar ESE lote: el flush siguiente escribiría el __consolidated__ del
-// archivo VIEJO + su meta en la misma tx que la dif fresca; como prior == nil
-// no hay deletes y el acumulado viejo sobreviviría en el archivo nuevo.
-func TestDedupForgetPurgarLoteConsolidacion(t *testing.T) {
+// TestDedupForgetPurgesConsolidationBatch covers the re-review gap: `load`
+// queued a consolidation batch when the persisted source exceeded the cap.
+// If the file-id changes in the SAME cycle, `Forget` + reparse must discard
+// THAT batch: the next flush would write the OLD file's __consolidated__ +
+// its metadata in the same transaction as the fresh diff; because prior ==
+// nil there are no deletes and the old cumulative value survives in the new
+// file.
+func TestDedupForgetPurgesConsolidationBatch(t *testing.T) {
 	dir := t.TempDir()
-	s, d := newDedup(t, dir, 4, 0) // cap 4: 10 filas persistidas → cargar consolida
-	const fuente = "f1"
+	s, d := newDedup(t, dir, 4, 0) // cap 4: 10 persisted rows → load consolidates
+	const source = "f1"
 	lot := store.DedupLot{Meta: store.DedupSourceRow{
-		Fuente: fuente, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 10, UpdatedAt: 3000,
+		Source: source, FirstSeenMS: 1000, LastSeenMS: 2000, NextOrd: 10, UpdatedAt: 3000,
 	}}
 	for i := 0; i < 10; i++ {
 		lot.Upserts = append(lot.Upserts, store.DedupUsageRow{
-			Fuente: fuente, ID: fmt.Sprintf("old_%02d", i),
+			Source: source, ID: fmt.Sprintf("old_%02d", i),
 			InputTokens: 10, OutputTokens: 5, Ord: int64(i),
 		})
 	}
 	if err := s.WriteDedupSources([]store.DedupLot{lot}); err != nil {
 		t.Fatal(err)
 	}
-	// cargar re-acota (10 → 3) y ENCOLA el lote del archivo viejo
-	// (__consolidated__ = 80/40 de los 8 evictados).
-	if st, _ := d.State(fuente); st == nil {
-		t.Fatal("el estado antiguo no se cargó")
+	// load recaps (10 → 3) and QUEUES the old file's batch
+	// (__consolidated__ = 80/40 from the 8 evicted ids).
+	if st, _ := d.State(source); st == nil {
+		t.Fatal("old state was not loaded")
 	}
 	if len(d.directLots) != 1 {
-		t.Fatalf("cargar no encoló el lote de consolidación: %d lotes", len(d.directLots))
+		t.Fatalf("load did not queue the consolidation batch: %d batches", len(d.directLots))
 	}
-	// El file-id cambia: el wiring olvida la fuente ANTES del flush del Ingest.
-	d.Forget(fuente)
+	// The file-id changes: the wiring forgets the source BEFORE the Ingest
+	// flush.
+	d.Forget(source)
 	if len(d.directLots) != 0 {
-		t.Errorf("Forget dejó %d lote(s) pendientes de la fuente olvidada: %+v", len(d.directLots), d.directLots)
+		t.Errorf("Forget left %d batch(es) pending for the forgotten source: %+v", len(d.directLots), d.directLots)
 	}
-	// Re-parse del archivo NUEVO: 3 ids con 10/5 cada uno (30/15).
+	// Reparse the NEW file: 3 ids with 10/5 each (30/15).
 	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{
-		fuente: mkState(fuente, "new", 3),
+		source: mkState(source, "new", 3),
 	}}, nil)
 	if err := d.Save(); err != nil {
 		t.Fatal(err)
 	}
-	_, rows, ok, err := s.LoadDedupSource(fuente)
+	_, rows, ok, err := s.LoadDedupSource(source)
 	if err != nil || !ok {
-		t.Fatalf("estado del archivo nuevo: ok=%v err=%v", ok, err)
+		t.Fatalf("new file state: ok=%v err=%v", ok, err)
 	}
 	var totalIn, totalOut int64
 	for _, r := range rows {
 		if r.ID == ConsolidatedKey {
-			t.Fatalf("reapareció el __consolidated__ del archivo viejo: %+v", rows)
+			t.Fatalf("the old file's __consolidated__ reappeared: %+v", rows)
 		}
 		totalIn += r.InputTokens
 		totalOut += r.OutputTokens
 	}
-	// Solo el archivo nuevo. Sin el fix serían 110/55: el consolidado de
-	// 80/40 del archivo viejo sobrevive y se suma a los 30/15 nuevos.
+	// Only the new file. Without the fix the totals would be 110/55: the old
+	// file's 80/40 consolidated value survives and is added to the new 30/15.
 	if totalIn != 30 || totalOut != 15 {
-		t.Fatalf("totales = %d/%d, want 30/15 (solo el archivo nuevo; 110/55 = fuga del viejo)", totalIn, totalOut)
+		t.Fatalf("totals = %d/%d, want 30/15 (only the new file; 110/55 = old-value leak)", totalIn, totalOut)
 	}
 }
 
-// TestEstadoDedupPersisteSinCWD: el estado NO lleva el CWD en claro en el
-// almacén por filas (§6.2: "viaja solo por redact") — la tabla no tiene ni
-// siquiera columna para él — y se recarga funcional (el daemon re-inyecta
-// el CWD de memoria vía cwdCache; tras reinicio lo restaura la próxima
-// línea con cwd).
-func TestEstadoDedupPersisteSinCWD(t *testing.T) {
+// TestDedupStatePersistsWithoutCWD: the state does NOT carry the cleartext
+// CWD in the BY-ROW store (§6.2: "it travels only through redaction") — the
+// table has no column for it — and it reloads functionally (the daemon
+// reinjects the in-memory CWD through cwdCache; after a restart the next line
+// with a cwd restores it).
+func TestDedupStatePersistsWithoutCWD(t *testing.T) {
 	dir := t.TempDir()
 	s, d := newDedup(t, dir, 512, 0)
 	st := &parse.JSONLSourceState{
 		Fuente: "f1", Usage: map[string]parse.JSONLUsage{"msg_1": {InputTokens: 10}},
-		CWD: "C:/Users/dev/CLIENTES/acme-corp", // jamás en el almacén
+		CWD: "C:/Users/dev/CLIENTES/acme-corp", // never in the store
 	}
 	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{"f1": st}}, nil)
-	// Barrido de la tabla nueva: el CWD en claro NO está en NINGUNA fila.
+	// Sweep the new table: the cleartext CWD is in NO row.
 	for _, table := range []string{"dedup_sources", "dedup_state"} {
 		rows, err := s.DB().Query(`SELECT * FROM ` + table)
 		if err != nil {
@@ -452,21 +456,21 @@ func TestEstadoDedupPersisteSinCWD(t *testing.T) {
 			}
 			for i, v := range vals {
 				if b, ok := v.([]byte); ok && contains(string(b), "acme-corp") {
-					t.Fatalf("CWD en claro en %s (columna %s, §6.2): %s", table, cols[i], b)
+					t.Fatalf("cleartext CWD in %s (column %s, §6.2): %s", table, cols[i], b)
 				}
 			}
 		}
 		rows.Close()
 	}
-	// Recarga (reinicio simulado): el estado vuelve sin CWD; el daemon lo
-	// re-inyecta de memoria vía cwdCache.
+	// Reload (simulated restart): the state returns without the CWD; the
+	// daemon reinjects it from memory through cwdCache.
 	d2 := NewDedupStateStore(storeOf(t, dir), "", 512, 0)
 	loaded, cwd := d2.State("f1")
 	if loaded == nil || len(loaded.Usage) != 1 {
-		t.Fatalf("estado recargado: %+v", loaded)
+		t.Fatalf("reloaded state: %+v", loaded)
 	}
 	if cwd != "" {
-		t.Fatalf("CWD no debió persistirse: %q (tras reinicio se restaura con la próxima línea cwd)", cwd)
+		t.Fatalf("the CWD must not have persisted: %q (after a restart it is restored with the next cwd line)", cwd)
 	}
 }
 
@@ -489,138 +493,140 @@ func keysOf(m map[string]parse.JSONLUsage) []string {
 	return out
 }
 
-// TestDedupFIFOEvictaViejos: el cap sale por el FRENTE del orden — las
-// pasadas VIEJAS se consolidan antes que la pasada reciente (los ids de la
-// última pasada son los que pueden seguir deduplicando un turno repartido
-// entre dos pasadas, H1). El test simula el flujo REAL del parser: pasada 1
-// (12 turnos) → el estado consolidado vuelve como prior del parser → pasada
-// 2 (4 turnos nuevos, fusión último-valor-gana) → Ingest.
-func TestDedupFIFOEvictaViejos(t *testing.T) {
+// TestDedupFIFOEvictsOldest: the cap exits through the FRONT of the order —
+// OLD passes are consolidated before the recent pass (the ids from the latest
+// pass are the ones that can continue deduplicating a turn split across two
+// passes, H1). The test simulates the parser's REAL flow: pass 1 (12 turns)
+// → the consolidated state returns as the parser's prior → pass 2 (4 new
+// turns, last-value-wins merge) → Ingest.
+func TestDedupFIFOEvictsOldest(t *testing.T) {
 	_, d := newDedup(t, t.TempDir(), 8, 0)
 	f1 := "f1"
 
-	// Pasada 1: 12 turnos en la fuente.
+	// Pass 1: 12 turns in the source.
 	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{
 		f1: mkState(f1, "old", 12),
 	}}, nil)
 
-	// Fusión del parser (mergeStates, H1): prior consolidado + 4 turnos
-	// nuevos — último valor gana por id.
+	// Parser merge (mergeStates, H1): consolidated prior + 4 new turns —
+	// last value wins by id.
 	prior, _ := d.State(f1)
-	fusion := mkState(f1, "new", 4)
+	merged := mkState(f1, "new", 4)
 	for id, u := range prior.Usage {
-		fusion.Usage[id] = u // el prior vive dentro del estado fusionado
+		merged.Usage[id] = u // the prior lives inside the merged state
 	}
-	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f1: fusion}}, nil)
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f1: merged}}, nil)
 
 	st, _ := d.State(f1)
 	if len(st.Usage) > 8 {
-		t.Fatalf("usage = %d entradas, want ≤ cap 8 (el cap SIEMPRE se cumple)", len(st.Usage))
+		t.Fatalf("usage = %d entries, want ≤ cap 8 (the cap is ALWAYS satisfied)", len(st.Usage))
 	}
-	// Todos los ids de la pasada vieja quedaron consolidados (el frente del
-	// FIFO sale primero).
+	// Every id from the old pass was consolidated (the FIFO front exits
+	// first).
 	for id := range mkState(f1, "old", 12).Usage {
 		if _, ok := st.Usage[id]; ok {
-			t.Fatalf("id viejo %s sobrevivió (el cap consolida las pasadas viejas primero)", id)
+			t.Fatalf("old id %s survived (the cap consolidates old passes first)", id)
 		}
 	}
-	// Totales EXACTOS: 16 turnos × 10/5 (la consolidación es asociativa).
+	// EXACT totals: 16 turns × 10/5 (consolidation is associative).
 	total := parse.JSONLUsage{}
 	for _, u := range st.Usage {
 		total = total.Add(u)
 	}
 	if total.InputTokens != 160 || total.OutputTokens != 80 {
-		t.Fatalf("totales = %+v, want 160/80 (exactos pese al cap)", total)
+		t.Fatalf("totals = %+v, want 160/80 (exact despite the cap)", total)
 	}
 	if _, ok := st.Usage[ConsolidatedKey]; !ok {
-		t.Fatal("falta la entrada consolidada (los evictados se SUMAN, no desaparecen)")
+		t.Fatal("missing consolidated entry (evicted entries are SUMMED, not lost)")
 	}
 }
 
-// TestCapGlobalDelEstadoDedup: el cap GLOBAL a escala Store (v1.5 §9.4) —
-// bajo presión, las fuentes menos recientemente activas se consolidan hasta
-// su ventana caliente; el total queda acotado y los totales por fuente
-// siguen EXACTOS (la suma asociativa de __consolidated__ es el invariante).
-func TestCapGlobalDelEstadoDedup(t *testing.T) {
-	_, d := newDedup(t, t.TempDir(), 512, 24) // cap por fuente 512, GLOBAL 24
-	const fuentes = 10
-	const turnos = 100
-	for i := 0; i < fuentes; i++ {
+// TestGlobalDedupStateCap: the GLOBAL cap at Store scale (v1.5 §9.4) —
+// under pressure, the least recently active sources are consolidated down to
+// their hot window; the total is bounded and the per-source totals remain
+// EXACT (the associative sum of __consolidated__ is the invariant).
+func TestGlobalDedupStateCap(t *testing.T) {
+	_, d := newDedup(t, t.TempDir(), 512, 24) // per-source cap 512, GLOBAL 24
+	const sources = 10
+	const turns = 100
+	for i := 0; i < sources; i++ {
 		f := fmt.Sprintf("hash/f%02d.jsonl", i)
-		st := mkState(f, "t", turnos)
-		st.LastSeenMS = int64(1000 + i) // actividad distinta por fuente
+		st := mkState(f, "t", turns)
+		st.LastSeenMS = int64(1000 + i) // distinct activity per source
 		d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f: st}}, nil)
 	}
-	// Total acotado (enforceTotalCap) — con floor barrido hasta el mínimo.
+	// Bounded total (enforceTotalCap) — with the floor swept down to the
+	// minimum.
 	total := 0
 	for _, st := range d.states {
 		total += len(st.Usage)
 	}
 	if total > 24 {
-		t.Fatalf("total de entradas = %d, want ≤ cap global 24 (escala Store acotada)", total)
+		t.Fatalf("total entries = %d, want ≤ global cap 24 (bounded at Store scale)", total)
 	}
-	// Totales EXACTOS por fuente: la consolidación es asociativa, nada se
-	// pierde (invariante del golden de totales).
-	for fuente, st := range d.states {
+	// EXACT totals per source: consolidation is associative, nothing is lost
+	// (the golden totals invariant).
+	for source, st := range d.states {
 		var acc parse.JSONLUsage
 		for _, u := range st.Usage {
 			acc = acc.Add(u)
 		}
-		if acc.InputTokens != turnos*10 || acc.OutputTokens != turnos*5 {
-			t.Fatalf("totales de %s = %+v, want %d/%d (el cap global NO pierde métricas)",
-				fuente, acc, turnos*10, turnos*5)
+		if acc.InputTokens != turns*10 || acc.OutputTokens != turns*5 {
+			t.Fatalf("totals for %s = %+v, want %d/%d (the global cap does NOT lose metrics)",
+				source, acc, turns*10, turns*5)
 		}
 		if _, ok := st.Usage[ConsolidatedKey]; !ok {
-			t.Fatalf("fuente %s sin entrada consolidada", fuente)
+			t.Fatalf("source %s has no consolidated entry", source)
 		}
 	}
 }
 
-// TestDedupTouchedSobreviveAlCap: los ids con VALOR CAMBIADO en la última
-// pasada van al final del FIFO — un turno abierto repartido entre pasadas
-// (último valor gana, H1) no puede ser evictado por ids nuevos más viejos.
-func TestDedupTouchedSobreviveAlCap(t *testing.T) {
+// TestDedupTouchedSurvivesCap: ids whose value CHANGED in the latest pass go
+// to the end of the FIFO — an open turn split across passes (last value wins,
+// H1) cannot be evicted by newer ids.
+func TestDedupTouchedSurvivesCap(t *testing.T) {
 	_, d := newDedup(t, t.TempDir(), 8, 0)
 	f1 := "f1"
-	// Pasada 1: 8 turnos (cap 8: sin consolidación).
+	// Pass 1: 8 turns (cap 8: no consolidation).
 	st1 := mkState(f1, "a", 8)
 	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f1: st1}}, nil)
-	// Pasada 2: el id abierto a000 CAMBIA de valor (mismo turno, línea
-	// final del usage) + 4 turnos nuevos → 12 entradas > cap 8.
+	// Pass 2: the open id a000 CHANGES value (same turn, final usage line) +
+	// 4 new turns → 12 entries > cap 8.
 	prior, _ := d.State(f1)
-	fusion := mkState(f1, "n", 4)
+	merged := mkState(f1, "n", 4)
 	for id, u := range prior.Usage {
-		fusion.Usage[id] = u
+		merged.Usage[id] = u
 	}
-	fusion.Usage["a_000"] = parse.JSONLUsage{InputTokens: 999, OutputTokens: 1} // tocado
-	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f1: fusion}}, nil)
+	// Touched.
+	merged.Usage["a_000"] = parse.JSONLUsage{InputTokens: 999, OutputTokens: 1}
+	d.Ingest(&parse.JSONLScanResult{States: map[string]*parse.JSONLSourceState{f1: merged}}, nil)
 	st, _ := d.State(f1)
 	if len(st.Usage) > 8 {
 		t.Fatalf("usage = %d, want ≤ 8", len(st.Usage))
 	}
 	u, ok := st.Usage["a_000"]
 	if !ok {
-		t.Fatal("id tocado evictado (la ventana caliente debe cubrir el turno abierto)")
+		t.Fatal("touched id was evicted (the hot window must cover the open turn)")
 	}
 	if u.InputTokens != 999 {
-		t.Fatalf("valor del id tocado = %+v, want 999/1 (último valor gana)", u)
+		t.Fatalf("touched id value = %+v, want 999/1 (last value wins)", u)
 	}
-	// Totales EXACTOS: consolidados a_001..a_007 + n_000 (8×(10,5)) +
-	// supervivientes a_000(999,1) + n_001..n_003 (3×(10,5)).
+	// EXACT totals: consolidated a_001..a_007 + n_000 (8×(10,5)) +
+	// surviving a_000(999,1) + n_001..n_003 (3×(10,5)).
 	var acc parse.JSONLUsage
 	for _, v := range st.Usage {
 		acc = acc.Add(v)
 	}
 	if acc.InputTokens != 8*10+999+3*10 || acc.OutputTokens != 8*5+1+3*5 {
-		t.Fatalf("totales = %+v (exactos pese al cap + touched)", acc)
+		t.Fatalf("totals = %+v (exact despite the cap + touched)", acc)
 	}
 }
 
-// TestDedupMigracionLegadoAOrthoFilas: el parser_state.json v2 legado se
-// MIGRA a las filas del buffer en el primer arranque del daemon (una tx
-// atómica) y el archivo se RETIRA — nada se pierde (totales exactos por
-// fuente, orden FIFO reconstruido) y una segunda Load no re-importa.
-func TestDedupMigracionLegadoAFilas(t *testing.T) {
+// TestDedupLegacyMigrationToRows: the legacy v2 parser_state.json is
+// MIGRATED to the buffer rows on the daemon's first startup (one atomic
+// transaction) and the file is RETIRED — nothing is lost (exact totals per
+// source, reconstructed FIFO order) and a second Load does not reimport.
+func TestDedupLegacyMigrationToRows(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "parser_state.json")
 	v2 := `{"version":2,"sources":{` +
@@ -631,56 +637,56 @@ func TestDedupMigracionLegadoAFilas(t *testing.T) {
 	}
 	s, d := newDedup(t, dir, 512, 32768)
 	d.legacy = path
-	descartado, err := d.Load()
+	discarded, err := d.Load()
 	if err != nil {
-		t.Fatalf("migración: %v", err)
+		t.Fatalf("migration: %v", err)
 	}
-	if descartado {
-		t.Fatal("un v2 válido no se descarta: se migra")
+	if discarded {
+		t.Fatal("a valid v2 must not be discarded: it is migrated")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("el archivo legado NO se retiró tras la migración (stat err=%v)", err)
+		t.Fatalf("the legacy file was NOT retired after migration (stat err=%v)", err)
 	}
-	// Las filas están: totales EXACTOS y orden FIFO reconstruido.
+	// The rows exist: EXACT totals and reconstructed FIFO order.
 	st1, _ := d.State("f1")
 	if st1 == nil {
-		t.Fatal("f1 no migrada")
+		t.Fatal("f1 was not migrated")
 	}
-	if got := totalesDe(st1); got.InputTokens != 17 || got.OutputTokens != 4 {
-		t.Fatalf("totales migrados de f1 = %+v, want 17/4 (nada se pierde en la migración)", got)
+	if got := totalsOf(st1); got.InputTokens != 17 || got.OutputTokens != 4 {
+		t.Fatalf("migrated totals for f1 = %+v, want 17/4 (nothing is lost during migration)", got)
 	}
 	if len(d.order["f1"]) != 2 || d.order["f1"][0] != "msg_1" || d.order["f1"][1] != "msg_2" {
-		t.Fatalf("orden FIFO migrado = %v, want [msg_1 msg_2]", d.order["f1"])
+		t.Fatalf("migrated FIFO order = %v, want [msg_1 msg_2]", d.order["f1"])
 	}
 	if len(st1.SpawnedAgents) != 1 {
-		t.Fatalf("spawned migrado perdido: %+v", st1.SpawnedAgents)
+		t.Fatalf("migrated spawned entry was lost: %+v", st1.SpawnedAgents)
 	}
 	st2, _ := d.State("f2")
 	if st2 == nil || st2.Usage["msg_3"].InputTokens != 99 {
-		t.Fatalf("f2 no migrada: %+v", st2)
+		t.Fatalf("f2 was not migrated: %+v", st2)
 	}
-	// Una segunda Load (archivo ya retirado): no re-importa, no borra.
+	// A second Load (file already retired): it does not reimport or delete.
 	d2 := NewDedupStateStore(storeOf(t, dir), path, 512, 32768)
-	if desc, err := d2.Load(); err != nil || desc {
-		t.Fatalf("Load sin legado: (%v, %v)", desc, err)
+	if discarded, err := d2.Load(); err != nil || discarded {
+		t.Fatalf("Load without legacy file: (%v, %v)", discarded, err)
 	}
 	st2b, _ := d2.State("f2")
 	if st2b == nil || st2b.Usage["msg_3"].InputTokens != 99 {
-		t.Fatalf("segunda Load tocó las filas: %+v", st2b)
+		t.Fatalf("second Load modified the rows: %+v", st2b)
 	}
 	var n int
 	if err := s.DB().QueryRow(`SELECT count(*) FROM dedup_state`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 3 {
-		t.Fatalf("dedup_state = %d filas, want 3 (sin re-importación ni duplicados)", n)
+		t.Fatalf("dedup_state = %d rows, want 3 (without reimport or duplicates)", n)
 	}
 }
 
-// TestDedupMigracionV1Descarta: el formato v1 (claves rel del parser,
-// defecto del paso 4 — no recuperable) se DESCARTA al cargar y el archivo
-// se retira (ya no hay Save que lo reescriba: el almacén es el buffer).
-func TestDedupMigracionV1Descarta(t *testing.T) {
+// TestDedupLegacyV1MigrationDiscarded: the v1 format (parser-relative keys,
+// a step 4 defect — not recoverable) is DISCARDED on load and the file is
+// retired (there is no Save that rewrites it: the store is the buffer).
+func TestDedupLegacyV1MigrationDiscarded(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "parser_state.json")
 	v1 := `{"version":1,"sources":{"f1":{"state":{"fuente":"f1","usage":{"msg_1":{"input_tokens":10}},"tool_calls":0},"order":["msg_1"]}}}`
@@ -689,25 +695,25 @@ func TestDedupMigracionV1Descarta(t *testing.T) {
 	}
 	_, d := newDedup(t, dir, 512, 32768)
 	d.legacy = path
-	descartado, err := d.Load()
+	discarded, err := d.Load()
 	if err != nil {
-		t.Fatalf("v1 legible sin error: %v", err)
+		t.Fatalf("readable v1 without error: %v", err)
 	}
-	if !descartado {
-		t.Fatal("Load no reportó el descarte de v1 (el daemon debe loguearlo, WARN)")
+	if !discarded {
+		t.Fatal("Load did not report the v1 discard (the daemon must log it, WARN)")
 	}
 	if d.Len() != 0 {
-		t.Fatalf("v1 debió descartarse: quedaron %d fuentes", d.Len())
+		t.Fatalf("v1 should have been discarded: %d sources remain", d.Len())
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("el archivo v1 NO se retiró (stat err=%v)", err)
+		t.Fatalf("the v1 file was NOT retired (stat err=%v)", err)
 	}
 }
 
-// TestDedupMigracionCorruptaConservaArchivo: un JSON ilegible se CONSERVA
-// (fallback de resolución) y el error se reporta en cada arranque; el
-// estado se reconstruye desde los cursores.
-func TestDedupMigracionCorruptaConservaArchivo(t *testing.T) {
+// TestDedupCorruptLegacyMigrationPreservesFile: an unreadable JSON file is
+// PRESERVED (resolution fallback) and the error is reported on every startup;
+// the state is reconstructed from the cursors.
+func TestDedupCorruptLegacyMigrationPreservesFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "parser_state.json")
 	if err := os.WriteFile(path, []byte(`{"version":2,"sources":`), 0o600); err != nil {
@@ -716,9 +722,9 @@ func TestDedupMigracionCorruptaConservaArchivo(t *testing.T) {
 	_, d := newDedup(t, dir, 512, 32768)
 	d.legacy = path
 	if _, err := d.Load(); err == nil {
-		t.Fatal("un JSON corrupto debe reportar error (reconstrucción desde cursores)")
+		t.Fatal("a corrupt JSON file must report an error (reconstruction from cursors)")
 	}
 	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("el archivo corrupto se retiró — debía conservarse: %v", err)
+		t.Fatalf("the corrupt file was retired — it should have been preserved: %v", err)
 	}
 }

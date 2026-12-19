@@ -1,10 +1,10 @@
 package cli
 
-// Plantillas y helpers PUROS del arranque automático por usuario (§1.4):
-// unidad `systemd --user` (Linux), LaunchAgent plist (macOS) y líneas de PATH
-// en el rc del shell (POSIX). Sin build tag: los golden tests corren en las
-// tres plataformas (la EJECUCIÓN real de systemctl/launchctl queda en los
-// archivos por-plataforma y se verifica por CI — [A VERIFICAR por CI]).
+// PURE templates and helpers for the per-user autostart (§1.4):
+// `systemd --user` unit (Linux), LaunchAgent plist (macOS) and PATH lines
+// in the shell's rc (POSIX). No build tag: the golden tests run on the
+// three platforms (the real EXECUTION of systemctl/launchctl lives in the
+// per-platform files and is verified by CI — [TO BE VERIFIED by CI]).
 
 import (
 	"fmt"
@@ -13,17 +13,17 @@ import (
 	"strings"
 )
 
-// systemdUnitContent genera la unidad systemd --user (plantilla del README):
-// ExecStart con %h (home del USUARIO al cargar la unidad) cuando el binario
-// vive bajo home, ruta literal si no. Restart=on-failure + RestartSec
-// (Encargo 6, req 4: SUPERVISIÓN — si el daemon muere de forma abrupta,
-// systemd lo relanza: hasta 3 reintentos, 5 s entre intentos; el
-// RestartSec evita el bucle cerrado en 100 ms default) + WantedBy
-// default.target (sesión del usuario, jamás del sistema).
+// systemdUnitContent generates the systemd --user unit (the README's
+// template): ExecStart with %h (the USER's home when the unit is loaded)
+// when the binary lives under home, literal path otherwise.
+// Restart=on-failure + RestartSec (Task 6, req 4: SUPERVISION — if the
+// daemon dies abruptly, systemd relaunches it: up to 3 retries, 5 s between
+// attempts; RestartSec avoids the closed loop in the 100 ms default) +
+// WantedBy default.target (the USER's session, never the system's).
 func systemdUnitContent(exe, home string) string {
 	ref := exeRefForUnit(exe, home)
 	return fmt.Sprintf(`[Unit]
-Description=Observador local de agentes de IA (scout)
+Description=Local observer for AI agents (scout)
 
 [Service]
 ExecStart=%s watch
@@ -35,8 +35,8 @@ WantedBy=default.target
 `, ref)
 }
 
-// exeRefForUnit: si exe cuelga de home → "%h/<rel>" con slashes POSIX; si no,
-// la ruta literal.
+// exeRefForUnit: if exe hangs off home → "%h/<rel>" with POSIX slashes;
+// otherwise the literal path.
 func exeRefForUnit(exe, home string) string {
 	if home == "" {
 		return exe
@@ -48,15 +48,15 @@ func exeRefForUnit(exe, home string) string {
 	return "%h/" + filepath.ToSlash(rel)
 }
 
-// launchdPlistContent genera el LaunchAgent (esqueleto del README; Label
-// com.scout — el plist vive en ~/Library/LaunchAgents/com.scout.plist).
-// Encargo 6 (req 4, semántica verificada y AJUSTADA): el scaffold llevaba
-// KeepAlive=<true/> — ESO repite el job SIEMPRE (incluso tras una salida
-// LIMPIA: shutdown por SIGTERM), que no es reinicio al fallar. La semántica
-// correcta es KeepAlive={SuccessfulExit=false}: launchd relanza el daemon
-// SOLO si terminó con exit ≠ 0 (crash, pánico → exit 70) — una salida
-// limpia (SIGTERM/uninstall) NO se repite. RunAtLoad se conserva (arranque
-// al iniciar la sesión).
+// launchdPlistContent generates the LaunchAgent (the README's skeleton;
+// Label com.scout — the plist lives in ~/Library/LaunchAgents/com.scout.plist).
+// Task 6 (req 4, verified and ADJUSTED semantics): the scaffold had
+// KeepAlive=<true/> — THAT repeats the job ALWAYS (even after a CLEAN
+// exit: shutdown via SIGTERM), which is not restart-on-failure. The correct
+// semantics is KeepAlive={SuccessfulExit=false}: launchd relaunches the daemon
+// ONLY if it exited with ≠ 0 (crash, panic → exit 70) — a clean exit
+// (SIGTERM/uninstall) is NOT repeated. RunAtLoad is kept (start on session
+// login).
 func launchdPlistContent(exe string) string {
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -78,36 +78,36 @@ func launchdPlistContent(exe string) string {
 `
 }
 
-// xmlEscape escapa los cinco caracteres XML básicos (rutas con & o <).
+// xmlEscape escapes the five basic XML characters (paths with & or <).
 func xmlEscape(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
 	return r.Replace(s)
 }
 
-// ---------------------------------------------------------------- rc del shell (POSIX)
+// ---------------------------------------------------------------- shell rc (POSIX)
 
-// rcLineFor: la línea que `install` anota en el rc del shell (POSIX) para el
-// PATH del usuario. Lleva el directorio LITERAL y un marcador "# scout"
-// para que uninstall borre SOLO esa línea (jamás limpiar el rc entero).
+// rcLineFor: the line `install` writes into the shell's rc (POSIX) for the
+// user's PATH. It carries the LITERAL directory and a "# scout" marker so
+// uninstall deletes ONLY that line (never cleans the whole rc).
 func rcLineFor(dir string) string {
 	return fmt.Sprintf("export PATH=\"%s:$PATH\"  # scout (install)", dir)
 }
 
-// Marcador que acompaña TODA línea anotada por install (y solo ellas): el
-// borrado y la detección matchean por MARCADOR + dir, jamás por mera
-// contención del dir (una línea del usuario que mencione el dir — alias,
-// comentario, otro export PATH — JAMÁS matchea).
+// Marker accompanying EVERY line written by install (and only them): the
+// deletion and detection match on MARKER + dir, never on mere containment of
+// the dir (a user line mentioning the dir — alias, comment, another export
+// PATH — NEVER matches).
 const rcMarker = "# scout (install)"
 
-// rcLineAnnotated: ¿l es UNA línea anotada por install para dir? Debe llevar
-// el marcador Y el dir.
+// rcLineAnnotated: is l ONE line written by install for dir? It must carry
+// the marker AND the dir.
 func rcLineAnnotated(l, dir string) bool {
 	return strings.Contains(l, rcMarker) && strings.Contains(l, dir)
 }
 
-// rcHasDir: ¿hay alguna línea anotada por install (marcador + dir)? Una
-// línea del usuario que mencione el dir SIN el marcador no cuenta: install
-// la ignora y añade la suya (no la trata como ya anotada).
+// rcHasDir: is there any line written by install (marker + dir)? A user
+// line mentioning the dir WITHOUT the marker does not count: install
+// ignores it and adds its own (it does not treat it as already written).
 func rcHasDir(lines []string, dir string) bool {
 	for _, l := range lines {
 		if rcLineAnnotated(l, dir) {
@@ -117,9 +117,9 @@ func rcHasDir(lines []string, dir string) bool {
 	return false
 }
 
-// rcWithLine añade la línea del PATH si no está (devuelve el slice y si cambió).
-// Una SOLA línea con el dir + marcador "# scout": así uninstall la
-// encuentra y la revierte exacta (mutación-reversión).
+// rcWithLine adds the PATH line if it is not there (returns the slice and
+// whether it changed). A SINGLE line with the dir + "# scout" marker: that
+// way uninstall finds it and reverts it exactly (mutation-reversion).
 func rcWithLine(lines []string, dir string) ([]string, bool) {
 	if rcHasDir(lines, dir) {
 		return lines, false
@@ -130,10 +130,10 @@ func rcWithLine(lines []string, dir string) ([]string, bool) {
 	return out, true
 }
 
-// rcWithoutDir quita SOLO las líneas anotadas por install (marcador
-// "# scout (install)" + dir; jamás el resto del rc — una línea del
-// usuario que mencione el dir sin marcador no se borra jamás); devuelve el
-// slice resultante y si cambió.
+// rcWithoutDir removes ONLY the lines written by install (marker
+// "# scout (install)" + dir; never the rest of the rc — a user line
+// mentioning the dir without the marker is never deleted); returns the
+// resulting slice and whether it changed.
 func rcWithoutDir(lines []string, dir string) ([]string, bool) {
 	if !rcHasDir(lines, dir) {
 		return lines, false
@@ -148,7 +148,8 @@ func rcWithoutDir(lines []string, dir string) ([]string, bool) {
 	return out, true
 }
 
-// pathContainsDir: ¿el PATH de la sesión (separador del OS) ya contiene dir?
+// pathContainsDir: does the session's PATH (OS separator) already contain
+// dir?
 func pathContainsDir(pathEnv, dir string) bool {
 	for _, e := range strings.Split(pathEnv, string(os.PathListSeparator)) {
 		if samePathFold(e, dir) {

@@ -1,36 +1,38 @@
 package main
 
-// Generador de fixtures opencode REAL-shape (§9.1/§9.2 v1.5, §12 paso 3).
+// Generator of REAL-shape opencode fixtures (§9.1/§9.2 v1.5, §12 step 3).
 //
-// Procedencia: los SHAPES (DDL, columnas, cardinalidad aproximada, semántica
-// de doble mundo v1/v2, model JSON, epoch-ms) provienen del análisis READ-ONLY
-// del opencode.db REAL del host (opencode 2.4.3, ~/.local/share/opencode).
-// El CONTENIDO es 100 % sintético y anonimizado: slugs/títulos/directorios →
-// "<REDACTADO>"/sintéticos; jamás contenido de mensajes real; ids/tokens/
-// costos/timestamps son sintéticos pero con formato realista (son métricas).
+// Provenance: the SHAPES (DDL, columns, approximate cardinality, double
+// world v1/v2 semantics, model JSON, epoch-ms) come from the READ-ONLY
+// analysis of the REAL opencode.db on the host (opencode 2.4.3,
+// ~/.local/share/opencode). The CONTENT is 100 % synthetic and anonymized:
+// slugs/titles/directories → "<REDACTADO>"/synthetic; never real message
+// content; ids/tokens/costs/timestamps are synthetic but with realistic
+// format (they are metrics).
 //
-// El generador JAMÁS toca el árbol del harness: solo escribe en testdata.
+// The generator NEVER touches the harness tree: it only writes to testdata.
 //
-// Casos (§9.1/§9.2):
-//   bd-viva          BD viva WAL: datos SOLO en -wal (sin checkpoint jamás);
-//                    -shm presente → el lector ro debe verlos (O7/D2).
-//   doble-mundo      + tablas v1 CONGELADAS con los MISMOS ids ses_ (O3) →
-//                    test de regresión de no-duplicación (C4).
-//   harness-cerrado  -wal SIN -shm (G2): el lector readonly no puede abrir;
-//                    UNKNOWN source_unreadable + reintento diferido.
-//   schema-drift     session_v2 sin idle_outcome (crítica) ni
-//                    tokens_cache_write (opcional) → UNKNOWN schema_drift (C1).
-//   canario          secretos falsos sembrados en credential.value,
-//                    account.*_token, session_share.secret, kv (JSON grande),
-//                    content de mensajes/parts y el password de service.json
-//                    (C3 ampliado, §9.2) — nada puede sobrevivir al pipeline.
+// Cases (§9.1/§9.2):
+//   bd-viva          live WAL DB: data ONLY in -wal (never checkpointed);
+//                    -shm present → the ro reader must see it (O7/D2).
+//   doble-mundo      + FROZEN v1 tables with the SAME ses_ ids (O3) →
+//                    no-double-counting regression test (C4).
+//   harness-cerrado  -wal WITHOUT -shm (G2): the readonly reader cannot open;
+//                    UNKNOWN source_unreadable + deferred retry.
+//   schema-drift     session_v2 without idle_outcome (critical) nor
+//                    tokens_cache_write (optional) → UNKNOWN schema_drift (C1).
+//   canario          fake secrets planted in credential.value,
+//                    account.*_token, session_share.secret, kv (large JSON),
+//                    message/part content and service.json's password
+//                    (C3 extended, §9.2) — nothing can survive the pipeline.
 //
-// Ejecutar:  go run testdata/fixtures/opencode/gen/gen.go
+// Run:  go run testdata/fixtures/opencode/gen/gen.go
 //
-// Mecánica "BD viva sin checkpoint": la conexión escritora A escribe todo; se
-// abre una conexión B (que NUNCA se cierra) y A se cierra MIENTRAS B vive:
-// cerrar la ÚLTIMA conexión haría checkpoint y vaciaría el -wal (O7). El
-// proceso termina con B abierta (os.Exit) → los commits quedan SOLO en -wal.
+// "Live DB without checkpoint" mechanics: the writer connection A writes
+// everything; a connection B is opened (which NEVER closes) and A closes
+// WHILE B is alive: closing the LAST connection would checkpoint and empty
+// the -wal (O7). The process ends with B open (os.Exit) → commits stay ONLY
+// in -wal.
 
 import (
 	"context"
@@ -52,11 +54,11 @@ import (
 
 const (
 	fixtureVersion = "2.4.3"
-	// baseMs = 2026-12-01T00:00:00Z (época sintética determinista del fixture)
+	// baseMs = 2026-12-01T00:00:00Z (deterministic synthetic epoch of the fixture)
 	baseMs = int64(1764547200000)
-	// nowMs congelado de los golden tests = base + 2 h
+	// nowMs frozen for the golden tests = base + 2 h
 	nowMs = baseMs + 2*3600*1000
-	// stale_after del diseño aplicado en los golden (15 min, §7)
+	// design's stale_after applied in the goldens (15 min, §7)
 	staleAfterMs = int64(15 * 60 * 1000)
 )
 
@@ -67,8 +69,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "gen:", err)
 		os.Exit(1)
 	}
-	fmt.Println("fixtures generados en", outRoot)
-	os.Exit(0) // NUNCA defers de conexión: las vivas se quedan sin cerrar (sin checkpoint)
+	fmt.Println("fixtures generated in", outRoot)
+	os.Exit(0) // NEVER connection defers: the live ones stay open (no checkpoint)
 }
 
 func run() error {
@@ -83,7 +85,7 @@ func run() error {
 		return dir, nil
 	}
 
-	// --- bd-viva (base de los demás casos WAL) ---
+	// --- bd-viva (base of the other WAL cases) ---
 	bd, err := mk("bd-viva")
 	if err != nil {
 		return err
@@ -96,7 +98,7 @@ func run() error {
 	if err := seedWorld(aw, seedOpts{}, world); err != nil {
 		return err
 	}
-	_ = openKeeper(bd) // conexión viva: bloquea el checkpoint de última conexión
+	_ = openKeeper(bd) // live connection: blocks the last-connection checkpoint
 	if err := aw.Close(); err != nil {
 		return err
 	}
@@ -111,7 +113,7 @@ func run() error {
 		return err
 	}
 
-	// --- doble-mundo (v1 congelada + v2 viva; mismos ids, O3/C4) ---
+	// --- doble-mundo (frozen v1 + live v2; same ids, O3/C4) ---
 	dm, err := mk("doble-mundo")
 	if err != nil {
 		return err
@@ -134,7 +136,7 @@ func run() error {
 		return err
 	}
 
-	// --- harness-cerrado: copia .db + -wal SIN -shm (G2) ---
+	// --- harness-cerrado: .db + -wal copy WITHOUT -shm (G2) ---
 	hc, err := mk("harness-cerrado")
 	if err != nil {
 		return err
@@ -151,7 +153,7 @@ func run() error {
 		return err
 	}
 
-	// --- schema-drift (session_v2 sin columna crítica) ---
+	// --- schema-drift (session_v2 without a critical column) ---
 	sd, err := mk("schema-drift")
 	if err != nil {
 		return err
@@ -164,8 +166,8 @@ func run() error {
 	if err := seedDrift(aw3, driftWorld); err != nil {
 		return err
 	}
-	// Este fixture SÍ se cierra limpio (checkpoint permitido aquí: la prueba
-	// de BD viva la dan los otros casos; drift solo necesita el shape).
+	// This fixture DOES close cleanly (checkpoint allowed here: the live-DB
+	// test comes from the other cases; drift only needs the shape).
 	if err := aw3.Close(); err != nil {
 		return err
 	}
@@ -180,7 +182,7 @@ func run() error {
 		return err
 	}
 
-	// --- canario (C3 ampliado) ---
+	// --- canario (C3 extended) ---
 	cn, err := mk("canario")
 	if err != nil {
 		return err
@@ -208,7 +210,7 @@ func run() error {
 	return nil
 }
 
-// --- esquema (shapes REALES del host, O4/O5) ---
+// --- schema (REAL host shapes, O4/O5) ---
 
 var ddl = map[string]string{
 	`session_v2`: `CREATE TABLE session_v2 (
@@ -234,7 +236,7 @@ var ddl = map[string]string{
   icon_color TEXT, time_created INTEGER, time_updated INTEGER,
   time_initialized INTEGER, sandboxes TEXT, commands TEXT,
   icon_url_override TEXT, time_active INTEGER, time_archived INTEGER)`,
-	// Tablas v1 congeladas (O3) — shape real del host.
+	// Frozen v1 tables (O3) — real host shape.
 	`session`: `CREATE TABLE session (
   id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT,
   directory TEXT, title TEXT, version TEXT, share_url TEXT,
@@ -250,12 +252,12 @@ var ddl = map[string]string{
 	`part`: `CREATE TABLE part (
   id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT,
   time_created INTEGER, time_updated INTEGER, data TEXT)`,
-	// Marcadores de migración (O4: 4 sistemas) — migration + drizzle.
+	// Migration markers (O4: 4 systems) — migration + drizzle.
 	`migration`: `CREATE TABLE migration (id TEXT PRIMARY KEY, time_completed INTEGER)`,
 	`__drizzle_migrations`: `CREATE TABLE __drizzle_migrations (
   id INTEGER PRIMARY KEY, hash TEXT, created_at NUMERIC, name TEXT, applied_at TEXT)`,
-	// Deny dura (C3): tablas de secretos presentes en la BD real; el parser
-	// JAMÁS las lee; el canario siembra secretos en ellas.
+	// Hard deny (C3): secret tables present in the real DB; the parser NEVER
+	// reads them; the canary plants secrets in them.
 	`credential`: `CREATE TABLE credential (
   id TEXT PRIMARY KEY, integration_id TEXT, label TEXT, value TEXT,
   connector_id TEXT, method_id TEXT, active INTEGER, time_created INTEGER,
@@ -288,9 +290,9 @@ func openWriter(path string) (*sql.DB, error) {
 	if _, err := db.Exec(`PRAGMA journal_mode=wal`); err != nil {
 		return nil, err
 	}
-	// O7: los commits quedan SOLO en -wal — sin auto-checkpoint (el default
-	// de 1000 páginas checkpointearía en medio del seed y los datos migrarían
-	// al .db, rompiendo el caso "BD viva con datos SOLO en el WAL").
+	// O7: commits stay ONLY in -wal — no auto-checkpoint (the default of
+	// 1000 pages would checkpoint mid-seed and the data would migrate into
+	// the .db, breaking the "live DB with data ONLY in the WAL" case).
 	if _, err := db.Exec(`PRAGMA wal_autocheckpoint=0`); err != nil {
 		return nil, err
 	}
@@ -302,8 +304,8 @@ func openWriter(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// openKeeper abre una conexión que NUNCA se cierra: mientras exista, cerrar la
-// escritora no dispara el checkpoint de última conexión (O7).
+// openKeeper opens a connection that NEVER closes: while it exists, closing
+// the writer does not trigger the last-connection checkpoint (O7).
 func openKeeper(dir string) *sql.DB {
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "opencode.db"))+"?mode=ro")
 	if err != nil {
@@ -315,10 +317,10 @@ func openKeeper(dir string) *sql.DB {
 	return db
 }
 
-// openDriftWriter crea el fixture schema-drift con SU PROPIA session_v2
-// (sin idle_outcome crítica ni tokens_cache_write opcional) + las tablas de
-// serie; se cierra limpio (checkpoint permitido: la prueba WAL la dan los
-// otros casos).
+// openDriftWriter creates the schema-drift fixture with ITS OWN session_v2
+// (no critical idle_outcome nor optional tokens_cache_write) + the series
+// tables; it closes cleanly (checkpoint allowed: the WAL test comes from the
+// other cases).
 func openDriftWriter(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path))
 	if err != nil {
@@ -330,12 +332,12 @@ func openDriftWriter(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// --- mundo sintético (cardinalidad ≈ real: O5) ---
+// --- synthetic world (cardinality ≈ real: O5) ---
 
 type sesSpec struct {
 	id                                string
-	parent                            string // "" = raíz
-	scenario, agent, modelID, variant string // variant: [A VERIFICAR] ausente en algunas sesiones reales
+	parent                            string // "" = root
+	scenario, agent, modelID, variant string // variant: [TO VERIFY] absent in some real sessions
 	cost                              float64
 	tin, tout, treason, tcr, tcw      int64
 }
@@ -343,8 +345,8 @@ type sesSpec struct {
 var scenarios = []string{"running_fresh", "running_stalled", "failed_recent",
 	"succeeded_old", "activity_fresh", "historical", "historical_succeeded"}
 
-// expectedState es la derivación E1 ESPERADA por escenario (derivada del
-// diseño §2.2, independiente del parser: el golden test es el árbitro).
+// expectedState is the E1 derivation EXPECTED per scenario (derived from
+// design §2.2, independent of the parser: the golden test is the arbiter).
 var expectedState = map[string][2]string{
 	"running_fresh":        {"OK", "turno_en_curso"},
 	"running_stalled":      {"WARNING", "running_sin_avance"},
@@ -355,8 +357,8 @@ var expectedState = map[string][2]string{
 	"historical_succeeded": {"OK", "turno_succeeded"},
 }
 
-// scenarioTimes da los offsets (updated, busy, idle) respecto de nowMs y el
-// idle_outcome por escenario.
+// scenarioTimes gives the offsets (updated, busy, idle) relative to nowMs
+// and the idle_outcome per scenario.
 func scenarioTimes(sc string) (upd, busy, idle int64, outcome string) {
 	switch sc {
 	case "running_fresh":
@@ -374,7 +376,7 @@ func scenarioTimes(sc string) (upd, busy, idle int64, outcome string) {
 	case "historical_succeeded":
 		return -26 * 3600 * 1000, -26 * 3600 * 1000, -26 * 3600 * 1000, "succeeded"
 	}
-	panic("escenario desconocido: " + sc)
+	panic("unknown scenario: " + sc)
 }
 
 func sesID(i int) string {
@@ -385,8 +387,8 @@ func msgID(s, k int) string {
 	return fmt.Sprintf("msg_fx%02d%06d%s", s, k, strings.Repeat("q", 4))
 }
 
-// buildWorld construye las 58 sesiones (13 raíces + 45 hijos) con escenarios
-// deterministas — es la ÚNICA fuente de verdad del expected.
+// buildWorld builds the 58 sessions (13 roots + 45 children) with
+// deterministic scenarios — it is the ONLY source of truth for the expected.
 func buildWorld() []sesSpec {
 	var out []sesSpec
 	agents := []string{"manager", "architect", "general", "reviewer", "planner", "developer"}
@@ -394,17 +396,17 @@ func buildWorld() []sesSpec {
 		sc := scenarios[(i-1)%len(scenarios)]
 		variant := "default"
 		if i == 7 {
-			variant = "" // real: algunas sesiones no llevan variant ([A VERIFICAR])
+			variant = "" // real: some sessions carry no variant ([TO VERIFY])
 		}
 		out = append(out, sesSpec{
 			id: sesID(i), scenario: sc, agent: agents[i%len(agents)],
 			modelID: "glm-5.3-flash", variant: variant,
-			cost: 0.0, // D4: 0.0 es DATO VÁLIDO
+			cost: 0.0, // D4: 0.0 is VALID DATA
 			tin:  int64(50000 + i*137), tout: int64(3000 + i*53),
 			treason: int64(500 + i*11), tcr: int64(10000 + i*29), tcw: int64(2000 + i*17),
 		})
 	}
-	out[12].cost = 0.0123 // root13: costo realista no-cero para probar REAL (D4)
+	out[12].cost = 0.0123 // root13: realistic non-zero cost to test REAL (D4)
 	childScenarios := []string{"succeeded_old", "historical", "running_fresh", "failed_recent", "activity_fresh"}
 	for c := 1; c <= 45; c++ {
 		out = append(out, sesSpec{
@@ -425,9 +427,9 @@ type seedOpts struct {
 }
 
 func seedWorld(db *sql.DB, opts seedOpts, world []sesSpec) error {
-	// TODO el seed en UNA transacción: los commits del WAL se reducen a las
-	// páginas sucias reales (autocommits por fila reescribirían las páginas de
-	// índice por fila → WAL de 77 MB).
+	// THE WHOLE seed in ONE transaction: the WAL commits shrink to the real
+	// dirty pages (per-row autocommits would rewrite the index pages per
+	// row → 77 MB WAL).
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -440,7 +442,7 @@ func seedWorld(db *sql.DB, opts seedOpts, world []sesSpec) error {
 }
 
 func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
-	// project (2 proyectos sintéticos; worktree anonimizado <REDACTADO>).
+	// project (2 synthetic projects; anonymized worktree <REDACTADO>).
 	projects := []struct{ id, worktree string }{
 		{fmt.Sprintf("%040x", 1), "C:/Users/<REDACTADO>/project-alpha"},
 		{fmt.Sprintf("%040x", 2), "C:/Users/<REDACTADO>/project-beta"},
@@ -454,7 +456,7 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 		}
 	}
 
-	// session_v2 (tabla plana: vive casi todo, O5). model = JSON REAL (O5).
+	// session_v2 (flat table: almost everything lives here, O5). model = REAL JSON (O5).
 	for i, s := range world {
 		upd, busy, idle, outcome := scenarioTimes(s.scenario)
 		model := map[string]any{"id": s.modelID, "providerID": "opencode-go"}
@@ -478,7 +480,7 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 		}
 	}
 
-	// session_message (serie temporal POR MENSAJE, R14) + session_part.
+	// session_message (time series PER MESSAGE, R14) + session_part.
 	mTotal, pTotal := 0, 0
 	for si, s := range world {
 		nMsgs := 45 + (si%13)*2
@@ -501,7 +503,7 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 				typ = "compaction"
 			}
 			if k == nMsgs-1 && (s.scenario == "failed_recent" || s.scenario == "succeeded_old" || s.scenario == "historical_succeeded") {
-				typ = "idle" // fin de turno observado (O6)
+				typ = "idle" // observed end of turn (O6)
 			}
 			if _, err := tx.Exec(`INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)`,
 				msgID(si+1, k), s.id, typ, seq, nowMs-26*3600*1000+int64(k)*7*1000, nowMs-26*3600*1000+int64(k)*7*1000+2500, msgData(s, typ, k)); err != nil {
@@ -521,7 +523,7 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 		}
 	}
 
-	// Marcadores de migración (O4).
+	// Migration markers (O4).
 	for i := 0; i < 65; i++ {
 		if _, err := tx.Exec(`INSERT INTO migration (id, time_completed) VALUES (?, ?)`,
 			fmt.Sprintf("20260101000000_%02d_init", i), baseMs+int64(i)*1000); err != nil {
@@ -535,8 +537,8 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 		}
 	}
 
-	// Doble mundo v1 CONGELADA (O3): 13 raíces + 10 hijos = 23 filas con ids
-	// idénticos a v2, timestamps congelados en baseMs.
+	// Frozen double-world v1 (O3): 13 roots + 10 children = 23 rows with ids
+	// identical to v2, timestamps frozen at baseMs.
 	if opts.v1Frozen {
 		for si, s := range world {
 			if s.parent != "" && !strings.HasPrefix(s.id, "ses_fx10") {
@@ -566,8 +568,8 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 		}
 	}
 
-	// Canario (C3): secretos FALSOS sembrados exactamente donde la realidad
-	// los puso (O5) + en el content de mensajes/parts.
+	// Canary (C3): FAKE secrets planted exactly where reality put them (O5)
+	// + in message/part content.
 	if opts.canario {
 		for i := 0; i < 3; i++ {
 			if _, err := tx.Exec(`INSERT INTO credential (id, integration_id, label, value, connector_id, method_id, active, time_created, time_updated) VALUES (?,?,?,?,?,?,?,?,?)`,
@@ -587,8 +589,8 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 			world[0].id, "share-CANARIO", "sh-CANARIO-share-4wE6rT8yU1iO0pA2sD3fG5hJ7kL9zX", "https://example.invalid/s/share-CANARIO", baseMs, baseMs); err != nil {
 			return err
 		}
-		// kv: JSON GRANDE (~64 KB) con marcador profundo (O5: JSON de 14 MB —
-		// aquí escala de prueba, la estructura es la misma).
+		// kv: LARGE JSON (~64 KB) with a deep marker (O5: 14 MB JSON —
+		// here test scale, the structure is the same).
 		var kvb strings.Builder
 		kvb.WriteString(`{"config":{"providers":{"deep":{"note":"CANARIO-KV-SECRETO-A8f3Q2w9z"`)
 		for i := 0; i < 900; i++ {
@@ -599,7 +601,7 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 			"config-CANARIO", kvb.String(), baseMs, baseMs); err != nil {
 			return err
 		}
-		// Content de un mensaje y de dos parts con marcadores (jamás proyectados).
+		// Content of a message and of two parts with markers (never projected).
 		if _, err := tx.Exec(`UPDATE session_message SET data = replace(data, 'texto sintético del fixture', 'CANARIO-MSG-CONTENIDO-C4m7Z8x <REDACTADO>') WHERE id = ?`,
 			msgID(1, 5)); err != nil {
 			return err
@@ -615,7 +617,7 @@ func seedWorldTx(tx *sql.Tx, opts seedOpts, world []sesSpec) error {
 			return err
 		}
 	}
-	fmt.Printf("  seed: %d sesiones, %d mensajes, %d parts\n", len(world), mTotal, pTotal)
+	fmt.Printf("  seed: %d sessions, %d messages, %d parts\n", len(world), mTotal, pTotal)
 	return nil
 }
 
@@ -655,8 +657,8 @@ func orDefault(s, d string) string {
 	return s
 }
 
-// --- schema-drift: session_v2 SIN idle_outcome (crítica) ni
-// tokens_cache_write (opcional) ---
+// --- schema-drift: session_v2 WITHOUT idle_outcome (critical) nor
+// tokens_cache_write (optional) ---
 
 func seedDrift(db *sql.DB, world []sesSpec) error {
 	if _, err := db.Exec(`CREATE TABLE session_v2 (
@@ -752,11 +754,11 @@ func writeExpected(dir, schemaHash string, world []sesSpec, src expectedSource) 
 		_, _, _, outcome := scenarioTimes(s.scenario)
 		parent := ""
 		if s.parent != "" {
-			parent = s.parent // id nativo del padre (D6: attrs parent_agent_id)
+			parent = s.parent // native id of the parent (D6: attrs parent_agent_id)
 		}
 		partsRunning := int64(0)
 		if s.scenario == "running_fresh" || s.scenario == "running_stalled" {
-			partsRunning = 1 // la última part tool va con state.status=running
+			partsRunning = 1 // the last tool part carries state.status=running
 		}
 		total := s.tin + s.tout
 		ef.Sessions = append(ef.Sessions, expectedSession{
@@ -833,9 +835,9 @@ func writePlanted(dir string) error {
 }
 
 func writeServiceJSON(dir string) error {
-	// C3: el password/api_key de service.json (archivo REAL del data dir) es
-	// un punto de siembra del canario; la regla de carga (C3/m) rechaza todo
-	// manifiesto que lo referencie y el parser jamás abre este archivo.
+	// C3: service.json's password/api_key (a REAL file of the data dir) is a
+	// canary planting point; the load rule (C3/m) rejects any manifest that
+	// references it and the parser never opens this file.
 	return writeJSON(filepath.Join(dir, "service.json"), map[string]any{
 		"service":  "opencode-canario-fixture",
 		"password": "CANARIO-SERVICE-PASS-D6n5xQ9kR2mV4tZ8j",
@@ -880,12 +882,12 @@ func writeJSON(path string, v any) error {
 	return os.WriteFile(path, append(b, '\n'), 0o644)
 }
 
-// scanSchemaHash corre la estrategia REAL sobre el fixture recién generado
-// SOLO para obtener el hash del schema observado (dato, no expectativa).
+// scanSchemaHash runs the REAL strategy over the freshly generated fixture
+// ONLY to obtain the observed schema hash (data, not an expectation).
 func scanSchemaHash(dir string) (string, error) {
 	ms, errs, err := manifest.LoadEmbedded()
 	if err != nil || len(errs) > 0 {
-		return "", fmt.Errorf("manifiestos embebidos: %v %v", err, errs)
+		return "", fmt.Errorf("embedded manifests: %v %v", err, errs)
 	}
 	sc, err := parse.NewSQLiteScan(*ms["opencode"], parse.DefaultThresholds())
 	if err != nil {
@@ -904,7 +906,7 @@ func scanSchemaHash(dir string) (string, error) {
 		return "", err
 	}
 	if res.SourceUnreadable {
-		return "", fmt.Errorf("fixture %s ilegible tras generarse: %s", dir, res.UnreadableDetail)
+		return "", fmt.Errorf("fixture %s unreadable after generation: %s", dir, res.UnreadableDetail)
 	}
 	return res.SchemaHash, nil
 }
