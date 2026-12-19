@@ -46,9 +46,9 @@ func fromEnv(getenv func(string) string) (PathSet, error) {
 	}, nil
 }
 
-// datadir resolves the data directory by OS (§1.1):
+// datadir resolves the data directory by OS (§1.1, §2.0):
 //   - Windows: %LOCALAPPDATA%\scout
-//   - macOS:   ~/Library/Application Support/scout
+//   - macOS:   $XDG_DATA_HOME/scout if defined, otherwise ~/Library/Application Support/scout
 //   - Linux:   $XDG_DATA_HOME/scout if defined, otherwise ~/.local/share/scout
 //
 // [TO VERIFY] exact per-OS conventions in CI on all 3 platforms (§9.3).
@@ -61,6 +61,11 @@ func datadir(getenv func(string) string) (string, error) {
 		}
 		return filepath.Join(base, "scout"), nil
 	case "darwin":
+		// §2.0: XDG_DATA_HOME is respected on macOS too when defined; the
+		// native ~/Library/Application Support is the fallback.
+		if x := getenv("XDG_DATA_HOME"); x != "" {
+			return filepath.Join(x, "scout"), nil
+		}
 		home := getenv("HOME")
 		if home == "" {
 			return "", ErrDatadirNoResuelto("HOME")

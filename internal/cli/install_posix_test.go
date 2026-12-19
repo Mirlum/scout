@@ -69,7 +69,7 @@ func TestInstallUninstallIdempotentPOSIX(t *testing.T) {
 	if rcFileContains(rc, dirOf(dest)) {
 		t.Fatalf("%s aún contiene el entry del PATH:\n%s", rc, slurp(rc))
 	}
-	if s := stepNamed(steps3, "datos"); s == nil || !strings.Contains(s.Detail, "CONSERVADOS") {
+	if s := stepNamed(steps3, "data"); s == nil || !strings.Contains(s.Detail, "KEPT") {
 		t.Fatalf("datos: %+v", s)
 	}
 	if _, serr := os.Stat(ps.Datadir); serr == nil {
@@ -82,7 +82,7 @@ func TestInstallUninstallIdempotentPOSIX(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uninstall idempotente debe salir 0: %v\n%s", err, renderStepsString(steps4))
 	}
-	if s := stepNamed(steps4, "instalación"); s == nil || !strings.Contains(s.Detail, "nada que desinstalar") {
+	if s := stepNamed(steps4, "install"); s == nil || !strings.Contains(s.Detail, "nothing to uninstall") {
 		t.Fatalf("mensaje idempotente: %+v", s)
 	}
 }
