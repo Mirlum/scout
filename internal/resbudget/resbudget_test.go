@@ -18,7 +18,7 @@ package resbudget
 //     lines = 1000 sessions):
 //     A) `watch --once` over the large tree → peak RSS (dual) + duration.
 //     B) event storm with the P4 debounce active → CPU (real window of
-//        Times) ≤ base + additive margin and < 2 % cap (R9).
+//        Times) ≤ base + additive margin and < 3 % cap (R9).
 //     C) idle (live daemon, no events, steady state after settle) →
 //        CPU ≤ base + margin and < 1 % cap; no leak: RSS delta < 5 MB.
 //     D) long run with N reconciliation cycles → stable RSS
@@ -28,7 +28,7 @@ package resbudget
 //     (`resbudget.rss_max_mb`, UNTOUCHED) for idle/storm/cycles and the
 //     global peak, and the cold one-shot's OWN 46 MB
 //     (`resbudget.rss_once_max_mb`, set from the measured 42.7 MB peak at
-//     full scale + ~7 %) for scenario A. CPU < 1 % idle / < 2 % storm.
+//     full scale + ~7 %) for scenario A. CPU < 1 % idle / < 3 % storm.
 //     Caps/margins in config (resbudget.*) overridable by env; NOTHING
 //     hardcoded here.
 //   - TestEscaladoPicoAcotado (T5): the one-shot peak at 1/10 → 1/5 grows

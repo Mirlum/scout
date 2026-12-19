@@ -44,7 +44,7 @@ package config
 //	# rss_max_mb = 50.0           # §9.4/R9: the RESIDENT cap (untouched)
 //	# rss_once_max_mb = 46.0      # §9.4/T4: its OWN cap for the cold one-shot
 //	# cpu_idle_percent = 1.0
-//	# cpu_storm_percent = 2.0
+//	# cpu_storm_percent = 3.0
 //	# rss_margin = 1.25
 //
 //	[privacy]

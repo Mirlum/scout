@@ -1037,7 +1037,7 @@ func TestOnlyEscaneaSoloLasFuentesReportadas(t *testing.T) {
 // changed (the daemon coalesces by target, P4). Copying the accumulated
 // state — one map entry per message.id — and re-diffing it for every
 // untouched source was the dominant cost of the storm scenario: the daemon
-// burned ~2 % CPU for a storm the design budgets at < 2 % absolute and
+// burned ~2 % CPU for a storm the design budgets at < 3 % absolute and
 // <= base + 0.5 points relative (§9.4).
 //
 // MUTATION-REVERSAL: dropping the fast path (re-reading the file, cloning

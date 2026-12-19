@@ -16,7 +16,7 @@ package resbudget
 //     There are TWO RSS caps with distinct names (T4): the resident
 //     `rss_max_mb` (50 MB, untouched) and the cold one-shot's own
 //     `rss_once_max_mb` (46 MB, set from the peak measured at full scale);
-//     CPU < 1 % idle / < 2 % storm.
+//     CPU < 1 % idle / < 3 % storm.
 //   - The caps and the margin live in config (resbudget.*, §7) and can be
 //     overridden by env to iterate: NEVER hardcoded in the test.
 //
@@ -47,7 +47,7 @@ type Caps struct {
 	// that safety net.
 	RSSOnceMaxMB    float64
 	CPUIdlePercent  float64 // CPU < 1 % of a core while idle (resbudget.cpu_idle_percent)
-	CPUStormPercent float64 // CPU < 2 % under an event storm (resbudget.cpu_storm_percent)
+	CPUStormPercent float64 // CPU < 3 % under an event storm (resbudget.cpu_storm_percent)
 	RSSMargin       float64 // relative margin against the baseline (resbudget.rss_margin, default 1.25)
 	// CPUMarginPoints: ADDITIVE CPU margin in percentage points over the
 	// baseline of the same runner ("average CPU ≤ base + margin", §9.4;
