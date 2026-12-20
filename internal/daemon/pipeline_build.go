@@ -38,18 +38,25 @@ func buildPipelines(ps paths.PathSet, key *redact.Key, th parse.Thresholds) ([]*
 		return nil, errs, fmt.Errorf("daemon: embedded manifests: %w", err)
 	}
 	// Overrides (ADR-0007): a manifest in manifests.d REPLACES the embedded
-	// one of the same harness.
+	// one of the same harness. An ABSENT manifests.d is the normal case (no
+	// overrides, no warning): only load it when the directory EXISTS. Checking
+	// with os.Stat first avoids treating a missing optional dir as an error —
+	// os.IsNotExist does not reliably catch the os.DirFS read error for a
+	// missing directory on Windows (ERROR_PATH_NOT_FOUND != ENOENT there).
 	if ps.ManifestsD != "" {
-		if diskFS := os.DirFS(ps.ManifestsD); diskFS != nil {
-			if over, oerrs, oerr := manifest.LoadAll(diskFS, "."); oerr == nil {
-				for h, m := range over {
-					embedded[h] = m
+		if st, serr := os.Stat(ps.ManifestsD); serr == nil && st.IsDir() {
+			if diskFS := os.DirFS(ps.ManifestsD); diskFS != nil {
+				if over, oerrs, oerr := manifest.LoadAll(diskFS, "."); oerr == nil {
+					for h, m := range over {
+						embedded[h] = m
+					}
+					for f, e := range oerrs {
+						errs[f] = e
+					}
+				} else {
+					// The directory exists but could not be read: a real error.
+					errs["manifests.d"] = oerr
 				}
-				for f, e := range oerrs {
-					errs[f] = e
-				}
-			} else if !os.IsNotExist(oerr) {
-				errs["manifests.d"] = oerr
 			}
 		}
 	}

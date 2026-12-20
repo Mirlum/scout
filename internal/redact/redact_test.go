@@ -49,6 +49,25 @@ func TestKeyLoadOrCreateYRecarga(t *testing.T) {
 	}
 }
 
+// TestKeyLoadOrCreateCreatesMissingParent: regression — the cold path
+// (`scout status` without a buffer) calls LoadOrCreate before anything has
+// created the datadir, and OpenFile on a missing directory failed with "the
+// system cannot find the path specified". LoadOrCreate must create the key's
+// parent directory.
+func TestKeyLoadOrCreateCreatesMissingParent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "no", "existe", "hash.key")
+	k, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatalf("LoadOrCreate over a missing parent directory: %v", err)
+	}
+	if len(k.bytes) != KeyBytes {
+		t.Fatalf("key of %d bytes, want %d (§6.2)", len(k.bytes), KeyBytes)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatalf("reloading the created key: %v", err)
+	}
+}
+
 func TestKeyPermisosSoloUsuario(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hash.key")

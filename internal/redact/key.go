@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // KeyBytes: the local key is 32 bytes (§6.2).
@@ -49,6 +50,17 @@ func LoadOrCreate(path string) (*Key, error) {
 	raw := make([]byte, KeyBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("redact: generating local key (crypto/rand): %w", err)
+	}
+	// Ensure the key's parent directory exists before creating the file. The
+	// cold path (`scout status` without a buffer) reaches LoadOrCreate before
+	// anything else created the datadir, and OpenFile on a missing directory
+	// fails with "the system cannot find the path specified". MkdirAll is
+	// idempotent — the daemon path already Ensures the datadir, so this is a
+	// no-op there (same 0700 as paths.Ensure).
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("redact: creating the key directory %s: %w", dir, err)
+		}
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
