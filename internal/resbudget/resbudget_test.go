@@ -576,7 +576,7 @@ func TestResourceBudget(t *testing.T) {
 		CPUStormPercent:    rb.CPUStormPercent,
 		RSSMargin:          rb.RSSMargin,
 		CPUMarginPoints:    rb.CPUMarginPoints,
-		CPUBaseWeakPercent: 0.15, // R9: CPU base < 0.15 % → relative not significant. The idle base is near-zero on every platform (ubuntu/windows ~0.00 %, macOS ~0.08 %), and the storm's INHERENT file-open work exceeds any small relative margin — so with a near-zero base the relative check is skipped and the absolute storm cap gates (owner decision 19-dic-2026; raised from 0.05 % so macOS's ~0.08 % idle counts as weak like the others).
+		CPUBaseWeakPercent: 0.30, // R9: CPU base < 0.30 % → relative not significant. The idle base is near-zero on every platform (ubuntu/windows ~0.00 %, macOS varies 0.08–0.18 %: the darwin process prober costs ~18 ms per 15 s tick), and the storm's INHERENT file-open work exceeds any small relative margin — so with a near-zero base the relative check is skipped and the absolute storm cap gates (owner decision 20-dic-2026; raised from 0.05 % so macOS's near-zero idle counts as weak like the others, 0.30 % covering its observed variability with margin).
 	})
 	if len(appliedEnv) > 0 {
 		t.Logf("caps with env override: %v", appliedEnv)
