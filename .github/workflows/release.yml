@@ -1,0 +1,33 @@
+# scout release — goreleaser on tag (RF-0.03): a downloadable release with
+# per-platform binaries + checksums, so installing does NOT require Go.
+# Triggers on a v* tag; .goreleaser.yaml defines the 5-target matrix
+# (windows/darwin/linux × amd64/arm64, windows/arm64 ignored) + checksums.txt.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # goreleaser creates the GitHub Release + uploads assets
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # goreleaser reads the history + the tag for the version
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@9ed2f89a662bf1735a48bc8557fd212fa902bebf # v6.1.0
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
