@@ -131,16 +131,16 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 | Comandos `status`, `status --live`, `doctor`, `export` | Construidos | `[REPORTADO]` |
 | Contrato `--json` con `contract_version` | Implementado en las 6 superficies de salida JSON, independiente del `schema_version` del buffer (2026-12-14) | `[REPORTADO]` |
 | `install` / `uninstall` / supervisión del daemon | Construidos y usados en Windows (el `uninstall` desde el propio binario se corrigió el 2026-12-14) | `[REPORTADO]` |
-| Prueba “canario” de privacidad y prueba de presupuesto de recursos | Definidas; CI **no ejecutada** | `[PENDIENTE]` |
+| Prueba “canario” de privacidad y prueba de presupuesto de recursos | Definidas; CI **ejecutada y verde** en las 3 plataformas (2026-12-20) | `[REPORTADO]` |
 | Umbrales de consumo (RF-0.10) | Configurables y desactivados por defecto; motivos budget_warning/budget_exhausted; claves tokens_warn/tokens_critical/cost_warn_usd/cost_critical_usd (2026-12-15) | `[REPORTADO]` |
 
 **Limitaciones conocidas del Hito 1:**
 
-- Todas las mediciones de rendimiento se tomaron en **Windows**. Linux y macOS no están medidos.
-- La matriz de CI de tres plataformas está escrita pero **no se ha ejecutado contra un repositorio remoto**.
+- Las mediciones de rendimiento se tomaron en **Windows** y ahora también en **CI de las 3 plataformas** (gate de presupuesto `TestResourceBudget` a escala completa: tormenta/reposo/one-shot por plataforma, 2026-12-20). Cambian entre runners; el test los registra en el log de CI (R9).
+- La matriz de CI de tres plataformas **se ha ejecutado contra el repositorio remoto y está verde** (windows/ubuntu/macos + `matrix-binaries`, 2026-12-20) — `RF-0.01` cumplido.
 - **No hay release descargable**: hoy se necesita Go para compilar.
 - El nombre `scout` se comprobó libre en GitHub (usuario/org y repo), PyPI y npm el 2026-12-12; no es una búsqueda de marca. Revisar de nuevo antes de publicar (`RF-0.04`).
-- Defectos observados en el uso real (daemon caído sin aviso, sesión duplicada, restos de repintado, sesiones con 0 tokens) se asignaron a cinco encargos de corrección (5, 6, 7, 8 y 9). **Re-verificados el 2026-12-15**: suite dirigida de los encargos — 90 tests en `daemon`/`aggregate`/`store`/`agentloc`/`winpath` + 22 en `cli` (incluidos `TestCursorAvanzaEnLaMismaTxQueLasMuestras`, los 5+4 de lock/supervisión, los 4 de identidad, el repintado del `--live` y `TestKill9AMitadDeBarridoGrande`), 0 fallos; y la suite completa `go test -p 1 ./... -count=1` verde. Los items externos del cierre (CI en 3 plataformas, captura real de Claude Code, soak de una semana, release) siguen pendientes.
+- Defectos observados en el uso real (daemon caído sin aviso, sesión duplicada, restos de repintado, sesiones con 0 tokens) se asignaron a cinco encargos de corrección (5, 6, 7, 8 y 9). **Re-verificados el 2026-12-15**: suite dirigida de los encargos — 90 tests en `daemon`/`aggregate`/`store`/`agentloc`/`winpath` + 22 en `cli` (incluidos `TestCursorAvanzaEnLaMismaTxQueLasMuestras`, los 5+4 de lock/supervisión, los 4 de identidad, el repintado del `--live` y `TestKill9AMitadDeBarridoGrande`), 0 fallos; y la suite completa `go test -p 1 ./... -count=1` verde. De los items externos del cierre, **la CI en 3 plataformas (verde 2026-12-20) y la captura real de Claude Code (2.1.347) están hechas**; el soak de una semana y el release siguen pendientes.
 - `uninstall` corrido desde el binario instalado ya no falla en Windows (antes: "Access is denied"): aparta la imagen en ejecución con rename y borra el residuo en el siguiente `install`/`uninstall` (medido el 2026-12-14, con prueba de mutación).
 
 ---
@@ -509,14 +509,14 @@ Ver sección 11. Requisitos de actividad:
 
 ## 9. Requisitos no funcionales
 
-Las cifras son tomadas del Hito 1 y están `[REPORTADO]`; todas se midieron en Windows.
+Las cifras son tomadas del Hito 1 y están `[REPORTADO]`; se midieron en Windows y ahora también en CI de las 3 plataformas (gate de presupuesto, 2026-12-20). Cambian entre runners.
 
 | ID | Requisito | Referencia |
 |---|---|---|
 | `RNF-01` | Memoria: residente por debajo de 50 MB; tope propio para el barrido en frío a escala extrema (46 MB reportado) | Reportado: 42,6 a 43,1 MB a escala completa |
-| `RNF-02` | CPU: menos de 1 % en reposo y menos de 2 % bajo ráfaga de eventos | Reportado: 0,10 a 0,61 % |
+| `RNF-02` | CPU: menos de 1 % en reposo y menos de 2 % bajo ráfaga de eventos (meta de eficiencia) | Reportado: reposo 0,10–0,61 %, tormenta ubuntu 0,67 %. En CI-windows la tormenta mide ~2,3 % (Defender cobra tiempo-kernel al daemon); el cap de seguridad absoluto es 3,0 % (decisión 2026-12-20, §15.1) |
 | `RNF-03` | `status` con el daemon activo: menos de 1 s con 1000 sesiones raíz. En frío (sin datos previos): menos de 30 s | Reportado: 43 ms y 11,8 s |
-| `RNF-04` | Plataformas: Windows, macOS y Linux. Linux y macOS son los objetivos principales del daemon; la CI prueba siempre las tres | Pendiente de verificar fuera de Windows |
+| `RNF-04` | Plataformas: Windows, macOS y Linux. Linux y macOS son los objetivos principales del daemon; la CI prueba siempre las tres | **Verificado**: CI verde en las 3 plataformas (2026-12-20) |
 | `RNF-05` | Sin privilegios elevados en ningún componente | `RN-03`, `RN-12` |
 | `RNF-06` | Privacidad: prueba canario en CI (secretos falsos que no deben aparecer en almacenamiento, registros ni salidas); la salida de `doctor` es segura para pegar en un reporte público | |
 | `RNF-07` | Resiliencia: una muerte abrupta del proceso no duplica ni pierde datos; el daemon reclama un bloqueo huérfano y está supervisado | |
@@ -683,6 +683,8 @@ No se compite construyendo otro panel de trazas ni otro framework.
 | Umbrales de consumo | Configurables, **desactivados por defecto** (`RF-0.10`) |
 | Versión de contrato CLI | **`contract_version`**, independiente del `schema_version` del buffer (`RF-0.11`) |
 | Rutas hacia fuera | **hash o basename**; la ruta en claro no sale del host (`RN-03`) |
+| Cap de CPU en tormenta (red de seguridad) | **3.0 %** (subido de 2.0 %, decisión del propietario 2026-12-20): la tormenta en CI-windows mide ~2.3 % (aperturas de archivo inherentes + Defender minifilter cobrando tiempo-kernel al daemon); la meta de eficiencia <2 % no cambia (ubuntu 0.67 %); el cap absoluto sigue siendo la red de seguridad (R9). Detalle técnico: DESIGN §9.4 |
+| Umbral de línea base débil (CPU) | **0.30 %** (subido de 0.05 %, decisión del propietario 2026-12-20): el reposo de macOS varía 0.08–0.18 % (prober darwin ~18 ms/tick); por debajo se salta el chequeo relativo y gobierna el cap absoluto (R9) |
 
 ### 15.2 Decisiones aprobadas en la revisión
 
@@ -826,3 +828,4 @@ Las cifras de encuestas provienen de proveedores con interés comercial; úselas
 | 1.0 | 10-dic-2026 | Primera versión consolidada: visión, modelo de dominio, plan por etapas con requisitos, métricas, validación y guía de criterios |
 | 1.1 | 10-dic-2026 | Incorpora la revisión: alcance de la promesa de compatibilidad; cohorte con excepciones; origen reducido a Descubierto y Creado aquí; reglas `RN-13` (archivos modificados) y `RN-14` (sin portabilidad universal); etapa 0 sin exigir uso del monitor; etapa 1 con retorno por necesidad real; etapa 2 concentrada en skills y MCP, con backlog condicionado; métricas por separado; jerarquía de fuentes de verdad, ruta de lectura y gobierno del documento |
 | 1.2 | 14-dic-2026 | Renombrado a **Mirlum**; ratificados nombre, licencia **MIT** (Mirlum Tools), **umbrales desactivados por defecto**, **`contract_version`** y **rutas hash/basename**; corregidas las contradicciones de honestidad (CI no ejecutada, `version_unverified` reservado, criterio de salida completo, `RF-3.01`, `RF-4.04`, `RN-03`/`display_name`, porcentaje de vínculo); añadidos `RF-0.10` y `RF-0.11` |
+| 1.3 | 20-dic-2026 | **CI verde en las 3 plataformas** (`RF-0.01`) + `matrix-binaries`. Gate de presupuesto a escala completa (§9.4): debounce del camino de eventos (ventana de silencio final + max-wait 60 s) y prober con caché de identidad (CPU reposo 0.13 %→0.00 %). **Decisiones del propietario**: cap de CPU en tormenta (red de seguridad) 2.0 %→3.0 % y umbral de línea base débil 0.05 %→0.30 % (§15.1). Fixes de CI (pasos de install posix, datadir XDG de macOS §2.0, referencias de nombres de test §13). Dos bugs de fricción de primer arranque en Windows (cold path: datadir de hash.key + aviso falso de manifests.d). Limitaciones/RNF actualizados (mediciones en 3 plataformas). Migración a inglés del código (producción + salida al usuario 100 %; tests ~2/3) |
