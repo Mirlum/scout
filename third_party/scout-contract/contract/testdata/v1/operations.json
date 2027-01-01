@@ -1,0 +1,35 @@
+{
+  "wire_version": 1,
+  "operations": [
+    {
+      "name": "enroll",
+      "method": "POST",
+      "path": "/v1/enroll"
+    },
+    {
+      "name": "heartbeat",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/heartbeat"
+    },
+    {
+      "name": "outbox_push",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/outbox"
+    },
+    {
+      "name": "task_poll",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/tasks/poll"
+    },
+    {
+      "name": "task_result",
+      "method": "PUT",
+      "path": "/v1/nodes/{node_id}/tasks/{task_id}/result"
+    },
+    {
+      "name": "key_rotation",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/key-rotation"
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "enrolls": [
+    {
+      "name": "enroll/request",
+      "seed_hex": "24ca5a8b44d337baaafa08fa9fab0dc5c20758ce9feabc4df309ec5088a50f3d",
+      "key_id": "9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809",
+      "token": "tok_example_one_time",
+      "wire_version": 1,
+      "instance_id": "0123456789abcdef0123456789abcdef",
+      "timestamp_ms": 1767225600000,
+      "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "body": "{\"instance_id\":\"0123456789abcdef0123456789abcdef\",\"public_key\":\"nE86SjT3Bv44RDE4Rz7nHuZnymczVoCje+/sbimDKXc=\",\"binary_version\":\"1.21.0\",\"schema_version\":\"1.8\",\"wire_version\":1}",
+      "signing_string": "scout-enroll-v1\n85972ab4c2f85bca05bb3395ca6b7fa533a8ab628c10235fc362eb689c3b9af8\n1\n0123456789abcdef0123456789abcdef\n9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809\n1767225600000\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n74bc873ae4ace777ab5f9d9dd4bc0704bf67df96d02c4eb0ade52fca3682bcd0",
+      "signature": "/4uTH/bFx1QNtA3urzourKFWF4TfEVXbU3L23qlxe82BGZ7E5mIgRwCQFdhrpE6093n9sfuW3Yix0DjiVZa1BA=="
+    }
+  ],
+  "requests": [
+    {
+      "name": "request/outbox_push",
+      "seed_hex": "24ca5a8b44d337baaafa08fa9fab0dc5c20758ce9feabc4df309ec5088a50f3d",
+      "key_id": "9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809",
+      "method": "POST",
+      "path": "/v1/nodes/node_1/outbox",
+      "wire_version": 1,
+      "node_id": "node_1",
+      "instance_id": "0123456789abcdef0123456789abcdef",
+      "timestamp_ms": 1767225600000,
+      "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "body": "{\"items\":[{\"outbox_id\":10,\"kind\":\"sample\",\"payload\":{\"agent_id\":\"opencode:s:abc\",\"ts\":1767225540000,\"estado\":\"OK\",\"confidence\":\"measured\",\"reason\":\"ok\"}}]}",
+      "signing_string": "scout-req-v1\nPOST\n/v1/nodes/node_1/outbox\n1\nnode_1\n0123456789abcdef0123456789abcdef\n9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809\n1767225600000\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n5a2c94b09fbe2145135bf54522482e2d05b8e4e3bb4f74c7284042aff4eb4f94",
+      "signature": "2OqaFAvG25uoyDuOTfSNDXParT5wf7g9/8xPfIGJXG1+tzlalC/cpgt1BJjkibpX3RFbdiNptcBIfEwA41XuCA=="
+    },
+    {
+      "name": "request/task_result",
+      "seed_hex": "24ca5a8b44d337baaafa08fa9fab0dc5c20758ce9feabc4df309ec5088a50f3d",
+      "key_id": "9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809",
+      "method": "PUT",
+      "path": "/v1/nodes/node_1/tasks/task_reconcile_1/result",
+      "wire_version": 1,
+      "node_id": "node_1",
+      "instance_id": "0123456789abcdef0123456789abcdef",
+      "timestamp_ms": 1767225602000,
+      "nonce": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "body": "{\"task_id\":\"task_reconcile_1\",\"status\":\"succeeded\",\"finished_at_ms\":1767225602000,\"data\":{\"coalesced\":true}}",
+      "signing_string": "scout-req-v1\nPUT\n/v1/nodes/node_1/tasks/task_reconcile_1/result\n1\nnode_1\n0123456789abcdef0123456789abcdef\n9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809\n1767225602000\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nb7dafaa43077ad19aafcaa81767b5ef45a88beff8e8cf6620f826cda3d1c676a",
+      "signature": "RkZ97IvN8Xakf/zdgX6MO+GlLVmIcZpk7njEK5+VCblwPj4mn1HK+oBpuNtGzcS6hAomzvhA44yB2uldwGf5Cw=="
+    }
+  ],
+  "responses": [
+    {
+      "name": "response/heartbeat",
+      "seed_hex": "f3774674005f51c61fe1fa87544fc8625c2d1fe47dd5e3b9f38149e30528d979",
+      "key_id": "87738ade11936267f0205472033282b85ad244ef79dd717a7ef546289ec94c3a",
+      "status": 200,
+      "request_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "timestamp_ms": 1767225600000,
+      "body": "{\"server_time_ms\":1767225600000,\"acked_discarded\":[]}",
+      "signing_string": "scout-resp-v1\n200\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n87738ade11936267f0205472033282b85ad244ef79dd717a7ef546289ec94c3a\n1767225600000\n8277a092b41113258d25c77bffd4ebc6a64bb2fe44340d6d188f57072b6c4458",
+      "signature": "VeYbzu4o2OedMJFPkLe/1td9u+x6G0I79WgXiu0qnjgGl+nqv5UmdWAuFYP4lcQFQOw0iMYIgim5fY/7ezheDQ=="
+    }
+  ],
+  "rotations": [
+    {
+      "name": "rotation/node_key",
+      "old_seed_hex": "24ca5a8b44d337baaafa08fa9fab0dc5c20758ce9feabc4df309ec5088a50f3d",
+      "new_seed_hex": "e3a94a8148974a75d09a4c68f649900c319aecc3c5f8efc004c4535c88f1b361",
+      "node_id": "node_1",
+      "old_key_id": "9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809",
+      "new_key_id": "a64a96b1eb912fc0f68a8746748798d017214e6628edebf8173a1705c08f6902",
+      "new_public_key": "HLuqVT2ja3ePZtrjcxX8Th2WIf6DlxKpAElL0yeSG5c=",
+      "wire_version": 1,
+      "timestamp_ms": 1767225600000,
+      "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "signing_string": "scout-rotate-v1\nnode_1\n9dbbb6fab93cf4fd5b097473635ceffc9e86980c1aae7d7c4e28febcf977f809\na64a96b1eb912fc0f68a8746748798d017214e6628edebf8173a1705c08f6902\nHLuqVT2ja3ePZtrjcxX8Th2WIf6DlxKpAElL0yeSG5c=\n1\n1767225600000\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "old_signature": "AaHZtcB9S/h5YVG1hDKHKN9yerEsoK0j9n9itbSXcFaUSDXxjc/TUInAE35FYX1I0CRp2K2gxYbbFnvfHGhSBw==",
+      "new_signature": "MsTHS7Y6ua9wYuooLnZLI287cIm8Oh/KtbIuTCjPcoIvl9ZiyJoBcyt/mfAWdRWrQMd+E/07cdlnQitdxCRVDw=="
+    }
+  ],
+  "tasks": [
+    {
+      "name": "task/reconcile_now",
+      "seed_hex": "f3774674005f51c61fe1fa87544fc8625c2d1fe47dd5e3b9f38149e30528d979",
+      "task_id": "task_reconcile_1",
+      "type": "observer.reconcile_now",
+      "version": 1,
+      "args": {},
+      "issued_at_ms": 1767225600000,
+      "expires_at_ms": 1767312000000,
+      "central_key_id": "87738ade11936267f0205472033282b85ad244ef79dd717a7ef546289ec94c3a",
+      "signing_string": "scout-task-v1\ntask_reconcile_1\nobserver.reconcile_now\n1\n1767225600000\n1767312000000\n87738ade11936267f0205472033282b85ad244ef79dd717a7ef546289ec94c3a\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "signature": "CsfImB0JPQp0QiFgIbnvqBPzqAuhAl6tt4ADBbzd+Znr6l3QkAUQ7N2XaiC97GbPB45cF02nye+eF+8O3oFeDg=="
+    },
+    {
+      "name": "task/config_patch",
+      "seed_hex": "f3774674005f51c61fe1fa87544fc8625c2d1fe47dd5e3b9f38149e30528d979",
+      "task_id": "task_patch_1",
+      "type": "observer.config.patch",
+      "version": 1,
+      "args": {
+        "if_revision": 4,
+        "patch": {
+          "thresholds.active_after": "2m",
+          "thresholds.tokens_warn": 1000,
+          "thresholds.cost_warn_usd": 1.5,
+          "watcher.debounce": "250ms"
+        }
+      },
+      "issued_at_ms": 1767225600000,
+      "expires_at_ms": 1767312000000,
+      "central_key_id": "87738ade11936267f0205472033282b85ad244ef79dd717a7ef546289ec94c3a",
+      "signing_string": "scout-task-v1\ntask_patch_1\nobserver.config.patch\n1\n1767225600000\n1767312000000\n87738ade11936267f0205472033282b85ad244ef79dd717a7ef546289ec94c3a\n9162f9f703c6c49cfde62638f6d9a8dcf897d4e66ea5723b1113586dff52a646",
+      "signature": "hoAKjQJBdu7xdU+kokvWp+EmBsUnHFE2qlrHtqgPDS97XHVrguO1gTjokyUi7VlNvuiM6j8qngTbjjvXGT1eDw=="
+    }
+  ],
+  "wire_version": 1
+}

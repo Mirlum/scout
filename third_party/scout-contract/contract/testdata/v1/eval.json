@@ -1,0 +1,400 @@
+{
+  "cases": [
+    {
+      "name": "liveness/healthy",
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767225590000,
+        "last_sample_at_ms": 1767225540000
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "healthy",
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "liveness/stale_samples",
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767225590000,
+        "last_sample_at_ms": 1767224699999
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "no_fresh_samples",
+        "reason": "stale_samples"
+      }
+    },
+    {
+      "name": "liveness/no_samples_yet",
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767225590000,
+        "last_sample_at_ms": null
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "no_fresh_samples",
+        "reason": "no_samples_yet"
+      }
+    },
+    {
+      "name": "liveness/unreachable_never_seen",
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": null,
+        "last_sample_at_ms": null
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "unreachable",
+        "reason": "no_heartbeat"
+      }
+    },
+    {
+      "name": "liveness/unreachable_heartbeat_expired",
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767225494999,
+        "last_sample_at_ms": 1767225600000
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "unreachable",
+        "reason": "heartbeat_expired"
+      }
+    },
+    {
+      "name": "liveness/boundary_not_stale",
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767225495000,
+        "last_sample_at_ms": 1767224700000
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "healthy",
+        "reason": "ok"
+      }
+    },
+    {
+      "name": "liveness/admin_revoked",
+      "fn": "liveness",
+      "input": {
+        "admin_status": "revoked",
+        "last_heartbeat_at_ms": 1767225600000,
+        "last_sample_at_ms": 1767225600000
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "revoked",
+        "reason": "admin_status"
+      }
+    },
+    {
+      "name": "liveness/admin_superseded",
+      "fn": "liveness",
+      "input": {
+        "admin_status": "superseded",
+        "last_heartbeat_at_ms": 1767225600000,
+        "last_sample_at_ms": 1767225600000
+      },
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      },
+      "expected": {
+        "state": "superseded",
+        "reason": "admin_status"
+      }
+    },
+    {
+      "name": "watermark/empty",
+      "fn": "watermark",
+      "expected": 0
+    },
+    {
+      "name": "watermark/contiguous_terminals",
+      "fn": "watermark",
+      "terminal_ids": [
+        1,
+        2,
+        3,
+        5
+      ],
+      "expected": 0
+    },
+    {
+      "name": "watermark/gap_stops",
+      "fn": "watermark",
+      "terminal_ids": [
+        1,
+        2,
+        4
+      ],
+      "expected": 0
+    },
+    {
+      "name": "watermark/discarded_bridges_gap",
+      "fn": "watermark",
+      "terminal_ids": [
+        1,
+        5
+      ],
+      "discarded": [
+        {
+          "from_outbox_id": 2,
+          "to_outbox_id": 4,
+          "reason": "retention",
+          "discarded_at_ms": 0
+        }
+      ],
+      "expected": 0
+    },
+    {
+      "name": "watermark/from_start",
+      "fn": "watermark",
+      "start": 10,
+      "terminal_ids": [
+        1,
+        2,
+        11,
+        12
+      ],
+      "discarded": [
+        {
+          "from_outbox_id": 13,
+          "to_outbox_id": 14,
+          "reason": "disk_cap",
+          "discarded_at_ms": 0
+        }
+      ],
+      "expected": 10
+    },
+    {
+      "name": "watermark/overlapping_intervals",
+      "fn": "watermark",
+      "terminal_ids": [
+        1,
+        3
+      ],
+      "discarded": [
+        {
+          "from_outbox_id": 1,
+          "to_outbox_id": 4,
+          "reason": "retention",
+          "discarded_at_ms": 0
+        },
+        {
+          "from_outbox_id": 5,
+          "to_outbox_id": 5,
+          "reason": "disk_cap",
+          "discarded_at_ms": 0
+        }
+      ],
+      "expected": 0
+    },
+    {
+      "name": "watermark/terminal_inside_discarded",
+      "fn": "watermark",
+      "terminal_ids": [
+        2
+      ],
+      "discarded": [
+        {
+          "from_outbox_id": 1,
+          "to_outbox_id": 3,
+          "reason": "retention",
+          "discarded_at_ms": 0
+        }
+      ],
+      "expected": 0
+    },
+    {
+      "name": "item_disposition/accepted",
+      "fn": "item_disposition",
+      "status": "accepted",
+      "expected": {
+        "terminal": true,
+        "confirmed": true,
+        "retry": false,
+        "permanent": false
+      }
+    },
+    {
+      "name": "item_disposition/duplicate",
+      "fn": "item_disposition",
+      "status": "duplicate",
+      "expected": {
+        "terminal": true,
+        "confirmed": true,
+        "retry": false,
+        "permanent": false
+      }
+    },
+    {
+      "name": "item_disposition/retryable_reject",
+      "fn": "item_disposition",
+      "status": "rejected",
+      "retryable": true,
+      "expected": {
+        "terminal": false,
+        "confirmed": false,
+        "retry": true,
+        "permanent": false
+      }
+    },
+    {
+      "name": "item_disposition/permanent_reject",
+      "fn": "item_disposition",
+      "status": "rejected",
+      "expected": {
+        "terminal": true,
+        "confirmed": false,
+        "retry": false,
+        "permanent": true
+      }
+    },
+    {
+      "name": "task_expired/before_expiry",
+      "fn": "task_expired",
+      "now_ms": 1767225600000,
+      "expires_at_ms": 1767225600001,
+      "expected": false
+    },
+    {
+      "name": "task_expired/at_expiry",
+      "fn": "task_expired",
+      "now_ms": 1767225600000,
+      "expires_at_ms": 1767225600000,
+      "expected": true
+    },
+    {
+      "name": "task_expired/after_expiry",
+      "fn": "task_expired",
+      "now_ms": 1767225600000,
+      "expires_at_ms": 1767225599999,
+      "expected": true
+    },
+    {
+      "name": "drift/in_sync",
+      "fn": "drift",
+      "desired_revision": 4,
+      "applied_revision": 4,
+      "expected": {
+        "state": "in_sync"
+      }
+    },
+    {
+      "name": "drift/behind",
+      "fn": "drift",
+      "desired_revision": 5,
+      "applied_revision": 4,
+      "expected": {
+        "state": "behind"
+      }
+    },
+    {
+      "name": "drift/ahead",
+      "fn": "drift",
+      "desired_revision": 4,
+      "applied_revision": 5,
+      "expected": {
+        "state": "ahead"
+      }
+    },
+    {
+      "expected": {
+        "state": "healthy",
+        "reason": "ok"
+      },
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767229200000,
+        "last_sample_at_ms": 1767229200000
+      },
+      "name": "liveness/future_heartbeat_and_sample_fresh",
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      }
+    },
+    {
+      "expected": {
+        "state": "no_fresh_samples",
+        "reason": "stale_samples"
+      },
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767229200000,
+        "last_sample_at_ms": 1767224699999
+      },
+      "name": "liveness/future_heartbeat_does_not_hide_stale_sample",
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      }
+    },
+    {
+      "expected": {
+        "state": "healthy",
+        "reason": "ok"
+      },
+      "fn": "liveness",
+      "input": {
+        "last_heartbeat_at_ms": 1767225590000,
+        "last_sample_at_ms": 1767229200000
+      },
+      "name": "liveness/future_sample_with_fresh_heartbeat",
+      "now_ms": 1767225600000,
+      "thresholds": {
+        "heartbeat_interval_ms": 30000,
+        "unreachable_after_ms": 105000,
+        "stale_after_ms": 900000
+      }
+    }
+  ],
+  "wire_version": 1
+}
