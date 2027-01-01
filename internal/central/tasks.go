@@ -79,10 +79,16 @@ func failedResult(taskID string, code contract.ErrorCode, msg string, startedMS,
 // rejected results (so the central receives the rejection); the rest are
 // persisted in the inbox as received and wake the task worker.
 func (r *Runner) PollTasksOnce(ctx context.Context) error {
+	if !r.enrolled() {
+		return ErrNotEnrolled
+	}
 	st := r.stateSnapshot()
 	tasks, err := r.client.PollTasks(ctx, st, r.instanceID, r.taskPollWaitMS)
 	if err != nil {
 		return err
+	}
+	if !r.enrolled() {
+		return ErrNotEnrolled
 	}
 	if len(tasks) == 0 {
 		return nil
@@ -166,6 +172,9 @@ func (r *Runner) persistRejectedTask(ctx context.Context, row store.TaskRow, cod
 // executor) and then uploads every pending stored result until none remain or
 // a retryable upload error occurs.
 func (r *Runner) RunTasksOnce(ctx context.Context) error {
+	if !r.enrolled() {
+		return ErrNotEnrolled
+	}
 	rows, err := r.store.RunnableTasks(ctx, maxTasksPerTick)
 	if err != nil {
 		return err
@@ -286,6 +295,10 @@ func (r *Runner) taskWorkerLoop(ctx context.Context) {
 		}
 		err := r.RunTasksOnce(ctx)
 		wait := r.taskWorkerInterval
+		if errors.Is(err, ErrNotEnrolled) {
+			r.log.Info("central: task worker stopped: node is no longer enrolled")
+			return
+		}
 		if err != nil && ctx.Err() == nil {
 			if fatalSyncError(err) {
 				r.log.Warn("central: task worker stopped by a fatal contract error", "err", err.Error())

@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 
 	"github.com/mirlum/scout-contract/contract"
+
+	"github.com/mirlum/scout/internal/redact"
 )
 
 const (
@@ -127,5 +129,10 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	cleanup = false
+	if mode == 0o600 {
+		if err := redact.ProtectPrivateFile(path); err != nil {
+			return fmt.Errorf("central: protecting %s: %w", path, err)
+		}
+	}
 	return nil
 }

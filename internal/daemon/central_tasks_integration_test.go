@@ -173,4 +173,20 @@ func TestResidentDaemonExecutesTasksAndReportsRevisionDrift(t *testing.T) {
 		hb, ok := sim.LastHeartbeat(st.NodeID)
 		return ok && hb.ConfigRevision == 2
 	})
+
+	// Removing the local enrollment (what `scout central leave` does) stops
+	// the running daemon from sending heartbeats: no request after the files
+	// disappear.
+	if err := os.Remove(central.StatePath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(central.IdentityPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond) // let any in-flight request finish
+	beforeLeave := sim.HeartbeatCount(st.NodeID)
+	time.Sleep(1600 * time.Millisecond)
+	if after := sim.HeartbeatCount(st.NodeID); after != beforeLeave {
+		t.Fatalf("heartbeats kept arriving after leave: before=%d after=%d", beforeLeave, after)
+	}
 }

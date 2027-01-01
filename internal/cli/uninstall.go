@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mirlum/scout/internal/central"
 	"github.com/mirlum/scout/internal/config"
 	"github.com/mirlum/scout/internal/daemon"
 	"github.com/mirlum/scout/internal/paths"
@@ -382,13 +383,17 @@ func cleanStaleBinary(dest string) string {
 func dataStep(b *checkBuilder, opts UninstallOptions, in io.Reader, out io.Writer, ps paths.PathSet) error {
 	g := "uninstall"
 	if !opts.PurgeData {
-		b.add(g, "data", CheckINFO, fmt.Sprintf("KEPT (default): datadir=%s · config=%s — hash.key is kept (R8: project_hash correlation stays intact)", ps.Datadir, ps.ConfigDir))
+		b.add(g, "data", CheckINFO, fmt.Sprintf("KEPT (default): datadir=%s · config=%s — hash.key is kept (R8: project_hash correlation stays intact); node key and central enrollment (if any) are kept too, so reinstalling keeps the same node identity", ps.Datadir, ps.ConfigDir))
 		return nil
 	}
 	// R8 warning BEFORE deleting (always, even with --yes).
 	fmt.Fprintln(out, "WARNING (R8): deleting hash.key breaks project_hash correlation IRREVERSIBLY — the already-persisted hashes will never correlate again with a future key (by design, the key never leaves the host).")
 	if fileExists(ps.HashKey) {
 		fmt.Fprintf(out, "WARNING: about to delete %s (local hash private key; never copy nor share it, §6.2).\n", ps.HashKey)
+	}
+	centralDir := filepath.Join(ps.Datadir, central.DirName)
+	if fileExists(central.IdentityPath(centralDir)) || fileExists(central.StatePath(centralDir)) {
+		fmt.Fprintln(out, "WARNING: deleting the datadir also deletes the central credential and node key — a later enrollment creates a NEW node (the previous node's history stays in the central).")
 	}
 	if !opts.Yes {
 		if !isTTYReader(in) {
@@ -414,6 +419,6 @@ func dataStep(b *checkBuilder, opts UninstallOptions, in io.Reader, out io.Write
 		b.add(g, "data", CheckFAIL, strings.Join(failures, "; "))
 		return nil
 	}
-	b.add(g, "data", CheckOK, "datadir and config dir deleted (hash.key included — R8: the previous project_hash correlation became irreversible)")
+	b.add(g, "data", CheckOK, "datadir and config dir deleted (hash.key included — R8: the previous project_hash correlation became irreversible; central node key/credential deleted too: a later enrollment creates a NEW node)")
 	return nil
 }

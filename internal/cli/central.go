@@ -25,7 +25,7 @@ func newCentralCmd() *cobra.Command {
 		Use:   "central",
 		Short: "Enroll this node with a Scout central (opt-in, outbound only)",
 	}
-	cmd.AddCommand(newCentralEnrollCmd(), newCentralSimulateCmd())
+	cmd.AddCommand(newCentralEnrollCmd(), newCentralStatusCmd(), newCentralLeaveCmd(), newCentralSimulateCmd())
 	return cmd
 }
 
@@ -80,7 +80,7 @@ func newCentralEnrollCmd() *cobra.Command {
 				SchemaVersion: store.SchemaVersion,
 			})
 			if err != nil {
-				return fmt.Errorf("central enroll: %w", err)
+				return fmt.Errorf("central enroll: %w", withCentralHint(err))
 			}
 			if err := central.SaveState(dir, st); err != nil {
 				return fmt.Errorf("central enroll: %w", err)

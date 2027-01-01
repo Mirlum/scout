@@ -21,6 +21,11 @@ import (
 // retryable=true). Those items stay pending; nothing was lost.
 var ErrRetryLater = errors.New("central: items asked to retry later")
 
+// ErrNotEnrolled is returned when the local enrollment state/key disappeared
+// (for example after `scout central leave` while the daemon is running). All
+// sync loops stop without sending anything else.
+var ErrNotEnrolled = errors.New("central: node is not enrolled locally")
+
 // RunnerOptions configures the node-side sync runner.
 type RunnerOptions struct {
 	Store             *store.Store
@@ -39,6 +44,9 @@ type RunnerOptions struct {
 	Capabilities   func() []contract.TaskCapability
 	ConfigRevision func() uint64
 	ExecuteTask    func(ctx context.Context, task contract.Task) contract.TaskResult
+	// StillEnrolled is checked before every request/batch; returning false
+	// stops the sync loops cleanly (used by `scout central leave`).
+	StillEnrolled func() bool
 
 	// Test/diagnostic overrides; zero means the production default.
 	HeartbeatInterval  time.Duration
@@ -74,6 +82,7 @@ type Runner struct {
 	capabilitiesFn     func() []contract.TaskCapability
 	configRevisionFn   func() uint64
 	executeTask        func(ctx context.Context, task contract.Task) contract.TaskResult
+	stillEnrolled      func() bool
 	taskWake           chan struct{}
 
 	mu           sync.Mutex // guards state, sendMaxItems, sendMaxBytes
@@ -165,12 +174,15 @@ func NewRunner(opts RunnerOptions) (*Runner, error) {
 		taskPollWaitMS: pollWait, taskPollInterval: pollInterval,
 		taskWorkerInterval: workerInterval,
 		capabilitiesFn:     opts.Capabilities, configRevisionFn: opts.ConfigRevision,
-		executeTask: opts.ExecuteTask, taskWake: make(chan struct{}, 1),
-		state: s, sendMaxItems: maxItems, sendMaxBytes: maxBytes,
+		executeTask: opts.ExecuteTask, stillEnrolled: opts.StillEnrolled,
+		taskWake: make(chan struct{}, 1),
+		state:    s, sendMaxItems: maxItems, sendMaxBytes: maxBytes,
 	}, nil
 }
 
 func (r *Runner) nowMS() int64 { return r.now().UnixMilli() }
+
+func (r *Runner) enrolled() bool { return r.stillEnrolled == nil || r.stillEnrolled() }
 
 func (r *Runner) stateSnapshot() State {
 	r.mu.Lock()
@@ -183,6 +195,9 @@ func (r *Runner) stateSnapshot() State {
 // HeartbeatOnce sends one signed heartbeat and applies the central's
 // confirmations of discarded ranges. It never sends or fetches tasks.
 func (r *Runner) HeartbeatOnce(ctx context.Context) error {
+	if !r.enrolled() {
+		return ErrNotEnrolled
+	}
 	summary, err := r.store.OutboxSummary(ctx)
 	if err != nil {
 		return err
@@ -266,6 +281,9 @@ func centralKeysEqual(a, b []contract.CentralKey) bool {
 // for the next attempt; a permanently rejected item is terminal and does not
 // block the rest; retryable rejections stay pending and return ErrRetryLater.
 func (r *Runner) SyncOutboxOnce(ctx context.Context) error {
+	if !r.enrolled() {
+		return ErrNotEnrolled
+	}
 	st := r.stateSnapshot()
 	if discarded, err := r.store.DiscardStaleOutbox(ctx, r.nowMS(), st.DedupeWindowMS); err != nil {
 		return err
@@ -276,6 +294,9 @@ func (r *Runner) SyncOutboxOnce(ctx context.Context) error {
 	for batchNo := 0; batchNo < maxBatchesPerCall; batchNo++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if !r.enrolled() {
+			return ErrNotEnrolled
 		}
 		maxItems, maxBytes := r.batchLimits()
 		rows, err := r.store.OutboxBatch(ctx, maxItems)
@@ -428,6 +449,10 @@ func (r *Runner) loop(ctx context.Context, interval, maxBackoff time.Duration, f
 		}
 		err := fn(ctx)
 		wait := interval
+		if errors.Is(err, ErrNotEnrolled) {
+			r.log.Info("central: sync loop stopped: node is no longer enrolled", "loop", name)
+			return
+		}
 		if err != nil && ctx.Err() == nil {
 			if fatalSyncError(err) {
 				r.log.Warn("central: sync loop stopped by a fatal contract error", "loop", name, "err", err.Error())

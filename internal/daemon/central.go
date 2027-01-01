@@ -64,6 +64,13 @@ func (d *Daemon) startCentralSync(ctx context.Context) func() {
 		ExecuteTask: func(tctx context.Context, task contract.Task) contract.TaskResult {
 			return d.executeTask(tctx, task, rec)
 		},
+		StillEnrolled: func() bool {
+			if _, err := central.LoadState(dir); err != nil {
+				return false
+			}
+			_, err := central.LoadIdentity(dir)
+			return err == nil
+		},
 	})
 	if err != nil {
 		recCancel()

@@ -29,6 +29,11 @@ const hashTruncateBytes = 16
 // whether this is the first startup and it should generate the key with LoadOrCreate).
 var ErrNoKey = errors.New("redact: hash.key does not exist yet (first startup)")
 
+// ProtectPrivateFile applies the same user-only protection used for hash.key
+// (0600 on POSIX, protected SYSTEM+current-user DACL on Windows) to a private
+// file of Scout (for example the central node key or the enrollment state).
+func ProtectPrivateFile(path string) error { return protectKeyFile(path) }
+
 // Key is the local hash key in memory. bytes is not serialized to any
 // external format except hash.key on first startup.
 type Key struct {

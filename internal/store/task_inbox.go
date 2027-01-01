@@ -198,6 +198,53 @@ func (s *Store) UnuploadedResults(ctx context.Context, limit int) ([]TaskRow, er
 	return out, rows.Err()
 }
 
+// TaskInboxStats summarizes the task inbox for status/doctor.
+type TaskInboxStats struct {
+	Received      int
+	Executing     int
+	Done          int
+	Rejected      int
+	PendingUpload int
+}
+
+// TaskInboxStats reads the task inbox counters (read-only friendly).
+func (s *Store) TaskInboxStats(ctx context.Context) (TaskInboxStats, error) {
+	var out TaskInboxStats
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT state, count(*),
+		       SUM(CASE WHEN result_json IS NOT NULL AND uploaded_at_ms IS NULL THEN 1 ELSE 0 END)
+		FROM task_inbox GROUP BY state`)
+	if err != nil {
+		return out, fmt.Errorf("store: reading task inbox stats: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		var n int
+		var pending sql.NullInt64
+		if err := rows.Scan(&state, &n, &pending); err != nil {
+			return out, err
+		}
+		switch state {
+		case TaskStateReceived:
+			out.Received = n
+		case TaskStateExecuting:
+			out.Executing = n
+		case TaskStateDone:
+			out.Done = n
+		case TaskStateRejected:
+			out.Rejected = n
+		}
+		if pending.Valid {
+			out.PendingUpload += int(pending.Int64)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
 // MarkTaskUploaded records the central's acknowledgement of a stored result.
 func (s *Store) MarkTaskUploaded(ctx context.Context, taskID string, atMS int64) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {

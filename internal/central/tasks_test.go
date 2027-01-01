@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -331,6 +332,28 @@ func TestTaskResultConflictStopsRetry(t *testing.T) {
 	_ = json.Unmarshal(res.Data, &d)
 	if d.Coalesced {
 		t.Fatalf("simulator result was overwritten by the conflicting upload: %+v", res)
+	}
+}
+
+func TestRunnerStopsWhenNotEnrolled(t *testing.T) {
+	e := setupRunnerWith(t, func(o *RunnerOptions) {
+		o.StillEnrolled = func() bool { return false }
+	})
+	ctx := context.Background()
+	if err := e.runner.HeartbeatOnce(ctx); !errors.Is(err, ErrNotEnrolled) {
+		t.Fatalf("HeartbeatOnce = %v, want ErrNotEnrolled", err)
+	}
+	if err := e.runner.SyncOutboxOnce(ctx); !errors.Is(err, ErrNotEnrolled) {
+		t.Fatalf("SyncOutboxOnce = %v, want ErrNotEnrolled", err)
+	}
+	if err := e.runner.PollTasksOnce(ctx); !errors.Is(err, ErrNotEnrolled) {
+		t.Fatalf("PollTasksOnce = %v, want ErrNotEnrolled", err)
+	}
+	if err := e.runner.RunTasksOnce(ctx); !errors.Is(err, ErrNotEnrolled) {
+		t.Fatalf("RunTasksOnce = %v, want ErrNotEnrolled", err)
+	}
+	if got := e.sim.HeartbeatCount(e.state.NodeID); got != 0 {
+		t.Fatalf("heartbeats sent after leaving = %d, want 0", got)
 	}
 }
 

@@ -147,6 +147,7 @@ func runDoctor(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Do
 	checkProcesses(ctx, b, st)
 	checkNOFILE(b)
 	checkBuffer(b, ps, cfg, st, now, meta)
+	checkCentral(ctx, b, ps, cfg, st, now)
 	if opts.Privacy {
 		checkPrivacy(ctx, b, ps, cfg, st)
 	}
