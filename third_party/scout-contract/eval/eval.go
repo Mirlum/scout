@@ -163,7 +163,10 @@ func Watermark(start uint64, terminalIDs []uint64, discarded []contract.Discarde
 	})
 	resolvedTo := start
 	for _, iv := range ivs {
-		if iv.from > resolvedTo {
+		// The next interval must overlap the resolved frontier or start
+		// exactly at the next id (from <= resolvedTo+1). The difference form
+		// avoids overflowing resolvedTo+1 when resolvedTo is MaxUint64.
+		if iv.from > resolvedTo && iv.from-resolvedTo > 1 {
 			break
 		}
 		if iv.to > resolvedTo {

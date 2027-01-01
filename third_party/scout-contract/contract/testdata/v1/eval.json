@@ -1,4 +1,5 @@
 {
+  "wire_version": 1,
   "cases": [
     {
       "name": "liveness/healthy",
@@ -160,7 +161,7 @@
         3,
         5
       ],
-      "expected": 0
+      "expected": 3
     },
     {
       "name": "watermark/gap_stops",
@@ -170,7 +171,7 @@
         2,
         4
       ],
-      "expected": 0
+      "expected": 2
     },
     {
       "name": "watermark/discarded_bridges_gap",
@@ -187,7 +188,7 @@
           "discarded_at_ms": 0
         }
       ],
-      "expected": 0
+      "expected": 5
     },
     {
       "name": "watermark/from_start",
@@ -207,7 +208,7 @@
           "discarded_at_ms": 0
         }
       ],
-      "expected": 10
+      "expected": 14
     },
     {
       "name": "watermark/overlapping_intervals",
@@ -230,7 +231,7 @@
           "discarded_at_ms": 0
         }
       ],
-      "expected": 0
+      "expected": 5
     },
     {
       "name": "watermark/terminal_inside_discarded",
@@ -246,7 +247,7 @@
           "discarded_at_ms": 0
         }
       ],
-      "expected": 0
+      "expected": 3
     },
     {
       "name": "item_disposition/accepted",
@@ -394,7 +395,21 @@
         "unreachable_after_ms": 105000,
         "stale_after_ms": 900000
       }
+    },
+    {
+      "name": "watermark/max_start_unchanged",
+      "fn": "watermark",
+      "start": 18446744073709551615,
+      "expected": 18446744073709551615
+    },
+    {
+      "name": "watermark/adjacent_to_max",
+      "fn": "watermark",
+      "start": 18446744073709551614,
+      "terminal_ids": [
+        18446744073709551615
+      ],
+      "expected": 18446744073709551615
     }
-  ],
-  "wire_version": 1
+  ]
 }

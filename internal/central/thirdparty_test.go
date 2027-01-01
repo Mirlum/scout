@@ -11,11 +11,11 @@ import (
 	"testing"
 )
 
-// TestBundledContractMatchesV010 verifies that the copy of scout-contract
+// TestBundledContractMatchesV011 verifies that the copy of scout-contract
 // bundled under third_party/scout-contract (used by CI/release through the
-// local go.mod replace) is the exact v0.1.0 tree, file by file, against the
+// local go.mod replace) is the exact v0.1.1 tree, file by file, against the
 // committed sha256 manifest (LF-normalized so CRLF checkouts match).
-func TestBundledContractMatchesV010(t *testing.T) {
+func TestBundledContractMatchesV011(t *testing.T) {
 	root := filepath.Join("..", "..", "third_party", "scout-contract")
 	manifestPath := filepath.Join("..", "..", "third_party", "scout-contract.sha256")
 
@@ -23,8 +23,8 @@ func TestBundledContractMatchesV010(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(gomod), "github.com/mirlum/scout-contract v0.1.0") {
-		t.Fatalf("go.mod does not pin github.com/mirlum/scout-contract v0.1.0")
+	if !strings.Contains(string(gomod), "github.com/mirlum/scout-contract v0.1.1") {
+		t.Fatalf("go.mod does not pin github.com/mirlum/scout-contract v0.1.1")
 	}
 
 	mb, err := os.ReadFile(manifestPath)
@@ -32,8 +32,8 @@ func TestBundledContractMatchesV010(t *testing.T) {
 		t.Fatalf("reading manifest: %v", err)
 	}
 	lines := strings.Split(strings.ReplaceAll(string(mb), "\r\n", "\n"), "\n")
-	if len(lines) == 0 || !strings.Contains(lines[0], "v0.1.0") {
-		t.Fatalf("manifest header must name scout-contract v0.1.0: %q", firstLine(lines))
+	if len(lines) == 0 || !strings.Contains(lines[0], "v0.1.1") {
+		t.Fatalf("manifest header must name scout-contract v0.1.1: %q", firstLine(lines))
 	}
 	expected := map[string]string{}
 	for i, line := range lines[1:] {
