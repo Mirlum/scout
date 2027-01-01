@@ -1,8 +1,12 @@
 # Scout
 
-**Scout** es un observador local y de solo lectura de agentes de IA que corren en tu máquina: descubre sesiones de `claude-code`, `opencode` y `hermes`, sigue su actividad en disco (JSONL/SQLite/JSON) y reporta su estado. Funciona como un daemon por usuario + CLI, sin red (ni siquiera loopback) y sin requerir elevación de privilegios.
+**Scout** es un observador local y de solo lectura de agentes de IA que corren en tu máquina: descubre sesiones de `claude-code`, `opencode`, `antigravity` y `codex` (`hermes` es un placeholder no implementado), sigue su actividad en disco (JSONL/SQLite/JSON) y reporta su estado. Funciona como un daemon por usuario + CLI, sin red (ni siquiera loopback) y sin requerir elevación de privilegios.
 
 Los datos persistidos son métricas-only: las rutas de proyecto se hashean con una clave local y el contenido de las transcripciones se descarta.
+
+Documentación de estado actual y handoff para el equipo de la central: [`docs/HANDOFF-CENTRAL.md`](docs/HANDOFF-CENTRAL.md) (solo funcionalidad implementada).
+
+Acuerdo de interfaz y decisiones con el equipo de la central: [`docs/CENTRAL-ACUERDO.md`](docs/CENTRAL-ACUERDO.md). Plan de trabajo conjunto por fases: [`docs/CENTRAL-PLAN.md`](docs/CENTRAL-PLAN.md).
 
 ## Instalación
 

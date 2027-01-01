@@ -157,9 +157,9 @@ func TestCanarioPrivacidad(t *testing.T) {
 		// (the sweep below, via ContractTables), and the path does not leak into
 		// ANY other location (specific assertions after the sweep).
 		if _, err := tx.Exec(`INSERT INTO agent_locations
-			(agent_id, working_directory, host, display_name, updated_at)
-			VALUES (?, ?, 'canario-host', ?, 1764806400000)`,
-			agentID, slug, slug+" "+"c1234"); err != nil {
+			(agent_id, working_directory, host, display_name, title, updated_at)
+			VALUES (?, ?, 'canario-host', ?, ?, 1764806400000)`,
+			agentID, slug, slug+" "+"c1234", "Canario título local c1234"); err != nil {
 			return err
 		}
 		for i, fields := range muestras {
@@ -201,6 +201,26 @@ func TestCanarioPrivacidad(t *testing.T) {
 		if _, err := tx.Exec(`INSERT INTO dedup_state
 			(fuente, id, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, ord)
 			VALUES (?, 'msg-canario-dedup-visible', 10, 5, 0, 0, 0)`, safeSource); err != nil {
+			return err
+		}
+		// v1.18: definition discovery (LOCAL-ONLY). Seed ONE definition + ONE
+		// occurrence (its cleartext path is SANCTIONED here, like
+		// agent_locations) + ONE link. The sweeps verify BOTH sides: no SECRET
+		// reaches them (they are in ContractTables → dumped → swept), and the
+		// cleartext path lives ONLY in definition_occurrences (the path-sweep
+		// excludes that table; assertion 4c verifies the sanctioned exception).
+		if _, err := tx.Exec(`INSERT INTO definitions (kind, name, description, first_seen, last_seen)
+			VALUES ('agent', 'reviewer', 'Revisa el código del proyecto', 1764806400000, 1764806400000)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO definition_occurrences
+			(kind, name, path, harness, scope, source_path, fingerprint, size_bytes, mtime_ms, certainty, read_status, first_seen, last_seen)
+			VALUES ('agent', 'reviewer', ?, 'opencode', 'declared', ?, 'fp-canario-000', 100, 1764806400000, 'alta', 'ok', 1764806400000, 1764806400000)`,
+			slug+"/ND/.opencode/agent/reviewer.md", slug); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO definition_links (kind, name, agent_id, harness, origin, first_seen, last_seen)
+			VALUES ('agent', 'reviewer', ?, 'opencode', 'measured', 1764806400000, 1764806400000)`, agentID); err != nil {
 			return err
 		}
 		// hash_key_id in meta: ONLY the fingerprint, never the key (§6.2, R8).
@@ -279,12 +299,13 @@ func TestCanarioPrivacidad(t *testing.T) {
 				"If you just expanded the allowlist (§3.1) or touched redact/store, that is where the hole is.", marker)
 		}
 	}
-	// (2) PATHS: the entire dump EXCEPT the agent_locations rows (the raw
-	// .db/-wal bytes contain the sanctioned table and cannot be filtered
-	// — its specific-column coverage is in (3) and 4b) + the log.
+	// (2) PATHS: the entire dump EXCEPT the SANCTIONED local-only path tables
+	// (agent_locations AND, v1.18, definition_occurrences — the raw .db/-wal
+	// bytes contain them and cannot be filtered; their specific-column coverage
+	// is in (3), 4b and 4c) + the log.
 	var sinLocations []string
 	for _, line := range strings.Split(dbDump, "\n") {
-		if !strings.HasPrefix(line, "agent_locations:") {
+		if !strings.HasPrefix(line, "agent_locations:") && !strings.HasPrefix(line, "definition_occurrences:") {
 			sinLocations = append(sinLocations, line)
 		}
 	}
@@ -362,6 +383,34 @@ func TestCanarioPrivacidad(t *testing.T) {
 	// been swept against the SECRETS; here, it is the path specifically.
 	if strings.Contains(logs, slug) {
 		t.Fatalf("v1.6: the cleartext path appeared in the process log (only agent_locations and the local status table carry it)")
+	}
+
+	// --- 4c) v1.18 definition discovery: definition_occurrences.path is the
+	// SANCTIONED local-only home of a definition's cleartext path (like
+	// agent_locations.working_directory). It DOES live there, and does NOT leak
+	// into samples/attrs, sync_outbox, cursors, agents, definitions.description
+	// (user text, LOCAL-ONLY, P2) or the log (already swept above).
+	var occPath string
+	if err := rd.DB().QueryRow(`SELECT path FROM definition_occurrences WHERE name = 'reviewer'`).Scan(&occPath); err != nil {
+		t.Fatalf("definition_occurrences: the seeded row is missing (the canary does not cover the new table → vacuous gate §9.2): %v", err)
+	}
+	if !strings.Contains(occPath, slug) {
+		t.Fatalf("definition_occurrences.path without the cleartext path (the canary would be vacuous for the sanctioned exception): %q", occPath)
+	}
+	for _, q := range []string{
+		`SELECT COALESCE(group_concat(COALESCE(attrs, '')), '') FROM samples`,
+		`SELECT COALESCE(group_concat(payload), '') FROM sync_outbox`,
+		`SELECT COALESCE(group_concat(fuente), '') FROM cursors`,
+		`SELECT COALESCE(group_concat(agent_id), '') FROM agents`,
+		`SELECT COALESCE(group_concat(COALESCE(description, '')), '') FROM definitions`,
+	} {
+		var blob string
+		if err := rd.DB().QueryRow(q).Scan(&blob); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(blob, slug) || strings.Contains(blob, "acme-corp") {
+			t.Fatalf("v1.18: the cleartext definition path leaked outside definition_occurrences (%s)", q)
+		}
 	}
 
 	// --- 5) D1 case: the parser error records the element's offset + hash,

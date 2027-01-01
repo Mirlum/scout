@@ -104,9 +104,11 @@ func TestTask7HeaderMatchesRootRowsInRealTree(t *testing.T) {
 		t.Fatalf("filas raíz de la tabla = %d, cabecera = %d — la cuenta de la cabecera y la tabla DESACUERAN (caso 12 vs 13 del propietario)", rootRows, view.Summary.Agents)
 	}
 
-	// 'Terapp 15gxl' existe UNA vez: una sesión nativa, una fila (identidad v1).
-	if n := strings.Count(out, "Terapp 15gxl"); n != 1 {
-		t.Fatalf("'Terapp 15gxl' aparece %d veces en la tabla, want 1 (una sesión una fila)", n)
+	// 'Terapp - 15gxl' existe UNA vez: una sesión nativa, una fila (identidad
+	// v1). v1.17: la etiqueta humana es "<proyecto> - <id>" (sin agente en
+	// este fixture, que no trae attrs de agente).
+	if n := strings.Count(out, "Terapp - 15gxl"); n != 1 {
+		t.Fatalf("'Terapp - 15gxl' aparece %d veces en la tabla, want 1 (una sesión una fila)", n)
 	}
 	// Y ninguna fila se repite (ids únicos entre las filas dibujadas).
 	seen := map[string]bool{}
@@ -158,7 +160,8 @@ func agentColumn(line string) string {
 	if line == "" || strings.HasPrefix(line, "scout status") || strings.HasSuffix(line, "—") {
 		return ""
 	}
-	// La primera columna termina en el doble espacio que separa de HARNESS.
+	// La primera columna termina en el doble espacio que separa de STATE
+	// (la columna HARNESS ya no existe: el harness es la fila padre del árbol).
 	i := strings.Index(line, "  ")
 	if i < 0 {
 		return ""

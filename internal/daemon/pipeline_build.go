@@ -24,6 +24,8 @@ type harnessPipeline struct {
 	redactor  *redact.Redactor
 	jsonl     *parse.JSONLScan
 	sqlite    *parse.SQLiteScan
+	brain     *parse.JSONLBrainScan
+	rollout   *parse.JSONLRolloutScan
 	roots     []string // resolved paths that exist on this OS (§2.0)
 	installed bool     // D3: installed = the existence of DATA
 }
@@ -126,6 +128,18 @@ func buildPipeline(m *manifest.Manifest, key *redact.Key, th parse.Thresholds) (
 			return nil, fmt.Errorf("daemon: sqlite_table_scan strategy of %s: %w", m.Harness, err)
 		}
 		hp.sqlite = scan
+	case parse.StrategyJSONLBrain:
+		scan, err := parse.NewJSONLBrainScan(*m, th)
+		if err != nil {
+			return nil, fmt.Errorf("daemon: jsonl_brain strategy of %s: %w", m.Harness, err)
+		}
+		hp.brain = scan
+	case parse.StrategyJSONLRollout:
+		scan, err := parse.NewJSONLRolloutScan(*m, th)
+		if err != nil {
+			return nil, fmt.Errorf("daemon: jsonl_rollout strategy of %s: %w", m.Harness, err)
+		}
+		hp.rollout = scan
 	default:
 		// json_dir_scan: COMPATIBILITY strategy (D2, legacy pre-1.2 of
 		// opencode) — disabled without the session JSON dirs; it is not

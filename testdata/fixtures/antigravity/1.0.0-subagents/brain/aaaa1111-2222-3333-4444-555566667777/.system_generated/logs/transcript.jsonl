@@ -1,0 +1,13 @@
+{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-11-08T09:12:44Z","content":"system context line","truncated_fields":[]}
+{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-08T09:12:45Z","content":"user request line","truncated_fields":[]}
+{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-08T09:12:46Z","content":"planned first step","thinking":"plan outline","input_tokens":100,"output_tokens":50,"cache_read_tokens":10,"tool_calls":[{"name":"edit","args":{}}],"truncated_fields":[]}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-08T09:12:47Z","content":"planned second step","thinking":"more plan","input_tokens":30,"output_tokens":20,"cache_read_tokens":5,"tool_calls":[{"name":"read","args":{}},{"name":"run","args":{}}],"truncated_fields":[]}
+{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-08T09:12:48Z","content":"generic step","error":"","truncated_fields":[]}
+{"step_index":5,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-11-08T09:12:49Z","content":"checkpoint step","input_tokens":5,"output_tokens":0,"cache_read_tokens":3,"truncated_fields":[]}
+{"step_index":6,"source":"SYSTEM","type":"CONVERSATION_HISTORY","status":"DONE","created_at":"2026-11-08T09:12:50Z","content":"conversation history"}
+{"step_index":7,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","created_at":"2026-11-08T09:12:51Z","content":"error message","error":"synthetic error"}
+{"step_index":8,"source":"MODEL","type":"CODE_ACTION","status":"DONE","created_at":"2026-11-08T09:12:52Z","content":"code action"}
+{"step_index":9,"source":"MODEL","type":"GREP_SEARCH","status":"DONE","created_at":"2026-11-08T09:12:53Z","content":"grep search"}
+{"step_index":10,"source":"MODEL","type":"LIST_DIRECTORY","status":"DONE","created_at":"2026-11-08T09:12:54Z","content":"list directory"}
+{"step_index":11,"source":"MODEL","type":"RUN_COMMAND","status":"DONE","created_at":"2026-11-08T09:12:55Z","content":"run command"}
+{"step_index":12,"source":"MODEL","type":"VIEW_FILE","status":"DONE","created_at":"2026-11-08T09:12:56Z","content":"view file"}

@@ -368,11 +368,11 @@ func TestNOFILEPorPlataforma(t *testing.T) {
 // TestProberNoFalla: process sampling returns per-harness corroboration
 // (GUARANTEED level, A2) without error, even if no processes are alive.
 func TestProberNoFalla(t *testing.T) {
-	res, err := ProbeProcesses(context.Background(), []string{"claude-code", "opencode", "hermes"})
+	res, err := ProbeProcesses(context.Background(), []string{"claude-code", "opencode", "hermes", "antigravity"})
 	if err != nil {
 		t.Fatalf("process sampling: %v", err)
 	}
-	for _, h := range []string{"claude-code", "opencode", "hermes"} {
+	for _, h := range []string{"claude-code", "opencode", "hermes", "antigravity"} {
 		hp, ok := res[h]
 		if !ok {
 			t.Fatalf("harness %s missing from the sampling", h)

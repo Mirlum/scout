@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Versión** | 1.2 (decisiones ratificadas del propietario; base para los criterios de aceptación) |
-| **Fecha** | 14 de diciembre de 2026 |
+| **Versión** | 1.4 (estado al corte 2026-12-31: ~2 semanas de pruebas internas, Etapa 0 vigente; base para los criterios de aceptación) |
+| **Fecha** | 31 de diciembre de 2026 |
 | **Audiencia** | Analistas funcionales, producto e ingeniería |
 | **Propósito** | Ser la referencia única de visión, alcance y reglas del producto, para que el equipo funcional redacte los criterios de aceptación de cada requisito |
 | **Qué NO contiene** | Criterios de aceptación. Contiene requisitos, reglas, estados y preguntas guía; los criterios los redacta el equipo funcional (ver sección 17) |
@@ -67,7 +67,7 @@ Si dos artefactos se contradicen, el conflicto se resuelve **en la guía** antes
 
 > **Scout es el espacio de trabajo para crear, descubrir y administrar agentes de IA, sin importar el harness, el modelo o la máquina donde se ejecuten.**
 
-Un **harness** es el entorno que ejecuta el bucle de un agente (por ejemplo Claude Code, OpenCode, Codex, Hermes).
+Un **harness** es el entorno que ejecuta el bucle de un agente (por ejemplo Claude Code, OpenCode, Codex, Hermes, Antigravity).
 
 **Alcance de la promesa:** la neutralidad se demuestra adaptador por adaptador. Scout solo afirma compatibilidad con lo que tiene capacidades verificadas (sección 7). La portabilidad universal no es una promesa del producto ni de su comunicación comercial (`RN-14`).
 
@@ -127,6 +127,9 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 | Daemon por usuario, binario único, sin red ni privilegios elevados | Construido | `[REPORTADO]` |
 | Parser de OpenCode (SQLite) | Verificado con datos reales del equipo de desarrollo | `[REPORTADO]` |
 | Parser de Claude Code (JSONL) | Verificado con captura real 2.1.347 (2026-12-15), mock Anthropic; subagents/tool_result/resume documentales | `[REPORTADO]` |
+| Antigravity (JSONL brain transcript) | Real-shape verificado contra el host (2026-12-30); título/ubicación desde `agyhub_summaries_proto.pb` (LOCAL-ONLY) y modelo desde `conversations/<uuid>.db` cuando existe (`.pb` opaco → UNKNOWN); subagentes y nombre LOCAL-ONLY; estados reales de turno; cost_source: none | `[REPORTADO]` |
+| Codex (JSONL rollout, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` + `archived_sessions/`) | Real-shape verificado con el binario real 0.180.0 en contenedor (2026-12-31; NVIDIA NIM + mock local para la forma): tokens `thread_token_usage`, modelo `turn_context`, estados `task_started`/`task_complete`, subagentes `parent_thread_id`+`agent_role` (LOCAL-ONLY), título LOCAL-ONLY desde `state_5.sqlite`; `.jsonl.zst` omitido; cost_source: none; hash `ed3ed915…` en `KnownSchemaHashes` | `[REPORTADO]` |
+| Descubrimiento de definiciones (agentes/skills) | `sources.toml` + secciones AGENTS/SKILLS (v1.18–v1.20): opencode/claude-code/antigravity y codex (agentes TOML `.codex/agents`, skills `.codex/skills`/`.agents/skills`); solo frontmatter/TOML metadata + huella HMAC, nunca el cuerpo; rutas LOCAL-ONLY | `[REPORTADO]` |
 | Hermes | No existe; pospuesto | `[DECISIÓN]` |
 | Comandos `status`, `status --live`, `doctor`, `export` | Construidos | `[REPORTADO]` |
 | Contrato `--json` con `contract_version` | Implementado en las 6 superficies de salida JSON, independiente del `schema_version` del buffer (2026-12-14) | `[REPORTADO]` |
@@ -142,6 +145,9 @@ El Hito 1 entregó la base de **descubrimiento y observación local**. Es la mit
 - El nombre `scout` se comprobó libre en GitHub (usuario/org y repo), PyPI y npm el 2026-12-12; no es una búsqueda de marca. Revisar de nuevo antes de publicar (`RF-0.04`).
 - Defectos observados en el uso real (daemon caído sin aviso, sesión duplicada, restos de repintado, sesiones con 0 tokens) se asignaron a cinco encargos de corrección (5, 6, 7, 8 y 9). **Re-verificados el 2026-12-15**: suite dirigida de los encargos — 90 tests en `daemon`/`aggregate`/`store`/`agentloc`/`winpath` + 22 en `cli` (incluidos `TestCursorAvanzaEnLaMismaTxQueLasMuestras`, los 5+4 de lock/supervisión, los 4 de identidad, el repintado del `--live` y `TestKill9AMitadDeBarridoGrande`), 0 fallos; y la suite completa `go test -p 1 ./... -count=1` verde. De los items externos del cierre, **la CI en 3 plataformas (verde 2026-12-20) y la captura real de Claude Code (2.1.347) están hechas**; el soak de una semana y el release siguen pendientes.
 - `uninstall` corrido desde el binario instalado ya no falla en Windows (antes: "Access is denied"): aparta la imagen en ejecución con rename y borra el residuo en el siguiente `install`/`uninstall` (medido el 2026-12-14, con prueba de mutación).
+- **Codex (2026-12-31)**: el fixture certificado (`ed3ed915…`) cubre el camino de mensajes del rollout; las tool calls se cuentan pero el hash debe recertificarse con una captura real que incluya herramientas. Los rollouts comprimidos `.jsonl.zst` se omiten honestamente. En el contenedor de pruebas, NVIDIA NIM traduce `responses`→`chat`: `web_search` va desactivado (solo acepta function tools).
+- **Etiqueta de sesión (v1.20, decisión del owner 2026-12-31)**: la tabla local usa en todos los harness la convención de opencode `<proyecto> · <agente-o-subagente> - <id-corto>`; el título LOCAL-ONLY queda solo como fallback cuando no hay proyecto conocido.
+- **Estado de pruebas (corte 2026-12-31)**: ~2 semanas de pruebas internas (desde 2026-12-15) con CI verde en 3 plataformas, Antigravity y Codex verificados; **carril de validación con usuarios externos aún no iniciado** (0 fichas de cohorte), release descargable y soak de una semana pendientes.
 
 ---
 
@@ -234,6 +240,14 @@ Esta distinción es la causa de la confusión más frecuente:
 
 El Hito 1 solo conoce sesiones. Las etapas siguientes añaden agentes. La interfaz debe mostrar los dos conceptos con nombres distintos.
 
+> **v1.18 — descubrimiento de definiciones (nivel AGENTE, subset opencode-first):** la spec «descubrimiento de definiciones» v0.1 está adoptada con ajustes del owner. `scout sources` declara el **perímetro** de auditoría (`sources.toml`, independiente; por defecto las rutas conocidas de instalación de los harnesses). `scout definitions` y las secciones ── AGENTS ──/── SKILLS ── de `scout status` (one-shot y `--live`) muestran las definiciones que **existen en el disco** —instaladas o no, ejecutadas o no— con su estado **derivado**:
+> - `waiting` — definida, sin ejecuciones ("esperando ejecutarse").
+> - `in use` — N sesiones la corrieron (enlace **workdir-aware** vía `session_v2.agent`: una sesión enciende SOLO la definición bajo SU proyecto).
+> - `huérfana` — una sesión corrió un agente que ya NO tiene definición en disco (alarma).
+> - `MOVED` — la misma huella reapareció en una ruta nueva (alarma anti-evasión: movieron el agente).
+>
+> Solo se lee el **frontmatter** + una **huella HMAC local** (nunca el cuerpo — RN-03). El **daemon** persiste las ocurrencias en la reconciliación (~60 s, no por evento — §9.4) y `--live` las **lee del buffer** (sin escaneo de filesystem por ciclo). Convención verificada: agente = nombre del archivo (`.opencode/agent/*.md`), skill = `name` del frontmatter (`.opencode/skills/*/SKILL.md`). MCP e instrucciones de proyecto: fases posteriores. **Límite honesto:** las huellas con clave local no son comparables entre máquinas (la comparación de flota/central requiere una identidad de flota futura).
+
 ---
 
 ## 6. Ciclo de vida y estados
@@ -268,9 +282,9 @@ El **estado de salud** es independiente del ciclo de vida. Es el contrato visibl
 | **OK** | La fuente de datos crece (hay actividad reciente) o la sesión está en reposo legítimo |
 | **WARNING** | Sin actividad prolongada con procesos vivos del harness (posible bloqueo), o consumo sobre umbral |
 | **CRITICAL** | El harness murió con trabajo en curso, o presupuesto agotado, o un turno terminó en fallo (donde el harness lo expone) |
-| **UNKNOWN** | No se puede saber: formato no reconocido, fuente ilegible, versión sin verificar, daemon caído o datos obsoletos |
+| **UNKNOWN** | No se puede saber con honestidad: formato ROTO (columna crítica faltante), fuente ilegible, daemon caído o datos obsoletos. (v1.17: un formato NO certificado ya no fuerza UNKNOWN — con la lectura sana se deriva el estado real y la certificación es información de auditoría que solo `doctor` reporta) |
 
-**Motivos válidos de `UNKNOWN` (vigentes):** `daemon_not_running`, `stale`, `schema_unverified`, `schema_drift`, `source_unreadable`. `version_unverified` queda **reservado para la Etapa 3**, cuando exista un productor real (pruebas de contrato por versión de harness); no se emite hoy.
+**Motivos válidos de `UNKNOWN` (vigentes, v1.17):** `daemon_not_running`, `stale`, `schema_drift`, `source_unreadable`. `schema_unverified` permanece en el contrato SOLO para muestras persistidas por scouts anteriores (ya no se emite: la verificación mecánica —columnas críticas presentes + lectura sana— decide el estado; el hash observado es bitácora de auditoría en `schema_observations`/`doctor`). `version_unverified` queda **reservado para la Etapa 3**, cuando exista un productor real (pruebas de contrato por versión de harness); no se emite hoy.
 
 **Confianza:** cada muestra es `medido` (leído directamente de la fuente) o `estimado` (derivado, por ejemplo costo calculado o vida inferida).
 
@@ -298,16 +312,16 @@ Cada integración (adaptador) declara qué operaciones soporta. La interfaz mues
 
 **Matriz actual** (a completar por etapa):
 
-| Operación | OpenCode | Claude Code | Hermes |
-|---|---|---|---|
-| Descubrir y observar | Soportado | Parcial (`schema_unverified`) | No existe |
-| Vincular proceso con sesión | Parcial (best-effort por directorio de trabajo) | Parcial | No existe |
-| Crear agente | No verificado | No verificado | No existe |
-| Ejecutar / Detener | No verificado | No verificado | No existe |
-| Retirar con limpieza | No verificado | No verificado | No existe |
-| Pausar | No verificado | No verificado | No existe |
-| Cambiar modelo (sesiones futuras) | No verificado | No verificado | No existe |
-| Migrar | No verificado | No verificado | No existe |
+| Operación | OpenCode | Claude Code | Antigravity | Hermes | Codex |
+|---|---|---|---|---|---|
+| Descubrir y observar | Soportado | Parcial (captura real 2.1.347; subagents/tool_result/resume documentales) | Soportado (JSONL brain transcript; título/modelo/estados reales; `.pb` sin `.db` → UNKNOWN) | No existe | Soportado (jsonl_rollout, captura 0.180.0; subagentes; `.jsonl.zst` omitido) |
+| Vincular proceso con sesión | Parcial (best-effort por directorio de trabajo) | Parcial | Best-effort (patrón `antigravity`) | No existe | Best-effort (patrón `codex`) |
+| Crear agente | No verificado | No verificado | No verificado | No existe | No verificado |
+| Ejecutar / Detener | No verificado | No verificado | No verificado | No existe | No verificado |
+| Retirar con limpieza | No verificado | No verificado | No verificado | No existe | No verificado |
+| Pausar | No verificado | No verificado | No verificado | No existe | No verificado |
+| Cambiar modelo (sesiones futuras) | No verificado | No verificado | No verificado | No existe | No verificado |
+| Migrar | No verificado | No verificado | No verificado | No existe | No verificado |
 
 **Decisión de diseño (`R12`) `[DECISIÓN]`:** el vínculo entre un proceso y una sesión concreta depende del directorio de trabajo del proceso y puede no estar disponible. Cuando no lo está, la detección de “harness muerto” degrada a nivel de harness, con confianza `estimado` y motivo explícito. `doctor` reporta si el vínculo está disponible por harness y qué se pierde; el porcentaje por sesión se añadirá cuando el vínculo se implemente (Etapa 3).
 
@@ -324,6 +338,13 @@ Etapa 0 ─► Etapa 1 ─► Etapa 2 ─► Etapa 3 ─► Etapa 4 ─► Etapa
    └──── Carril de validación con usuarios, en paralelo desde el inicio ────┘
 ```
 
+**Estado vigente (corte 2026-12-31) — Etapa 0, ~2 semanas de pruebas internas.**
+
+- **Pruebas internas (desde 2026-12-15, ~2 semanas):** CI verde en las 3 plataformas (2026-12-20), re-verificación de los encargos de corrección, Antigravity (2026-12-30/31) y Codex (2026-12-31) implementados y probados de extremo a extremo (contenedor + NVIDIA NIM + fixture/hash + sesiones y subagentes reales), descubrimiento de definiciones (v1.18) y convención de etiquetas `<proyecto> · <agente> - <id-corto>` (v1.20).
+- **Carril de validación (11.4, V-04):** la síntesis de las dos semanas **no tiene fichas de cohorte todavía** — 0 entrevistas externas (`V-01`..`V-03` pendientes). Sin evidencia de usuarios no se reordena el plan ni se cambia de etapa.
+- **Criterios de salida de Etapa 0 aún pendientes:** release descargable con checksums (`RF-0.03`), soak de una semana en dos máquinas (`RF-0.07`), canal público de reportes (`RF-0.08`), y validación externa (10 entrevistas cualificadas + 5 instalaciones externas como señal secundaria).
+- **Qué sigue:** cerrar Etapa 0 (publicar release + soak + arrancar cohorte y entrevistas). **No se avanza a Etapa 1 (crear agentes) hasta cumplir el criterio de salida de Etapa 0.**
+
 ### Etapa 0 — Cierre del Hito 1 y salida al público
 
 **Objetivo:** dejar el descubrimiento listo para que otras personas lo instalen y lo usen.
@@ -333,7 +354,7 @@ Etapa 0 ─► Etapa 1 ─► Etapa 2 ─► Etapa 3 ─► Etapa 4 ─► Etapa
 | ID | Requisito | Prioridad |
 |---|---|---|
 | `RF-0.01` | La integración continua se ejecuta en Windows, macOS y Linux contra el repositorio remoto y queda en verde, incluidas las pruebas de privacidad y de presupuesto de recursos | Debe |
-| `RF-0.02` | El parser de Claude Code se valida con una captura de una instalación real (versión registrada); el estado `schema_unverified` solo se retira cuando esa captura lo valida | Debe |
+| `RF-0.02` | El parser de Claude Code se valida con una captura de una instalación real (versión registrada); el hash de la captura se registra en `KnownSchemaHashes` y `doctor` reporta la brecha de certificación como información de auditoría (v1.17: `schema_unverified` ya no es un estado — el parser deriva el estado real de los datos mecánicamente verificados) | Debe |
 | `RF-0.03` | Existe una release descargable con binarios por plataforma y sumas de verificación; instalar no requiere tener Go | Debe |
 | `RF-0.04` | El nombre del producto se verifica en GitHub, PyPI y npm, o se decide renombrar antes de publicar | Debe |
 | `RF-0.05` | El README declara qué hace y qué no hace el producto, y las limitaciones por harness | Debe |
@@ -829,3 +850,4 @@ Las cifras de encuestas provienen de proveedores con interés comercial; úselas
 | 1.1 | 10-dic-2026 | Incorpora la revisión: alcance de la promesa de compatibilidad; cohorte con excepciones; origen reducido a Descubierto y Creado aquí; reglas `RN-13` (archivos modificados) y `RN-14` (sin portabilidad universal); etapa 0 sin exigir uso del monitor; etapa 1 con retorno por necesidad real; etapa 2 concentrada en skills y MCP, con backlog condicionado; métricas por separado; jerarquía de fuentes de verdad, ruta de lectura y gobierno del documento |
 | 1.2 | 14-dic-2026 | Renombrado a **Mirlum**; ratificados nombre, licencia **MIT** (Mirlum Tools), **umbrales desactivados por defecto**, **`contract_version`** y **rutas hash/basename**; corregidas las contradicciones de honestidad (CI no ejecutada, `version_unverified` reservado, criterio de salida completo, `RF-3.01`, `RF-4.04`, `RN-03`/`display_name`, porcentaje de vínculo); añadidos `RF-0.10` y `RF-0.11` |
 | 1.3 | 20-dic-2026 | **CI verde en las 3 plataformas** (`RF-0.01`) + `matrix-binaries`. Gate de presupuesto a escala completa (§9.4): debounce del camino de eventos (ventana de silencio final + max-wait 60 s) y prober con caché de identidad (CPU reposo 0.13 %→0.00 %). **Decisiones del propietario**: cap de CPU en tormenta (red de seguridad) 2.0 %→3.0 % y umbral de línea base débil 0.05 %→0.30 % (§15.1). Fixes de CI (pasos de install posix, datadir XDG de macOS §2.0, referencias de nombres de test §13). Dos bugs de fricción de primer arranque en Windows (cold path: datadir de hash.key + aviso falso de manifests.d). Limitaciones/RNF actualizados (mediciones en 3 plataformas). Migración a inglés del código (producción + salida al usuario 100 %; tests ~2/3) |
+| 1.4 | 31-dic-2026 | **Estado al corte tras ~2 semanas de pruebas internas (desde 2026-12-15)**: Etapa 0 sigue vigente, carril de validación externa sin iniciar (0 fichas de cohorte; la síntesis de las dos semanas no cambia el orden de etapas). Hito 1 ampliado con **Antigravity** (v1.19: jsonl_brain, título/ubicación LOCAL-ONLY, subagentes y estados de turno reales) y **Codex** (v1.20: `jsonl_rollout` sobre `~/.codex`, subagentes, estados `task_started/task_complete`, título LOCAL-ONLY desde `state_5.sqlite`, fixture 0.180.0 + hash `ed3ed915…`, `.jsonl.zst` omitido) y **descubrimiento de definiciones** (v1.18–v1.20: `sources.toml`, AGENTS/SKILLS, agentes TOML `.codex/agents`). Convención de etiqueta local `<proyecto> · <agente-o-subagente> - <id-corto>` (v1.20). Matriz de capacidades añade la columna Codex. Pendientes de Etapa 0: release descargable, soak de una semana en dos máquinas, canal público y validación externa (10 entrevistas + 5 instalaciones) |

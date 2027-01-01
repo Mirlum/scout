@@ -1,0 +1,89 @@
+# antigravity manifest (§3.3) — DERIVED FROM THE EMPIRICAL ANALYSIS of the
+# host's REAL installation (Google Antigravity desktop app, `~/.gemini/antigravity`
+# and the IDE store `~/.gemini/antigravity-ide`, same on-disk shape — capture
+# 2026-12-30).
+#
+# SOURCE DECISION (honest): Antigravity writes ONE JSONL transcript per
+# conversation under `brain/<uuid>/.system_generated/logs/transcript.jsonl`
+# (plain, self-describing: created_at, source, type, status, step_index,
+# input_tokens/output_tokens/cache_read_tokens, tool_calls, content). It has
+# NO title/location/model/cost. Those side sources were mapped empirically
+# (2026-12-30):
+#   - `agyhub_summaries_proto.pb` (root, both desktop and IDE): minimal
+#     protobuf wire decode → session title + workspace `file://` URIs
+#     (LOCAL-ONLY metadata; never enters samples/attrs).
+#   - `conversations/<uuid>.db` (SQLite, only some conversations): table
+#     `gen_metadata` blob → model slug. Conversations stored only as opaque
+#     `.pb` have NO readable model → model stays UNKNOWN (honest). Costs are
+#     NOT mapped → cost_source: none (same posture as claude-code).
+#   - `brain/<parent-uuid>/.system_generated/subagents/<child-uuid>.json`:
+#     verified parent→child link (`conversationId` = child uuid; the child has
+#     its own brain/<child-uuid>/ transcript). Resolved only when both parent
+#     and child exist in the same root and the claim is unique; otherwise the
+#     child stays a root (D6/X2/H2 analog). `subagentDescriptor.role` (else
+#     `typeName`) is read ONLY as the child's LOCAL-ONLY display name (table
+#     label "<session> · <subagent> - <id>"); it never enters samples/attrs/
+#     display_name/--json/export.
+#
+# VERIFIED against the host: distinct line keys + source/type/status values of
+# a real session (structural keys only — content is NEVER read).
+harness: antigravity
+paths:
+  linux:   ["~/.gemini/antigravity", "~/.gemini/antigravity-ide"]
+  darwin:  ["~/.gemini/antigravity", "~/.gemini/antigravity-ide"]
+  windows: ["%USERPROFILE%\\.gemini\\antigravity", "%USERPROFILE%\\.gemini\\antigravity-ide"]
+strategy: jsonl_brain
+params:
+  # One conversation per directory under <root>/brain (uuid-named). The
+  # browser-profile / -backup / -cli variants are NOT declared (cache/duplicates),
+  # see §2.4.
+  session_dir: "brain"
+  transcript: ".system_generated/logs/transcript.jsonl"
+  # Verified parent→subagent links (capture 2026-12-30): a parent session dir
+  # holds `.system_generated/subagents/<child-uuid>.json` whose
+  # `conversationId` is the child brain uuid (the child has its own dir) and
+  # whose `subagentDescriptor.role`/`typeName` is the child's LOCAL-ONLY
+  # display name. Dangling/ambiguous links stay root.
+  subagents: ".system_generated/subagents"
+  # Timestamp of a line (ISO 8601, RFC3339).
+  timestamp: "created_at"
+  # Lines carry the role in `source` (not a claude-code style `type`):
+  # MODEL (assistant/planner), SYSTEM, USER_EXPLICIT (the human prompt).
+  roles:
+    model: ["MODEL"]
+    user: ["USER_EXPLICIT"]
+    system: ["SYSTEM"]
+  # Token counters are TOP-LEVEL integers (no message.usage nesting) and are
+  # per-step: they SUM across the session (there is no claude-code "one turn =
+  # N lines with the same usage" to dedup).
+  tokens:
+    input: [input_tokens]
+    output: [output_tokens]
+    cache_read: [cache_read_tokens]
+  # Optional LOCAL-ONLY side metadata (relative to the root). Title/workspace
+  # never enter samples/attrs; model crosses the allowlisted redaction
+  # boundary into samples.model.
+  metadata:
+    summaries: "agyhub_summaries_proto.pb"
+    conversations: "conversations"
+  # Completed-turn marker (verified on the host, 2026-12-30): the LAST step
+  # of a finished Antigravity session is a MODEL PLANNER_RESPONSE with status
+  # DONE and NO tool_calls (the model's final reply). That real transcript
+  # fact derives OK/turno_succeeded (same meaning as opencode's
+  # idle_outcome=succeeded). Any other final step (tool step, PLANNER_RESPONSE
+  # with pending tool_calls, or USER_INPUT without reply) is NOT a confirmed
+  # success → recency fallback (actividad_reciente if fresh, else historica).
+  turn:
+    done_source: "MODEL"
+    done_type: "PLANNER_RESPONSE"
+    done_status: "DONE"
+# Only the metrics cross the redaction boundary (§6.2): content/tool args stay
+# out. `content`, `thinking`, `tool_calls` are structural only (tool_calls is
+# COUNTED, never projected). No project/cwd identifier exists in the
+# transcript → hash is empty (no project_hash for antigravity).
+allow: [timestamp, input_tokens, output_tokens, cache_read_tokens, model]
+hash: []
+capabilities: [observe]
+exec: null              # reserved for WASM or a subprocess (§3.2)
+cost_source: none       # no cost in the transcript (the .db protobuf has it — deferred)
+confidence: measured    # tokens are read directly from the transcript

@@ -7,10 +7,11 @@
 //	  project_hash correlation).
 //	daemon: lock/liveness (C2) and sample freshness (C1) — reports
 //	  daemon_not_running and stale here too.
-//	manifests: embedded load + manifests.d (ADR-0007) and verification of the
-//	  observed shape vs fixture hashes (A1): opencode → verified against
-//	  host if there is data; claude-code → HONEST schema_unverified
-//	  (note: it will be closed with a real capture, ORD); hermes → placeholder.
+//	manifests: embedded load + manifests.d (ADR-0007) and certification of the
+//	  observed shape vs fixture hashes (A1, v1.17): the hash is AUDIT
+//	  information — states come from mechanically verified data (critical
+//	  columns present + clean read); an uncertified shape is reported HERE as
+//	  "format not certified" until a real capture registers its hash.
 //	sources: for each manifest, resolved roots: accessibility and the
 //	  THREE .db/-wal/-shm files for SQLite (D2/G2: -wal without -shm → WARN
 //	  with the explanation of the closed harness).
@@ -36,6 +37,7 @@ import (
 
 	"github.com/mirlum/scout/internal/config"
 	"github.com/mirlum/scout/internal/daemon"
+	"github.com/mirlum/scout/internal/defsource"
 	"github.com/mirlum/scout/internal/harness/manifest"
 	"github.com/mirlum/scout/internal/paths"
 	"github.com/mirlum/scout/internal/store"
@@ -141,6 +143,7 @@ func runDoctor(ctx context.Context, ps paths.PathSet, cfg config.Config, opts Do
 	checkDaemon(b, ps, cfg, st, now)
 	checkManifests(b, ps, st)
 	checkSources(b, cfg)
+	checkDefinitions(ctx, b, ps, st)
 	checkProcesses(ctx, b, st)
 	checkNOFILE(b)
 	checkBuffer(b, ps, cfg, st, now, meta)
@@ -378,7 +381,11 @@ func checkManifests(b *checkBuilder, ps paths.PathSet, st *store.Store) {
 		case daemonHashKnown(obs.SchemaHash):
 			b.add(g, name, CheckOK, fmt.Sprintf("schema verified against real host fixtures (A1, hash %s…)", shortHash(obs.SchemaHash)))
 		default:
-			b.add(g, name, CheckWARN, fmt.Sprintf("schema_unverified: hash %s… with no known fixture (A1) — honest UNKNOWN until a real capture (§9.5)", shortHash(obs.SchemaHash)))
+			// v1.17: an unknown hash is CERTIFICATION information, not a state
+			// gate — the states come from mechanically verified data (critical
+			// columns present + clean read). The gap stays visible HERE (the
+			// technical report) until a real capture certifies the shape.
+			b.add(g, name, CheckWARN, fmt.Sprintf("format not certified: hash %s… is not a verified fixture — states come from mechanically verified data; register a real capture to certify (§9.5, v1.17)", shortHash(obs.SchemaHash)))
 		}
 		// Declared uncertainties of the design (§12 ORD, §2.3): the host does not
 		// have claude-code (manifest already verified with a real capture) and hermes comes later.
@@ -387,6 +394,10 @@ func checkManifests(b *checkBuilder, ps paths.PathSet, st *store.Store) {
 			b.add(g, h+" note", CheckWARN, "verified with real capture 2.1.347 (2026-12-15); subagents/tool_result/resume remain documentary (§12 step 7)")
 		case "hermes":
 			b.add(g, h+" note", CheckWARN, "placeholder manifest (§2.3): verify pending — construction deferred to the next milestone (§12)")
+		case "antigravity":
+			b.add(g, h+" note", CheckWARN, "jsonl transcript source (§2.4); title/workspace from agyhub_summaries_proto.pb (LOCAL-ONLY) and model from conversations/<uuid>.db gen_metadata when present — .pb-only conversations stay model UNKNOWN; cost_source: none")
+		case "codex":
+			b.add(g, h+" note", CheckWARN, "jsonl_rollout source (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl; capture 0.180.0, 2026-12-31); title from state_5.sqlite threads.title (LOCAL-ONLY); compressed .jsonl.zst skipped; cost_source: none")
 		}
 	}
 }
@@ -447,6 +458,62 @@ func checkSources(b *checkBuilder, cfg config.Config) {
 			n := countSubDirs(root)
 			b.add(g, h+" "+baseOf(root), CheckOK, fmt.Sprintf("root accessible (%d project/session dirs, D9)", n))
 		}
+	}
+}
+
+// ---------------------------------------------------------------- definitions (v1.18)
+
+// checkDefinitions reports the definition-discovery state (spec «descubrimiento
+// de definiciones» v0.1, adopted v1.18): the declared perimeter (sources.toml),
+// the occurrences the daemon persisted, the CANDIDATES and unreadable ones (RN-06
+// honesty) and the detected MOVES (the anti-evasion signal). It never FAILS the
+// doctor — discovery is a bonus; the state report is the contract.
+func checkDefinitions(ctx context.Context, b *checkBuilder, ps paths.PathSet, st *store.Store) {
+	g := "definitions"
+	srcFile, err := defsource.Load(ps.ConfigDir)
+	if err != nil {
+		b.add(g, "sources", CheckWARN, "sources.toml unreadable: "+err.Error())
+		return
+	}
+	if len(srcFile.Sources) == 0 {
+		b.add(g, "sources", CheckINFO, "no definition sources declared — scout reads nothing until you add one (`scout sources add --kind agent --path <folder>`)")
+		return
+	}
+	b.add(g, "sources", CheckOK, fmt.Sprintf("%d declared source(s) (sources.toml — the audit perimeter)", len(srcFile.Sources)))
+	if st == nil {
+		b.add(g, "occurrences", CheckINFO, "no buffer: the daemon has not scanned/persisted definitions yet (`scout watch`)")
+		return
+	}
+	occs, err := st.LoadDefinitionOccurrences(ctx)
+	if err != nil {
+		b.add(g, "occurrences", CheckWARN, "occurrences unreadable: "+err.Error())
+		return
+	}
+	if len(occs) == 0 {
+		b.add(g, "occurrences", CheckINFO, "no occurrences persisted yet (the daemon scans on the reconcile cycle, ~60s)")
+		return
+	}
+	var candidates, unreadable int
+	for _, o := range occs {
+		switch o.ReadStatus {
+		case "candidate":
+			candidates++
+		case "unreadable", "too_large":
+			unreadable++
+		}
+	}
+	b.add(g, "occurrences", CheckOK, fmt.Sprintf("%d definition(s) discovered and persisted (%d candidate, %d unreadable)", len(occs), candidates, unreadable))
+	if candidates > 0 {
+		b.add(g, "candidates", CheckWARN, fmt.Sprintf("%d candidate definition(s) need confirmation (malformed frontmatter — `scout definitions`)", candidates))
+	}
+	if unreadable > 0 {
+		b.add(g, "unreadable", CheckWARN, fmt.Sprintf("%d occurrence(s) unreadable or over the size cap (permissions / too large)", unreadable))
+	}
+	moves, _ := st.LoadDefinitionMoves(ctx)
+	if len(moves) > 0 {
+		b.add(g, "moves", CheckWARN, fmt.Sprintf("%d move(s): the same fingerprint at a NEW path (a definition was moved — `scout definitions`)", len(moves)))
+	} else {
+		b.add(g, "moves", CheckOK, "no moves detected")
 	}
 }
 
@@ -524,7 +591,7 @@ func countSubDirs(root string) int {
 
 func checkProcesses(ctx context.Context, b *checkBuilder, st *store.Store) {
 	g := "processes"
-	harnesses := []string{"claude-code", "opencode", "hermes"}
+	harnesses := []string{"claude-code", "opencode", "hermes", "antigravity", "codex"}
 	res, err := watcher.ProbeProcesses(ctx, harnesses)
 	if err != nil {
 		b.add(g, "sampling", CheckWARN, "process sampling unavailable (A2 corroboration degraded): "+err.Error())
@@ -629,7 +696,7 @@ func checkBuffer(b *checkBuilder, ps paths.PathSet, cfg config.Config, st *store
 	if ostats, err := st.LoadOutboxStats(ctx); err != nil {
 		b.add(g, "sync_outbox", CheckWARN, err.Error())
 	} else {
-		b.add(g, "sync_outbox", CheckINFO, fmt.Sprintf("%d row(s), %d pending (milestone 1: no push, §5)", ostats.Total, ostats.Pending))
+		b.add(g, "sync_outbox", CheckINFO, fmt.Sprintf("%d row(s), %d pending, %d discarded range(s) unconfirmed (§5)", ostats.Total, ostats.Pending, ostats.DiscardedRanges))
 	}
 	if stats, err := st.LoadCursorStats(ctx); err != nil {
 		b.add(g, "cursors", CheckWARN, err.Error())

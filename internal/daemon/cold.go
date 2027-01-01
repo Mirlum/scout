@@ -68,6 +68,13 @@ type ColdLocation struct {
 	AgentID          string
 	WorkingDirectory string
 	DisplayName      string
+	// Title is the LOCAL-ONLY real session title (v1.7, Antigravity): shown
+	// only in the local status table, never in --json.
+	Title string
+	// Subagent is the LOCAL-ONLY verified subagent display name (v1.8,
+	// Antigravity link descriptor role/typeName, pattern-redacted): shown
+	// only in the local table label, never in --json.
+	Subagent string
 }
 
 // ColdResult is the complete result of the cold sweep.
@@ -187,6 +194,34 @@ func ColdScan(ctx context.Context, opts ColdOptions) (*ColdResult, error) {
 					absorbJSONL(&ch, jr)
 				}
 			}
+		case parse.StrategyJSONLBrain:
+			for _, root := range hp.roots {
+				if scanCtx.Err() != nil {
+					ch.Errors = append(ch.Errors, "sweep interrupted by the time limit (A4)")
+					break
+				}
+				br, err := hp.brain.Scan(root, now, hp.redactor,
+					parse.JSONLBrainScanOptions{KnownSchemaHashes: KnownSchemaHashes})
+				if err != nil {
+					ch.Errors = append(ch.Errors, fmt.Sprintf("%s: %v", hp.man.Harness, err))
+					continue
+				}
+				absorbBrain(&ch, br)
+			}
+		case parse.StrategyJSONLRollout:
+			for _, root := range hp.roots {
+				if scanCtx.Err() != nil {
+					ch.Errors = append(ch.Errors, "sweep interrupted by the time limit (A4)")
+					break
+				}
+				rr, err := hp.rollout.Scan(root, now, hp.redactor,
+					parse.JSONLRolloutScanOptions{KnownSchemaHashes: KnownSchemaHashes})
+				if err != nil {
+					ch.Errors = append(ch.Errors, fmt.Sprintf("%s: %v", hp.man.Harness, err))
+					continue
+				}
+				absorbRollout(&ch, rr)
+			}
 		default:
 			// json_dir_scan: COMPATIBILITY strategy (D2) — no passes.
 		}
@@ -198,6 +233,91 @@ func ColdScan(ctx context.Context, opts ColdOptions) (*ColdResult, error) {
 	res.Elapsed = time.Since(start)
 	res.TimedOut = scanCtx.Err() != nil
 	return res, nil
+}
+
+// absorbBrain adds the result of a jsonl_brain scan to the cold harness.
+func absorbBrain(ch *ColdHarness, br *parse.JSONLBrainScanResult) {
+	ch.Samples = append(ch.Samples, br.Samples...)
+	ch.Agents = append(ch.Agents, br.Agents...)
+	// Locations/titles/subagent names (v1.7/v1.8): LOCAL-ONLY, in memory of
+	// this sweep only. Title and subagent name are pattern-redacted like the
+	// hot path (content/descriptor-derived text may carry secrets).
+	for _, f := range br.Files {
+		ws := strings.TrimSpace(f.Workspace)
+		title := strings.TrimSpace(f.Title)
+		sub := strings.TrimSpace(f.Subagent)
+		if ws == "" && title == "" && sub == "" {
+			continue
+		}
+		if title != "" {
+			title = redact.PatternRedact(title)
+		}
+		if sub != "" {
+			sub = redact.PatternRedact(sub)
+		}
+		ch.Locations = append(ch.Locations, ColdLocation{
+			AgentID:          f.AgentID,
+			WorkingDirectory: ws,
+			DisplayName:      agentloc.Display(ws, f.AgentID),
+			Title:            title,
+			Subagent:         sub,
+		})
+	}
+	if br.SchemaHash != "" {
+		ch.SchemaHash = br.SchemaHash
+		ch.SchemaKnown = br.SchemaKnown
+	}
+	if br.SchemaIssue != "" {
+		ch.SchemaIssue = br.SchemaIssue
+	}
+	if br.SourceUnreadable {
+		ch.SourceUnreadable = true
+		if br.UnreadableDetail != "" {
+			ch.UnreadableDetail = br.UnreadableDetail
+		}
+	}
+}
+
+// absorbRollout adds the result of a jsonl_rollout scan to the cold harness.
+func absorbRollout(ch *ColdHarness, rr *parse.JSONLRolloutScanResult) {
+	ch.Samples = append(ch.Samples, rr.Samples...)
+	ch.Agents = append(ch.Agents, rr.Agents...)
+	// Locations/titles/subagent names: LOCAL-ONLY, in memory of this sweep
+	// only. Title and subagent name are pattern-redacted like the hot path.
+	for _, f := range rr.Files {
+		ws := strings.TrimSpace(f.Workspace)
+		title := strings.TrimSpace(f.Title)
+		sub := strings.TrimSpace(f.Subagent)
+		if ws == "" && title == "" && sub == "" {
+			continue
+		}
+		if title != "" {
+			title = redact.PatternRedact(title)
+		}
+		if sub != "" {
+			sub = redact.PatternRedact(sub)
+		}
+		ch.Locations = append(ch.Locations, ColdLocation{
+			AgentID:          f.AgentID,
+			WorkingDirectory: ws,
+			DisplayName:      agentloc.Display(ws, f.AgentID),
+			Title:            title,
+			Subagent:         sub,
+		})
+	}
+	if rr.SchemaHash != "" {
+		ch.SchemaHash = rr.SchemaHash
+		ch.SchemaKnown = rr.SchemaKnown
+	}
+	if rr.SchemaIssue != "" {
+		ch.SchemaIssue = rr.SchemaIssue
+	}
+	if rr.SourceUnreadable {
+		ch.SourceUnreadable = true
+		if rr.UnreadableDetail != "" {
+			ch.UnreadableDetail = rr.UnreadableDetail
+		}
+	}
 }
 
 // targetsOfRoot replicates the targets of the resident cycle (D9): it reuses

@@ -581,7 +581,9 @@ func TestLiveDaemonFallsBetweenCycles(t *testing.T) {
 	if !strings.Contains(frame, "the daemon is now") {
 		t.Fatalf("la caída no entró al registro de eventos: %q", frame)
 	}
-	if !strings.Contains(frame, "daemon_not_running") {
+	// v1.17: la tabla muestra el motivo en texto humano (el contrato exacto
+	// viaja en el view/--json).
+	if !strings.Contains(frame, "scout daemon stopped") {
 		t.Fatalf("los estados no pasaron a daemon_not_running (C1): %q", frame)
 	}
 }

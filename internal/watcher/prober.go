@@ -47,6 +47,8 @@ var procPatterns = map[string][]string{
 	"claude-code": {"claude"},
 	"opencode":    {"opencode-cli", "opencode-pty", "opencode"},
 	"hermes":      {"hermes"},
+	"codex":       {"codex"},
+	"antigravity": {"antigravity"},
 }
 
 // procIdentity is the cached identity of ONE pid: executable name and command

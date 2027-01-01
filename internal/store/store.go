@@ -19,29 +19,50 @@ import (
 // tables + internal auxiliary table + agent_locations (v1.6, LOCAL-ONLY) +
 // dedup_sources/dedup_state (schema v1.5 — Task re-scoped 5: the H1 dedup
 // state lives BY ROWS in the buffer, no longer as a parser_state.json JSON
-// document).
+// document) + definitions/definition_occurrences/definition_links (v1.18,
+// LOCAL-ONLY — definition discovery, spec «descubrimiento de definiciones»
+// v0.1 adopted: the logical identity of agent/skill definitions, their
+// physical copies with an HMAC fingerprint, and the session↔definition
+// links).
 // It is verified on open with a clear error if it does not match. The 1.2 →
 // 1.3 migration (only adds agent_locations), 1.3 → 1.4 (re-key of the
-// identity contract, Task 7/I4), and 1.4 → 1.5 (only adds the dedup tables;
+// identity contract, Task 7/I4), 1.4 → 1.5 (only adds the dedup tables;
 // DATA arrives through the legacy JSON migration at daemon startup,
-// internal/aggregate) run when the writer opens; readers tolerate unmigrated
-// 1.2/1.3/1.4 buffers.
-const SchemaVersion = "1.5"
+// internal/aggregate), 1.5 → 1.6 (only ADDS the three definition tables; no
+// existing data is touched), 1.6 → 1.7 (only ADDS the LOCAL-ONLY
+// agent_locations.title column for Antigravity's real session title) and
+// 1.7 → 1.8 (only ADDS the LOCAL-ONLY agent_locations.subagent column for
+// Antigravity's verified subagent display name) and 1.8 → 1.9 (phase 2:
+// per-buffer instance_id in meta, sync_outbox re-keyed on a monotonic
+// outbox_id with terminal acked_at/ack_status, outbox_gaps table for
+// discarded ranges, and normalization of legacy mixed truncation markers)
+// run when the writer opens; readers tolerate unmigrated 1.2/1.3/1.4/1.5/
+// 1.6/1.7/1.8/1.9 buffers. 1.9 → 1.10 adds the task_inbox table (phase 3:
+// persistent central task inbox with stored results pending upload).
+const SchemaVersion = "1.10"
 
 // busyTimeoutMs is the design default (§5, §7): the CLI opens mode=ro with
 // busy_timeout 2000 ms; the writer respects it too.
 const busyTimeoutMs = 2000
 
-// ContractTables contains the contract + auxiliary + agent_locations tables
-// (§5). It is exported for diagnostics (doctor/canary). agent_locations is
-// included in diagnostic sweeps ONLY for SECRETS (canary §9.2): it is
-// LOCAL-ONLY by design (v1.6) and is the ONLY table where the cleartext
-// project path is SANCTIONED — path sweeps (C4) explicitly exclude it; it
-// NEVER travels (samples, attrs, sync_outbox, default export).
+// ContractTables contains the contract + auxiliary + agent_locations +
+// definition-discovery tables (§5, v1.18). It is exported for diagnostics
+// (doctor/canary). agent_locations AND definition_occurrences are included in
+// diagnostic sweeps ONLY for SECRETS (canary §9.2): they are LOCAL-ONLY by
+// design (v1.6/v1.18) and are the tables where a cleartext local path is
+// SANCTIONED (agent_locations.working_directory, definition_occurrences.path)
+// — path sweeps (C4/§9.2) explicitly exclude them; the paths NEVER travel
+// (samples, attrs, sync_outbox, default export). definitions.description is
+// LOCAL-ONLY user text (not exported by default, spec P2).
 var ContractTables = []string{
 	"meta", "agents", "samples", "samples_rollup", "cursors",
-	"commands", "sync_outbox", "schema_observations", "agent_locations",
+	"commands", "sync_outbox", "outbox_gaps", "task_inbox", "schema_observations", "agent_locations",
 	"dedup_sources", "dedup_state",
+	// v1.18 definition discovery (LOCAL-ONLY, canary-sanctioned): the privacy
+	// sweep covers them — definitions.description and definition_occurrences.path
+	// never carry a secret, and the cleartext path lives ONLY in
+	// definition_occurrences (like agent_locations).
+	"definitions", "definition_occurrences", "definition_links",
 }
 
 // ddl is the buffer DDL, EXACTLY as specified in §5 of the design (v1.7):
@@ -118,14 +139,58 @@ CREATE TABLE IF NOT EXISTS commands (
   ts       INTEGER NOT NULL
 );
 
--- outbox for future sync (NOT sent in milestone 1; only marked)
+-- outbox for sync (phase 2: monotonic outbox_id per installation; acked_at
+-- marks a terminal ack, NEVER a mere send attempt)
 CREATE TABLE IF NOT EXISTS sync_outbox (
-  sync_seq  INTEGER PRIMARY KEY,   -- samples.id or other pushable events
-  kind      TEXT NOT NULL,         -- 'sample' | 'state_change' | 'drift' | 'warning' | 'critical'
-  payload   TEXT NOT NULL,         -- JSON already redacted and TRUNCATED TO 8 KB (S6a limit)
-  ready_at  INTEGER NOT NULL,
-  sent_at   INTEGER                -- NULL = pending (for the future push)
+  outbox_id  INTEGER PRIMARY KEY AUTOINCREMENT, -- monotonic per buffer, never reused (own counter, not samples.id)
+  sync_seq   INTEGER,              -- optional reference to samples.id or other pushable local seq
+  kind       TEXT NOT NULL,        -- 'sample' | 'state_change' | 'drift' | 'warning' | 'critical'
+  payload    TEXT NOT NULL,        -- JSON already redacted and TRUNCATED TO 8 KB (S6a limit)
+  ready_at   INTEGER NOT NULL,
+  acked_at   INTEGER,              -- NULL = pending; set only after durable ack (accepted/duplicate/permanent rejection)
+  ack_status TEXT                  -- 'accepted' | 'duplicate' | 'rejected_permanent' | NULL
 );
+CREATE INDEX IF NOT EXISTS idx_outbox_pending ON sync_outbox(acked_at, outbox_id);
+CREATE INDEX IF NOT EXISTS idx_outbox_sync_seq ON sync_outbox(sync_seq);
+
+-- LOCAL transport bookkeeping (schema 1.9): ranges of outbox ids discarded
+-- without confirmation (retention, dedupe window or disk cap). Reported in
+-- every heartbeat until the central acknowledges them; only this metadata
+-- travels, never the discarded payloads.
+CREATE TABLE IF NOT EXISTS outbox_gaps (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_outbox_id INTEGER NOT NULL,
+  to_outbox_id   INTEGER NOT NULL,
+  reason         TEXT NOT NULL,     -- 'retention' | 'disk_cap'
+  discarded_at   INTEGER NOT NULL,
+  acked_at       INTEGER,           -- NULL = not yet confirmed by the central
+  CHECK (from_outbox_id > 0 AND to_outbox_id >= from_outbox_id)
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_gaps_unacked ON outbox_gaps(acked_at, from_outbox_id);
+
+-- task inbox (schema 1.10, phase 3): persistent per-node task state and
+-- stored result. A result is persisted BEFORE any upload attempt and is
+-- re-uploaded until the central acknowledges it. Duplicate deliveries of a
+-- terminal task return the stored result without re-execution.
+CREATE TABLE IF NOT EXISTS task_inbox (
+  task_id           TEXT PRIMARY KEY,
+  type              TEXT NOT NULL,
+  version           INTEGER NOT NULL,
+  args              TEXT NOT NULL,          -- raw JSON arguments as received
+  issued_at_ms      INTEGER NOT NULL,
+  expires_at_ms     INTEGER NOT NULL,
+  central_key_id    TEXT NOT NULL,
+  signature         TEXT NOT NULL,
+  state             TEXT NOT NULL,          -- 'received' | 'executing' | 'done' | 'rejected'
+  received_at_ms    INTEGER NOT NULL,
+  started_at_ms     INTEGER,
+  finished_at_ms    INTEGER,
+  result_json       TEXT,                   -- full contract.TaskResult JSON once terminal
+  uploaded_at_ms    INTEGER,                -- NULL = result not yet acknowledged by the central
+  last_error_code   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_task_inbox_runnable ON task_inbox(state, received_at_ms);
+CREATE INDEX IF NOT EXISTS idx_task_inbox_upload ON task_inbox(uploaded_at_ms, finished_at_ms);
 
 -- INTERNAL AUXILIARY (not part of the sync contract): registry of observed shapes
 -- feeding UNKNOWN: schema_drift and schema_unverified (A1) (§1.5, §9.5)
@@ -151,6 +216,8 @@ CREATE TABLE IF NOT EXISTS agent_locations (
   working_directory TEXT,              -- cleartext project path (LOCAL-ONLY); NULL = unknown (not rebuilt from the slug, R5)
   host              TEXT NOT NULL,     -- host_id from meta (§5, future sync); does not travel
   display_name      TEXT NOT NULL,     -- readable name: '<project-folder> <short-session-id>' (e.g. 'my-project b3f5F'); the session title is NOT used (content derived from the prompt, v1.6)
+  title             TEXT,              -- LOCAL-ONLY real session title (v1.7, Antigravity summaries protobuf; content-derived text — shown only in the local table, NEVER in --json/export; NULL = unknown)
+  subagent          TEXT,              -- LOCAL-ONLY verified Antigravity subagent display name (v1.8, link descriptor role/typeName; pattern-redacted — shown only in the local table label '<session> · <subagent> - <id>', NEVER in --json/export; NULL = unknown/not a verified subagent)
   updated_at        INTEGER NOT NULL   -- epoch ms
 );
 
@@ -196,6 +263,70 @@ CREATE TABLE IF NOT EXISTS dedup_state (
 );
 -- the FIFO front per source (cap eviction: ORDER BY ord LIMIT n).
 CREATE INDEX IF NOT EXISTS idx_dedup_state_ord ON dedup_state(fuente, ord);
+
+-- DEFINITION DISCOVERY (v1.18 — spec «descubrimiento de definiciones» v0.1,
+-- adopted with the owner's adjustments; Camino 1/paso 1). LOCAL-ONLY like
+-- agent_locations: these tables hold cleartext local paths
+-- (definition_occurrences.path) and user-written text (definitions.description)
+-- that NEVER travel (samples, attrs, sync_outbox, default export — the
+-- path_policy governs the export; these tables are outside it). The §9.2
+-- canary sweeps them for SECRETS and SANCTIONS definition_occurrences.path as
+-- a local-only exception (the path lives ONLY there, like agent_locations).
+-- Logical identity = (kind, name) from the frontmatter (RN-09, spec 6.1); a
+-- physical copy is an occurrence with its HMAC-SHA256 fingerprint (hash.key —
+-- NOT comparable across machines, privacy/P7). The STATE (waiting / in use /
+-- huérfana / variant / moved) is DERIVED at read time, NEVER stored (spec §2.1).
+
+-- definitions: the logical identity of a definition (kind + declared name).
+CREATE TABLE IF NOT EXISTS definitions (
+  kind        TEXT NOT NULL,    -- agent | skill (v1.18 subset; instruction/mcp later phases)
+  name        TEXT NOT NULL,    -- declared name (frontmatter); logical identity with kind (RN-09)
+  description TEXT,             -- LOCAL-ONLY user-written text (may be sensitive; not exported by default, P2); NULL = none
+  first_seen  INTEGER NOT NULL, -- epoch ms
+  last_seen   INTEGER NOT NULL,
+  PRIMARY KEY (kind, name)
+);
+
+-- definition_occurrences: ONE physical copy of a definition (a file/folder
+-- found in a source). path + source_path are LOCAL-ONLY cleartext (canary-
+-- sanctioned, like agent_locations.working_directory). The fingerprint enables
+-- change/move detection (same fingerprint, new path = MOVED, spec 6.1).
+CREATE TABLE IF NOT EXISTS definition_occurrences (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind         TEXT NOT NULL,
+  name         TEXT NOT NULL,        -- logical identity (definitions)
+  path         TEXT NOT NULL,        -- LOCAL-ONLY cleartext path (never travels; canary-sanctioned)
+  harness      TEXT NOT NULL,        -- opencode | claude-code | "" (declared, harness-agnostic)
+  scope        TEXT NOT NULL,        -- global | project | declared
+  project      TEXT NOT NULL DEFAULT '', -- LOCAL-ONLY display label (the status sections group by it; canary-sanctioned like path)
+  source_path  TEXT,                 -- LOCAL-ONLY: the source root it was found under
+  fingerprint  TEXT NOT NULL,        -- HMAC-SHA256 (hash.key) over normalized content (files) / ordered tree (skill folders)
+  size_bytes   INTEGER NOT NULL DEFAULT 0,
+  mtime_ms     INTEGER NOT NULL DEFAULT 0,
+  certainty    TEXT NOT NULL,        -- alta | media | candidato (spec §2)
+  read_status  TEXT NOT NULL,        -- ok | unreadable | candidate | too_large (spec §5.2)
+  first_seen   INTEGER NOT NULL,
+  last_seen    INTEGER NOT NULL,
+  absent_since INTEGER,              -- NULL = present; epoch ms when it vanished (retention marks it, spec §7)
+  UNIQUE (kind, name, path)
+);
+CREATE INDEX IF NOT EXISTS idx_def_occ_name ON definition_occurrences(kind, name);
+CREATE INDEX IF NOT EXISTS idx_def_occ_fp ON definition_occurrences(fingerprint);
+
+-- definition_links: a session USED a definition (spec §6.3). origin: measured
+-- (the session metadata names the agent/skill — opencode session_v2.agent) or
+-- estimated (inferred, marked with its reason). Logical FK to agents (NO
+-- REFERENCES: agents is pruned first, like agent_locations). LOCAL-ONLY.
+CREATE TABLE IF NOT EXISTS definition_links (
+  kind       TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  agent_id   TEXT NOT NULL,   -- the session that used it (agents.agent_id, identity contract v1)
+  harness    TEXT NOT NULL,
+  origin     TEXT NOT NULL,   -- measured | estimated
+  first_seen INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL,
+  PRIMARY KEY (kind, name, agent_id)
+);
 `
 
 // Mode is the buffer opening mode (§5, D5).
@@ -318,6 +449,9 @@ func (s *Store) init() error {
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
 			return fmt.Errorf("store: inserting identity_version: %w", err)
 		}
+		if err := ensureInstanceID(s.db); err != nil {
+			return err
+		}
 		return nil
 	}
 	// Existing buffer: the version is verified FIRST (clear error if it does
@@ -333,8 +467,8 @@ func (s *Store) init() error {
 	switch v {
 	case SchemaVersion:
 		// Current version.
-	case "1.2", "1.3", "1.4":
-		// MIGRATION (v1.6/v1.7/schema v1.5): 1.2 → 1.3 adds the
+	case "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9":
+		// MIGRATION (v1.6/v1.7/schema v1.5/v1.18): 1.2 → 1.3 adds the
 		// agent_locations table (CREATE TABLE IF NOT EXISTS in the DDL
 		// below). 1.3 → 1.4 (and 1.2 → 1.4 directly) re-keys the identity
 		// contract (Task 7/I4): legacy rows
@@ -343,10 +477,22 @@ func (s *Store) init() error {
 		// only ADDS the dedup_sources/dedup_state tables (idempotent DDL,
 		// below): no existing data is touched; legacy dedup-state DATA
 		// arrives through the parser_state.json migration at daemon startup
-		// (internal/aggregate, Load). No other data in existing tables is
-		// touched or rewritten.
+		// (internal/aggregate, Load). 1.5 → 1.6 (v1.18, definition discovery)
+		// only ADDS definitions/definition_occurrences/definition_links
+		// (idempotent DDL, below): no existing data is touched. 1.6 → 1.7
+		// only ADDS the LOCAL-ONLY column agent_locations.title and 1.7 →
+		// 1.8 the LOCAL-ONLY agent_locations.subagent (ALTER TABLE below
+		// when the table already exists): no existing data is touched or
+		// rewritten in any of these steps.
 	default:
 		return fmt.Errorf("store: schema_version mismatch in %s: buffer %q, supported %q — use the scout version that created the buffer or migrate it (§5)", s.path, v, SchemaVersion)
+	}
+	// The 1.8 → 1.9 outbox migration must run BEFORE the new DDL: the DDL
+	// creates indexes on columns (acked_at, outbox_id) the old table lacks.
+	if v != SchemaVersion {
+		if err := migrateOutboxV19(s.db); err != nil {
+			return fmt.Errorf("store: outbox migration 1.8 → 1.9 on %s: %w", s.path, err)
+		}
 	}
 	if _, err := s.db.Exec(ddl); err != nil {
 		return fmt.Errorf("store: applying §5 DDL to %s: %w", s.path, err)
@@ -363,6 +509,12 @@ func (s *Store) init() error {
 				return fmt.Errorf("store: agents columns for the 1.2 buffer in %s: %w", s.path, err)
 			}
 		}
+		// 1.6 → 1.7 / 1.7 → 1.8 (and older buffers whose agent_locations
+		// already exists): the idempotent DDL does not add columns to an
+		// existing table.
+		if err := ensureLocationCols(s.db); err != nil {
+			return fmt.Errorf("store: agent_locations columns for the buffer in %s: %w", s.path, err)
+		}
 		merged, err := migrateIdentity(s.db)
 		if err != nil {
 			return fmt.Errorf("store: identity migration 1.2/1.3 → 1.4 on %s: %w", s.path, err)
@@ -378,6 +530,9 @@ func (s *Store) init() error {
 		if _, err := s.db.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`, SchemaVersion); err != nil {
 			return fmt.Errorf("store: updating schema_version after migration: %w", err)
 		}
+	}
+	if err := ensureInstanceID(s.db); err != nil {
+		return err
 	}
 	return nil
 }
@@ -418,11 +573,50 @@ func ensureAgentCols(db *sql.DB) error {
 	return nil
 }
 
+// ensureLocationCols adds the optional LOCAL-ONLY columns introduced after a
+// table already existed (1.6 → 1.7: agent_locations.title; 1.7 → 1.8:
+// agent_locations.subagent). ALTER TABLE ADD COLUMN is guaranteed by SQLite
+// introspection (O4/C1).
+func ensureLocationCols(db *sql.DB) error {
+	has := map[string]bool{}
+	rows, err := db.Query(`PRAGMA table_info(agent_locations)`)
+	if err != nil {
+		return fmt.Errorf("store: PRAGMA table_info(agent_locations): %w", err)
+	}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk) == nil {
+			has[name] = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(has) == 0 {
+		return nil
+	}
+	for _, c := range []string{"title", "subagent"} {
+		if has[c] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE agent_locations ADD COLUMN ` + c + ` TEXT`); err != nil {
+			return fmt.Errorf("store: ALTER TABLE agent_locations ADD COLUMN %s: %w", c, err)
+		}
+	}
+	return nil
+}
+
 // verifyVersion verifies schema_version for a reader (clear error if it does
-// not match or is missing). It tolerates "1.2"/"1.3"/"1.4" buffers that have
-// NOT been migrated (v1.6/v1.7/Task re-scoped 5: the migration runs in the
-// writer): agent_locations reads tolerate an absent table
-// (LoadAgentLocations), and legacy ids are presented as-is until the writer
+// not match or is missing). It tolerates "1.2"/"1.3"/"1.4"/"1.5"/"1.6"/"1.7"
+// buffers that have NOT been migrated (v1.6/v1.7/Task re-scoped 5/v1.18: the
+// migration runs in the writer): agent_locations reads tolerate an absent
+// table (LoadAgentLocations), the definition-discovery reads (v1.18)
+// tolerate their absent tables, a 1.6 buffer lacks agent_locations.title and
+// a 1.7 buffer lacks agent_locations.subagent (LoadAgentLocations tolerates
+// the missing columns), and legacy ids are presented as-is until the writer
 // re-keys them (I4). The dedup_* tables are WRITE tables (only the daemon
 // touches them): a reader never queries them.
 func (s *Store) verifyVersion() error {
@@ -433,7 +627,7 @@ func (s *Store) verifyVersion() error {
 		return fmt.Errorf("store: buffer %s has no schema_version in meta (§5)", s.path)
 	case err != nil:
 		return fmt.Errorf("store: reading schema_version from %s: %w", s.path, err)
-	case v != SchemaVersion && v != "1.2" && v != "1.3" && v != "1.4":
+	case v != SchemaVersion && v != "1.2" && v != "1.3" && v != "1.4" && v != "1.5" && v != "1.6" && v != "1.7" && v != "1.8" && v != "1.9":
 		return fmt.Errorf("store: schema_version mismatch in %s: buffer %q, supported %q — use the scout version that created the buffer or migrate it (§5)", s.path, v, SchemaVersion)
 	}
 	return nil

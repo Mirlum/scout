@@ -37,7 +37,7 @@ func TestOpenChecksSchemaVersion(t *testing.T) {
 // changing the design, the golden fails. Regenerate: SCOUT_GOLDEN_UPDATE=1.
 func TestSchemaGolden(t *testing.T) {
 	s := openWriter(t)
-	rows, err := s.DB().Query(`SELECT name, sql FROM sqlite_master WHERE name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','schema_observations','agent_locations','idx_agents_harness','idx_samples_agent_ts','idx_samples_estado') ORDER BY name`)
+	rows, err := s.DB().Query(`SELECT name, sql FROM sqlite_master WHERE name IN ('meta','agents','samples','samples_rollup','cursors','commands','sync_outbox','outbox_gaps','task_inbox','schema_observations','agent_locations','idx_agents_harness','idx_samples_agent_ts','idx_samples_estado','idx_outbox_pending','idx_outbox_sync_seq','idx_outbox_gaps_unacked','idx_task_inbox_runnable','idx_task_inbox_upload') ORDER BY name`)
 	if err != nil {
 		t.Fatal(err)
 	}

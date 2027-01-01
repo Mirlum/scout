@@ -312,11 +312,17 @@ func writeRow(w io.Writer, row int, cells []string, widths []int, colors []func(
 		if i < len(cells) {
 			cell = cells[i]
 		}
+		// EMPTY cells stay EMPTY: a transformer over "" would emit invisible
+		// ANSI (e.g. the state column's gray) that blocks the trailing trim
+		// and breaks the stripANSI(colored) == plain invariant (the harness
+		// parent row has empty STATE/REASON/… cells).
 		visible := cell
-		if colors != nil && i < len(colors) && colors[i] != nil {
-			visible = colors[i](cell)
-		} else if rowPaint != nil {
-			visible = rowPaint(row, cell)
+		if cell != "" {
+			if colors != nil && i < len(colors) && colors[i] != nil {
+				visible = colors[i](cell)
+			} else if rowPaint != nil {
+				visible = rowPaint(row, cell)
+			}
 		}
 		b.WriteString(visible)
 		pad := widths[i] - runeLen(cell)

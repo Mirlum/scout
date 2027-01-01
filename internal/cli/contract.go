@@ -18,5 +18,8 @@
 package cli
 
 // ContractVersion is the version of the CLI --json output contract.
-// Initial value "1.0" (string), independent of the buffer's schema_version.
-const ContractVersion = "1.0"
+// "1.1" (string), independent of the buffer's schema_version.
+// History: 1.0 initial; 1.1 (v1.17) ADDITIVE — status gains the `agent`
+// key (the agent/definition that RAN the session; empty/absent when the
+// harness does not expose it).
+const ContractVersion = "1.1"

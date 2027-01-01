@@ -116,7 +116,9 @@ type ScanOptions struct {
 	// equivalence tests). nil = autodetection with a probe.
 	ForceJSONExtract *bool
 	// KnownSchemaHashes: hashes of known fixtures (schema_observations,
-	// A1/§9.5). nil = nothing verified yet → schema_unverified.
+	// A1/§9.5). v1.17: CERTIFICATION information only (SchemaKnown + doctor) —
+	// an unknown hash does NOT gate the state (the mechanical verification:
+	// critical columns present + clean read, does).
 	KnownSchemaHashes map[string]struct{}
 }
 
@@ -179,7 +181,8 @@ type SQLiteScanResult struct {
 	SchemaKnown bool // the hash matches a known fixture (opts.KnownSchemaHashes)
 	// MissingCritical: missing critical "table" or "table.column" (C1).
 	MissingCritical []string
-	// SchemaIssue: "" | model.ReasonSchemaDrift | model.ReasonSchemaUnverified.
+	// SchemaIssue: "" | model.ReasonSchemaDrift (v1.17: ONLY real breakage —
+	// missing critical; an unknown hash does NOT set it, it sets SchemaKnown=false).
 	SchemaIssue      model.StatusReason
 	SourceUnreadable bool
 	UnreadableDetail string
@@ -420,13 +423,16 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 	res.MissingCritical = plan.MissingCritical
 	res.SchemaHash = plan.SchemaHash
 	_, res.SchemaKnown = opts.KnownSchemaHashes[res.SchemaHash]
-	switch {
-	case len(plan.MissingCritical) > 0:
+	// GATE OF THE STATE (v1.17, owner decision): the mechanical verification
+	// decides — missing critical column/table = known breakage = UNKNOWN
+	// schema_drift. An UNKNOWN hash NO LONGER gates the state (old A1 rule):
+	// the shape can grow with harmless columns (opencode adds them inline,
+	// O4) without breaking anything the parser needs; certification of the
+	// shape is AUDIT information (SchemaKnown + schema_observations + doctor),
+	// not a state gate. The state is derived from the data that IS readable
+	// and mechanically verified (§1.5 principle 6, v1.17).
+	if len(plan.MissingCritical) > 0 {
 		res.SchemaIssue = model.ReasonSchemaDrift // C1: missing critical = known breakage
-	case !res.SchemaKnown:
-		// A1: hash without a known fixture — also when NO hash was
-		// registered (nil = nothing verified yet → schema_unverified).
-		res.SchemaIssue = model.ReasonSchemaUnverified
 	}
 
 	// (n/C4) double check: never opencode frozen tables.
@@ -477,9 +483,12 @@ func (s *SQLiteScan) Scan(ctx context.Context, root string, now time.Time, red *
 		sess.Confidence = confidence
 		if res.SchemaIssue != "" {
 			// §1.5: UNKNOWN is honesty — the derived state is NOT invented
-			// when the shape is unreliable; readable metrics still travel
-			// (§1.1 principle 6). The reason is the issue's typed StatusReason
-			// (construction without a reason is impossible).
+			// when the READ is broken (missing critical column / unreadable
+			// source); readable metrics still travel (§1.1 principle 6).
+			// v1.17: an uncertified shape (unknown hash, healthy read) does
+			// NOT land here — the state IS derived (the data is real).
+			// The reason is the issue's typed StatusReason (construction
+			// without a reason is impossible).
 			sess.Par = model.UnknownMotivado(res.SchemaIssue)
 		} else {
 			sess.Par = deriveEstadoE1(sess, nowMs, s.th)

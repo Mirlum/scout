@@ -1,5 +1,6 @@
 // Tests de `contract_version` en todo `--json` (paso 2, RF-0.11/RNF-08):
-// todas las superficies de salida JSON declaran contract_version = "1.0",
+// todas las superficies de salida JSON declaran contract_version = la
+// constante ContractVersion (1.1 desde v1.17 — clave aditiva `agent`),
 // independiente del schema_version del buffer. Cubre las 6 superficies de
 // verdad: status (caliente y frío), service status, doctor, install/
 // uninstall, export (cabecera) y --live (por evento).
@@ -268,8 +269,9 @@ func TestContractVersionLiveJSON(t *testing.T) {
 // ---------------------------------------------------------------- independencia de schema_version
 
 // TestContractVersionIndependienteDeSchemaVersion: status --json devuelve
-// contract_version = "1.0" aunque el buffer declare otro schema_version
-// (p. ej. "1.2"); el campo no se lee del buffer, es la constante del paquete.
+// contract_version = ContractVersion aunque el buffer declare otro
+// schema_version (p. ej. "1.2"); el campo no se lee del buffer, es la
+// constante del paquete.
 func TestContractVersionIndependentOfSchemaVersion(t *testing.T) {
 	ps := tmpPathSet(t)
 	now := time.Now().UnixMilli()

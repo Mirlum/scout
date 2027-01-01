@@ -30,4 +30,16 @@ README de la carpeta detalla la procedencia y el generador determinista.
 **claude-code implementado (§12 paso 7, v1.5)** — fixtures DOCUMENTALES en
 `claude-code/0.0.0-doc/` (host sin claude-code, ORD v1.3): golden + canario
 D1 + H1 dedup + H2 subagentes + R13 robustez; `schema_unverified` hasta
-captura real (§9.3, nota honesta). `hermes/` diferido al siguiente hito.
+captura real (§9.3, nota honesta). **antigravity implementado (§12, v1.19)** —
+fixtures REAL-SHAPE (keys verificados contra el host 2026-12-30, contenido
+sintético) en `antigravity/1.0.0-doc/` (raíz desktop, hash `9b8f729e…`) y
+`antigravity/1.0.0-doc-ide/` (raíz IDE, hash `b49e1a48…`): golden + drift;
+`antigravity/1.0.0-subagents/` cubre el enlace padre→hijo verificado
+(`brain/<padre>/.system_generated/subagents/<hijo>.json` → `conversationId`)
+y el caso colgante; ambos hashes de transcript coinciden con sus raíces
+reales → certificados. El `.db`/`.pb` (protobuf) queda diferido. **codex
+implementado (v1.20)** — fixture REAL-SHAPE en `codex/0.180.0-rollout/`
+(captura 2026-12-31 del binario real 0.180.0 con mock local de Responses API,
+contenido sintético; hash `ed3ed915…`): rollout JSONL + `state_5.sqlite`
+sintético (título LOCAL-ONLY) — golden, subagentes, estados de turno y borde.
+`hermes/` diferido al siguiente hito.

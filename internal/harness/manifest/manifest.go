@@ -37,6 +37,17 @@ const (
 	StrategyJSONLLineSchema = "jsonl_line_schema"
 	StrategySQLiteTableScan = "sqlite_table_scan"
 	StrategyJSONDirScan     = "json_dir_scan"
+	// StrategyJSONLBrain reads Antigravity's "brain" layout (§3.3): one
+	// session per `brain/<uuid>/` directory, with a JSONL transcript at a
+	// fixed relative path. Plain-JSONL sibling of jsonl_line_schema, but the
+	// session id comes from the DIRECTORY (not a uuid-named file) and the
+	// tokens/model/timestamp fields are top-level (no message.usage).
+	StrategyJSONLBrain = "jsonl_brain"
+	// StrategyJSONLRollout reads OpenAI Codex CLI's local store (§3.3): one
+	// JSONL "rollout" per thread under `sessions/YYYY/MM/DD/rollout-*.jsonl`
+	// (record envelope {timestamp, type, payload}), plus optional LOCAL-ONLY
+	// state_5.sqlite metadata (title/cwd/model fallbacks).
+	StrategyJSONLRollout = "jsonl_rollout"
 )
 
 // States per harness (v1.5, E1/D5): the manifest declares which state
@@ -174,7 +185,7 @@ func (m *Manifest) Validate() error {
 		return fmt.Errorf("manifest: empty harness")
 	}
 	switch m.Strategy {
-	case StrategyJSONLLineSchema, StrategySQLiteTableScan, StrategyJSONDirScan:
+	case StrategyJSONLLineSchema, StrategySQLiteTableScan, StrategyJSONDirScan, StrategyJSONLBrain, StrategyJSONLRollout:
 	default:
 		return fmt.Errorf("manifest %s: strategy %q outside the vocabulary (§3.1)", m.Harness, m.Strategy)
 	}

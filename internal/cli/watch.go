@@ -31,7 +31,7 @@ func newWatchCmd() *cobra.Command {
 			if err != nil {
 				return err // D8: invalid config → clear error, never silent defaults
 			}
-			return daemon.Run(c.Context(), daemon.Options{Once: once, Config: &cfg, Paths: &ps})
+			return daemon.Run(c.Context(), daemon.Options{Once: once, Config: &cfg, Paths: &ps, BinaryVersion: Version, ConfigPath: configPath})
 		},
 	}
 	cmd.Flags().BoolVar(&once, "once", false, "run a single discovery+extraction cycle and exit (§7)")

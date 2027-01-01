@@ -6,6 +6,8 @@ const (
 	StrategyJSONLLineSchema = "jsonl_line_schema" // JSONL transcript (claude-code)
 	StrategySQLiteTableScan = "sqlite_table_scan" // opencode.db / state.db (read-only, §3.1)
 	StrategyJSONDirScan     = "json_dir_scan"     // opencode legacy storage/
+	StrategyJSONLBrain      = "jsonl_brain"       // antigravity brain/<uuid>/ transcript layout (§3.3)
+	StrategyJSONLRollout    = "jsonl_rollout"     // codex sessions/YYYY/MM/DD/rollout-*.jsonl (envelope {timestamp,type,payload}; §3.3)
 )
 
 // sqlite_table_scan (§12 step 3, M1.3): IMPLEMENTED — see

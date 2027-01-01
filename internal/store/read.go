@@ -143,7 +143,7 @@ func (w WindowTotals) Tokens() int64 { return w.TokensIn + w.TokensOut }
 func (s *Store) WindowTotalsByAgent(ctx context.Context, sinceMS int64) (map[string]WindowTotals, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT agent_id, COALESCE(sum(tokens_in), 0), COALESCE(sum(tokens_out), 0),
-		       sum(cost_usd), count(cost_usd)
+		       COALESCE(sum(cost_usd), 0), count(cost_usd)
 		FROM samples_rollup WHERE bucket_start >= ? GROUP BY agent_id`, sinceMS)
 	if err != nil {
 		return nil, fmt.Errorf("store: rollup window by agent: %w", err)
@@ -171,7 +171,7 @@ func (s *Store) WindowTotalsAll(ctx context.Context, sinceMS int64) (WindowTotal
 	var nCost int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COALESCE(sum(tokens_in), 0), COALESCE(sum(tokens_out), 0),
-		       sum(cost_usd), count(cost_usd)
+		       COALESCE(sum(cost_usd), 0), count(cost_usd)
 		FROM samples_rollup WHERE bucket_start >= ?`, sinceMS).
 		Scan(&w.TokensIn, &w.TokensOut, &w.Cost, &nCost)
 	if err != nil {
@@ -288,21 +288,38 @@ func (s *Store) LoadCursorStats(ctx context.Context) (CursorStats, error) {
 
 // OutboxStats summarizes sync_outbox (§5) for doctor (buffer health).
 type OutboxStats struct {
-	Total   int
-	Pending int // sent_at NULL (milestone 1: no push, everything remains pending)
+	Total           int
+	Pending         int // acked_at NULL (schema 1.9); sent_at NULL on older buffers
+	DiscardedRanges int // unacked discarded ranges waiting to be reported/confirmed (schema 1.9)
 }
 
-// LoadOutboxStats reads the sync_outbox summary (§5).
+// LoadOutboxStats reads the sync_outbox summary (§5). On buffers that predate
+// schema 1.9 (not yet migrated by the writer) it falls back to sent_at so
+// read-only commands keep working on older buffers.
 func (s *Store) LoadOutboxStats(ctx context.Context) (OutboxStats, error) {
 	stats := OutboxStats{}
-	err := s.db.QueryRowContext(ctx, `
-		SELECT count(*), sum(CASE WHEN sent_at IS NULL THEN 1 ELSE 0 END)
-		FROM sync_outbox`).
-		Scan(&stats.Total, &stats.Pending)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return stats, nil
+	var version string
+	_ = s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version)
+	if version != SchemaVersion {
+		err := s.db.QueryRowContext(ctx, `
+			SELECT count(*), sum(CASE WHEN sent_at IS NULL THEN 1 ELSE 0 END)
+			FROM sync_outbox`).
+			Scan(&stats.Total, &stats.Pending)
+		if err != nil {
+			if err == sql.ErrNoRows {
+				return stats, nil
+			}
+			return stats, fmt.Errorf("store: reading sync_outbox: %w", err)
 		}
+		return stats, nil
+	}
+	err := s.db.QueryRowContext(ctx, `
+		SELECT
+		  (SELECT count(*) FROM sync_outbox),
+		  (SELECT count(*) FROM sync_outbox WHERE acked_at IS NULL),
+		  (SELECT count(*) FROM outbox_gaps WHERE acked_at IS NULL)`).
+		Scan(&stats.Total, &stats.Pending, &stats.DiscardedRanges)
+	if err != nil {
 		return stats, fmt.Errorf("store: reading sync_outbox: %w", err)
 	}
 	return stats, nil

@@ -41,6 +41,7 @@ func goldenView(base time.Time) (*StatusView, []liveEvent) {
 		State: "OK", Reason: "actividad_reciente", Confidence: "measured",
 		Model: "qwen3-coder-30b", TokensWindow: 11_600, CostWindow: 0.0123, HasCost: true,
 		DisplayName: "mi-proyecto b3f5F", WorkDir: "/work/mi-proyecto",
+		Agent:        "build", // v1.17: la etiqueta humana lleva el agente que corrió la sesión
 		LastSampleMS: baseMS - 40_000, LastSeenMS: baseMS - 40_000,
 	}
 	terapp := &AgentStatus{
@@ -48,12 +49,14 @@ func goldenView(base time.Time) (*StatusView, []liveEvent) {
 		State: "WARNING", Reason: "sin procesos vivos", Confidence: "estimated",
 		Model: "qwen3-coder-30b", TokensWindow: 940, CostWindow: 0, HasCost: true,
 		DisplayName: "terapp 15gxl", WorkDir: "/work/terapp",
+		Agent:        "plan",
 		LastSampleMS: baseMS - 90_000, LastSeenMS: baseMS - 90_000,
 		Children: []*AgentStatus{{
 			AgentID: "opencode:opencode.db:ses_hija00000ffeLb7d2c1", Harness: "opencode",
 			State: "OK", Reason: "actividad_reciente", Confidence: "measured",
 			Model: "qwen3-coder-30b", TokensWindow: 3_400,
 			DisplayName: "planificador 7d2c1", WorkDir: "/work/terapp",
+			Agent:        "general",
 			LastSampleMS: baseMS - 60_000, LastSeenMS: baseMS - 60_000,
 		}},
 	}
@@ -65,6 +68,7 @@ func goldenView(base time.Time) (*StatusView, []liveEvent) {
 		State: "UNKNOWN", Reason: "stale", Confidence: "measured",
 		Model: "qwen3-coder-30b", TokensWindow: 0,
 		DisplayName: "proyecto-historico 9f2a1", WorkDir: "/work/proyecto-historico",
+		Agent:         "build",
 		PreviousState: "OK",
 		LastSampleMS:  baseMS - 20*int64(time.Hour.Milliseconds()), LastSeenMS: baseMS - 20*int64(time.Hour.Milliseconds()),
 	}
@@ -151,6 +155,76 @@ func TestLiveGoldenFrames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLiveDefinitionSections (v1.18/paso 4b): the AGENTS/SKILLS sections ride
+// the --live frame from the PERSISTED occurrences (lv.defLines), budgeted so the
+// frame NEVER exceeds the viewport (no scroll/residue — Assignment 8). With room
+// they render; on a tight frame they YIELD (whole) before the summary; the state
+// table and the footer always stay.
+func TestLiveDefinitionSections(t *testing.T) {
+	base := time.Unix(1_765_000_000, 0).UTC()
+	view, evts := goldenView(base)
+	health := DaemonHealth{
+		Probe:        daemon.LockProbe{Exists: true, HolderPID: 999999, PIDAlive: true},
+		Running:      true,
+		LastSampleMS: view.LastSampleMS,
+		StaleAfter:   15 * time.Minute,
+	}
+	defLines := []string{
+		"",
+		"── AGENTS ──────────────────────────",
+		"  ND · declared — 9 waiting",
+		"  managent · project — 8 in use (53 sessions)",
+		"",
+		"details: `scout definitions`",
+	}
+	mkView := func(height int, def []string) (string, int) {
+		var buf bytes.Buffer
+		lv := &liveView{
+			opts: StatusOptions{Clock: fixedClock(base)}, window: 24 * time.Hour, interval: 2 * time.Second,
+			screen: &liveScreen{out: &buf, tty: true}, size: func() (int, int) { return 100, height },
+			now: func() time.Time { return base }, prev: view, lastHealth: health, latest: base,
+			events: evts, defLines: def,
+		}
+		lv.renderFrame(base, view, evts)
+		out := buf.String()
+		lines := strings.Split(strings.TrimSuffix(out, frameNL+seqClearBelow), "\r\n")
+		return out, len(lines)
+	}
+
+	t.Run("renders with room", func(t *testing.T) {
+		out, n := mkView(40, defLines)
+		if !strings.Contains(out, "── AGENTS ──") || !strings.Contains(out, "ND · declared") {
+			t.Errorf("the sections are missing with room:\n%s", out)
+		}
+		if n > 39 {
+			t.Errorf("frame of %d lines > 39 (would scroll)", n)
+		}
+	})
+
+	t.Run("yields when tight", func(t *testing.T) {
+		// A tight frame: the sections YIELD (whole) before the summary; the
+		// frame still never exceeds the viewport.
+		out, n := mkView(12, defLines)
+		if strings.Contains(out, "── AGENTS ──") {
+			t.Errorf("the sections should yield on a tight frame:\n%s", out)
+		}
+		if n > 11 {
+			t.Errorf("frame of %d lines > 11 (would scroll)", n)
+		}
+	})
+
+	t.Run("nil sections unchanged", func(t *testing.T) {
+		// defLines=nil → the frame is EXACTLY the pre-v1.18 one (the goldens).
+		out, n := mkView(30, nil)
+		if strings.Contains(out, "── AGENTS ──") {
+			t.Errorf("nil defLines rendered sections:\n%s", out)
+		}
+		if n > 29 {
+			t.Errorf("frame of %d lines > 29", n)
+		}
+	})
 }
 
 // relojDe fija el reloj del StatusOptions a un instante constante.

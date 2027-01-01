@@ -1,0 +1,49 @@
+# codex manifest (§3.3) — DERIVED FROM THE EMPIRICAL CAPTURE of OpenAI Codex
+# CLI 0.180.0 (container 2026-12-31; real codex binary, local mock Responses
+# API — the mock only substitutes the model output, the session format is
+# produced by Codex itself).
+#
+# SOURCE: one JSONL "rollout" per thread under
+#   ~/.codex/sessions/YYYY/MM/DD/rollout-<local-ts>-<thread-uuid>.jsonl
+#   ~/.codex/archived_sessions/rollout-*.jsonl            (archived, flat)
+# Line envelope: {timestamp, ordinal?, type, payload}. Types: session_meta
+# (id/session_id, cwd, cli_version, model_provider, source, parent_thread_id/
+# agent_role/agent_nickname for sub-agents), turn_context (model, cwd),
+# response_item (message content NEVER projected; function_call/
+# custom_tool_call/... COUNTED only), event_msg (task_started/task_complete =
+# turn boundaries + task_complete.error = failed turn; token_count;
+# item_completed), token_usage_record (thread_token_usage cumulative: input/
+# output/cached_input tokens), world_state/compacted/... ignored.
+#
+# Side metadata (LOCAL-ONLY, best effort): ~/.codex/state_5.sqlite table
+# `threads` → title (content-derived, redacted before persisting to
+# agent_locations.title; shown only in the local table like Antigravity's
+# AG-2), cwd/model fallbacks, rollout_path (current rollout per thread).
+# Missing/unreadable DB → no title (honest), scan never fails.
+#
+# Compressed rollouts (*.jsonl.zst, Codex's optional background compression
+# after 7 idle days) are skipped honestly (pure-Go scanner).
+#
+# cost_source: none (no cost in the rollout — deferred). Tokens/model/state
+# are measured directly from the rollout.
+harness: codex
+installed_check:
+  primary: ["~/.codex"]
+paths:
+  linux:   ["~/.codex"]
+  darwin:  ["~/.codex"]
+  windows: ["%USERPROFILE%\\.codex"]
+strategy: jsonl_rollout
+params:
+  sessions_dir: "sessions"
+  archived_dir: "archived_sessions"
+  state_db: "state_5.sqlite"
+  timestamp: "timestamp"
+# Only metrics cross the redaction boundary (§6.2): content/thinking/tool
+# arguments stay out. `model` is the allowlisted model slug (samples.model).
+allow: [timestamp, input_tokens, output_tokens, cache_read_tokens, model]
+hash: []
+capabilities: [observe]
+exec: null              # reserved for WASM or a subprocess (§3.2)
+cost_source: none
+confidence: measured    # tokens/model read directly from the rollout

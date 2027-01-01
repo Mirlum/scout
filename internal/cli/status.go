@@ -45,7 +45,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mirlum/scout/internal/agentloc"
 	"github.com/mirlum/scout/internal/config"
 	"github.com/mirlum/scout/internal/daemon"
 	"github.com/mirlum/scout/internal/harness/model"
@@ -109,12 +108,31 @@ type AgentStatus struct {
 	ProjectHash    string  `json:"project_hash,omitempty"` // hash, never a path (§6.2)
 	// DisplayName (v1.6): readable name '<project-folder> <short-id>'
 	// (e.g. "mi-proyecto b3f5F"). SHAREABLE (only the project's basename +
-	// short id): --json always carries it by default.
+	// short id): --json always carries it by default. CANONICAL name — the
+	// TABLE shows the v1.17/v1.19 label (agentloc.RowLabel: "<session> ·
+	// <agent> - short-id") composed at presentation time from
+	// Title+WorkDir+AgentID+Agent/Subagent.
 	DisplayName string `json:"display_name,omitempty"`
+	// Agent (v1.17): the name of the agent/definition that RAN the session
+	// (opencode session_v2.agent: "build", "general", "reviewer"…). ADDITIVE
+	// --json key (contract 1.1). Empty when the harness does not expose it
+	// (claude-code) or there is no data — presentation degrades gracefully.
+	Agent string `json:"agent,omitempty"`
 	// WorkDir is the INTERNAL location (clear-text path, LOCAL-ONLY): the
 	// local table ALWAYS shows it; --json only with --with-paths (v1.6: a
 	// redirected, shared JSON does not leak paths by accident).
 	WorkDir string `json:"-"`
+	// Title is the INTERNAL real session title (schema v1.7, LOCAL-ONLY):
+	// content-derived text from the harness (Antigravity summaries pb). The
+	// local table shows it (rowLabel); --json NEVER carries it (json:"-"),
+	// so a shared JSON cannot leak prompt-derived text by accident.
+	Title string `json:"-"`
+	// Subagent is the INTERNAL verified subagent display name (schema v1.8,
+	// LOCAL-ONLY): the Antigravity link descriptor role (else typeName) of a
+	// verified parent→child link, pattern-redacted before persisting. The
+	// local table shows it as the agent token of the "<session> · <subagent>
+	// - <short-id>" label; --json NEVER carries it (json:"-").
+	Subagent string `json:"-"`
 	// WorkingDirectory goes out in --json ONLY with --with-paths (v1.6).
 	WorkingDirectory string `json:"working_directory,omitempty"`
 	LastSampleMS     int64  `json:"last_sample_ms"`
@@ -230,13 +248,23 @@ func newStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// v1.18: the AGENTS/SKILLS definition sections (discovery, spec
+			// «descubrimiento de definiciones»). ONE-SHOT only — --live reads
+			// them from the persisted store in Paso 4 (no per-cycle FS scan).
+			// PLAIN text, never in --json. Failures here never break the status
+			// report (the table above is the contract; the sections are a bonus).
+			if !opts.JSON {
+				if rows, orph, moves, hasSources, derr := discoverDefinitions(c.Context(), ps); derr == nil && hasSources {
+					renderDefinitionSections(os.Stdout, rows, orph, moves)
+				}
+			}
 			if exit == 3 {
 				return ErrExit3
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filter by harness (claude-code|opencode|hermes)")
+	cmd.Flags().StringVar(&opts.Harness, "harness", "", "filter by harness (claude-code|opencode|hermes|antigravity)")
 	cmd.Flags().StringVar(&opts.State, "estado", "", "filter by contract state (OK|WARNING|CRITICAL|UNKNOWN)")
 	cmd.Flags().StringVar(&opts.Agent, "agent", "", "filter by agent id substring")
 	cmd.Flags().String("window", "", "override of status.active_window (A3; e.g. 2h)")
@@ -433,6 +461,9 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 			// attrs — context for the TOKENS column when the
 			// window is 0 (frozen buffer, no rollup in the window).
 			a.TokensTotalIn, a.TokensTotalOut = totalAttrs(v.SampleAttrsJSON)
+			// v1.17: the agent that RAN the session (session_v2.agent travels
+			// in the sample attrs — already parsed, no new source read).
+			a.Agent = agentFrom(store.ParseAttrsJSON(v.SampleAttrsJSON))
 		}
 		if t, ok := totals[v.AgentID]; ok {
 			a.TokensWindow = t.Tokens()
@@ -440,7 +471,7 @@ func computeStatusHot(ctx context.Context, ps paths.PathSet, cfg config.Config, 
 			a.HasCost = t.HasCost
 		}
 		if loc, ok := locations[v.AgentID]; ok {
-			applyLocation(a, loc.WorkingDirectory, loc.DisplayName, opts.WithPaths)
+			applyLocation(a, loc.WorkingDirectory, loc.DisplayName, loc.Title, loc.Subagent, opts.WithPaths)
 		}
 		byID[v.AgentID] = a
 		all = append(all, a)
@@ -614,6 +645,8 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 			// Task 9: the cold path shares the --json semantics —
 			// the session cumulatives are in the sample's attrs.
 			a.TokensTotalIn, a.TokensTotalOut = totalAttrsFrom(s.Attrs)
+			// v1.17: the agent that RAN the session (same attrs key).
+			a.Agent = agentFrom(s.Attrs)
 			if c, ok := s.Attrs["cost_usd"].(float64); ok {
 				a.CostWindow = c
 				a.HasCost = true
@@ -625,7 +658,7 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 		// as the hot path.
 		for _, loc := range h.Locations {
 			if a, ok := byID[loc.AgentID]; ok {
-				applyLocation(a, loc.WorkingDirectory, loc.DisplayName, opts.WithPaths)
+				applyLocation(a, loc.WorkingDirectory, loc.DisplayName, loc.Title, loc.Subagent, opts.WithPaths)
 			}
 		}
 		// Nesting (D6/X2) with the sweep's VERIFIED parent; records
@@ -687,8 +720,8 @@ func runStatusCold(ctx context.Context, ps paths.PathSet, cfg config.Config, opt
 // display_name ALWAYS (it is shareable: basename + short id); the clear-text
 // path stays in WorkDir (the local table shows it) and in
 // WorkingDirectory (JSON) ONLY with --with-paths — a shared JSON without
-// paths is the default (§7 v1.6).
-func applyLocation(a *AgentStatus, dir, displayName string, withPaths bool) {
+// paths is the default (§7 v1.6). title/subagent are LOCAL-ONLY (json:"-").
+func applyLocation(a *AgentStatus, dir, displayName, title, subagent string, withPaths bool) {
 	if dir != "" {
 		a.WorkDir = dir
 		if withPaths {
@@ -697,6 +730,12 @@ func applyLocation(a *AgentStatus, dir, displayName string, withPaths bool) {
 	}
 	if displayName != "" {
 		a.DisplayName = displayName
+	}
+	if title != "" {
+		a.Title = title // LOCAL-ONLY: json:"-" (never in --json/export)
+	}
+	if subagent != "" {
+		a.Subagent = subagent // LOCAL-ONLY: json:"-" (never in --json/export)
 	}
 }
 
@@ -742,6 +781,11 @@ func renderStatusTableWidth(w io.Writer, view *StatusView, health DaemonHealth, 
 	for _, l := range strings.Split(strings.TrimRight(rb.String(), "\n"), "\n") {
 		fmt.Fprintln(w, line(l, width))
 	}
+	// v1.18 section headers (definition discovery): SESSIONS labels the live
+	// tree; the AGENTS/SKILLS sections are appended by the status command after
+	// this render (one-shot only — --live integrates them in Paso 4 with the
+	// persisted store). The header is clipped to the width like every line.
+	fmt.Fprintln(w, line("── SESSIONS "+strings.Repeat("─", 40), width))
 	buildStatusTable(view, health, nil, width).render(w)
 }
 
@@ -774,124 +818,6 @@ func statusSummaryText(w io.Writer, view *StatusView) {
 	fmt.Fprintln(w)
 }
 
-// buildStatusTable builds the rows table (shared by one-shot
-// `status` and the --live frame, point 4). `changes` != nil highlights (point 4
-// req 5) the rows whose agent_id changed since the previous refresh —
-// ONLY with color (colorEnabled, unique mechanism of point 2); the STATE
-// column keeps its state color inside the highlighted row.
-//
-// `width` (Task 8, req 2): > 0 truncates every row to that width with the clear
-// yielding rule — LOCATION and SESSION (and MODEL/TOKENS if needed)
-// are the FLEXIBLE ones; STATE/REASON/CONF are NEVER truncated (the state
-// contract §1.5 always comes out complete). 0 = no cap (pipe: no known
-// console, the row goes in full).
-func buildStatusTable(view *StatusView, health DaemonHealth, changes map[string]bool, width int) *table {
-	nowMS := view.GeneratedAtMS
-	// REASON/CONF (req 2): the state's reason and the confidence travel TOGETHER with
-	// the state in the table. Compact column: the reason is truncated with "…" and the
-	// COMPLETE version is in --json (reason/confidence, full fields).
-	//
-	// LOCATION/SESSION (v1.6, point 3; renamed in Task 8, req 4): the
-	// cryptic ROOT-hash column is REPLACED by LOCATION (directory
-	// path with ~ for the home — the local table may show the path:
-	// it is the user's disk, §5 v1.6) and SESSION carries the readable name
-	// (project folder + short session id; falls back to the truncated
-	// native id if there is no agent_locations yet). "SESSION" and not "AGENT"
-	// (Task 8, req 4): what the table lists are harness SESSIONS —
-	// each one a row (identity v1, Task 7) — not agent
-	// definitions. The --json does not change (it uses display_name).
-	home, _ := os.UserHomeDir()
-	t := newTable("SESSION", "HARNESS", "STATE", "REASON", "CONF", "MODEL", "TOKENS", "COST", "LOCATION", "LAST SAMPLE")
-	t.setColorFn(2, colorStateCell)
-	if width > 0 {
-		// Yielding rule (Task 8, req 2). (1) FLEXIBLES, in order:
-		// LOCATION first (auxiliary path), then MODEL and TOKENS
-		// (context), LAST SAMPLE (compact age) and SESSION last (the
-		// row identity is the last to yield). STATE/REASON/CONF
-		// are not in the list: they never yield. (2) Droppable right to
-		// left (DESCENDING indexes: each drop only affects columns to its
-		// right), never the protected ones: LAST, LOCATION, COST,
-		// TOKENS, MODEL, HARNESS.
-		t.setMaxWidth(width,
-			[]flexCol{
-				{8, 8}, // LOCATION (min = its header)
-				{5, 6}, // MODEL
-				{6, 6}, // TOKENS
-				{9, 6}, // LAST SAMPLE (the compact age "40s"/"19.9h")
-				{0, 8}, // SESSION: the identity, the last to yield
-			},
-			[]int{9, 8, 7, 6, 5, 1},
-		)
-	}
-	// Row order (roots + nested children, X2/D6) for the --live per-row
-	// highlight (rowPaint looks up ids by index when rendering).
-	ids := make([]string, 0, len(view.Agents))
-	if len(changes) > 0 && colorEnabled() {
-		t.setRowPaint(func(i int, c string) string {
-			if i < len(ids) && changes[ids[i]] {
-				return ansiBold + c + ansiReset
-			}
-			return c
-		})
-	}
-	cell := func(a *AgentStatus) []string {
-		session := a.DisplayName
-		if session == "" {
-			session = truncate(nativeID(a.AgentID), 28) // no location yet: native id (previous boundary)
-		}
-		location := "(unknown)"
-		if a.WorkDir != "" {
-			location = truncate(agentloc.ShortHome(a.WorkDir, home), 38)
-		}
-		// Last known state (Task 8, req 6): "UNKNOWN (OK 20.0h ago)"
-		// — the part in parentheses is painted DIMMED (colorStateCell).
-		state := a.State
-		if a.PreviousState != "" {
-			state = fmt.Sprintf("%s (%s %s)", a.State, a.PreviousState, humanAgo(a.LastSampleMS, nowMS))
-		}
-		return []string{
-			truncate(session, 30), a.Harness, state,
-			truncate(a.Reason, 20), confidenceText(a.Confidence), truncate(a.Model, 22),
-			tokensCell(a), costCell(a), location,
-			humanShortAge(a.LastSampleMS, nowMS),
-		}
-	}
-	row := func(a *AgentStatus, agentCell string) {
-		ids = append(ids, a.AgentID)
-		c := cell(a)
-		if agentCell != "" {
-			c[0] = agentCell
-		}
-		t.row(c...)
-	}
-	for _, a := range view.Agents {
-		row(a, "")
-		for _, ch := range a.Children {
-			if ch.DisplayName == "" {
-				row(ch, "└─ "+truncate(nativeID(ch.AgentID), 26))
-			} else {
-				row(ch, "└─ "+truncate(ch.DisplayName, 28))
-			}
-		}
-	}
-	return t
-}
-
-// confidenceText presents the confidence in the table (Task 8, req 5): the
-// COMPLETE word — 'measured'/'estimated', not 'med'/'est' (the abbreviation
-// read as "half"; the table has room and --json already carried the full
-// word, which does not change). Empty → "-".
-func confidenceText(c string) string {
-	switch c {
-	case string(model.ConfidenceMeasured):
-		return "measured"
-	case string(model.ConfidenceEstimated):
-		return "estimated"
-	default:
-		return "-"
-	}
-}
-
 // nativeID extracts the native id from the agent_id '<harness>:<hashed-source>:<id>'
 // (C4: the hashed source; for the table the native id suffices).
 // v1.6: only a FALLBACK when the agent has no agent_locations yet.
@@ -902,62 +828,24 @@ func nativeID(agentID string) string {
 	return agentID
 }
 
-func costCell(a *AgentStatus) string {
-	if !a.HasCost {
-		return "-"
-	}
-	return humanMoney(a.CostWindow)
-}
-
-// ---------------------------------------------------------------- Task 9
-
-// tokensCell is the TOKENS column (Task 9 — distinguish "0 new" from
-// "0 ever"; the table is SHARED by `status` and the --live frame,
-// point 4, so the fix reaches both):
-//
-//   - tokens_window > 0 → the window is what matters (as today, unchanged);
-//   - tokens_window == 0 and the session has a cumulative in its attrs →
-//     "0 (total <cumulative>)" — the same compact table format:
-//     "0 new" in the window is NOT confused with a session that never
-//     consumed (frozen buffer with no rollup in the window, Task 9);
-//   - tokens_window == 0 with no cumulative or a REAL 0 cumulative → "0" with no suffix.
-//     The 0-measured vs no-data distinction is NOT invented here: it is covered by the
-//     state's REASON (§1.5: the sample persists its cause) and --json
-//     (tokens_total_in/out present = measured, including 0; absent = no
-//     data).
-func tokensCell(a *AgentStatus) string {
-	if a.TokensWindow != 0 {
-		return humanTokens(a.TokensWindow)
-	}
-	if tot := totalTokensFrom(a); tot != nil && *tot > 0 {
-		return fmt.Sprintf("0 (total %s)", humanTokens(*tot))
-	}
-	return "0"
-}
-
-// totalTokensFrom sums the PRESENT cumulatives of the row (nil = the last
-// sample brought none; a partial breakdown sums whatever is there).
-func totalTokensFrom(a *AgentStatus) *int64 {
-	switch {
-	case a.TokensTotalIn != nil && a.TokensTotalOut != nil:
-		t := *a.TokensTotalIn + *a.TokensTotalOut
-		return &t
-	case a.TokensTotalIn != nil:
-		t := *a.TokensTotalIn
-		return &t
-	case a.TokensTotalOut != nil:
-		t := *a.TokensTotalOut
-		return &t
-	default:
-		return nil
-	}
-}
-
 // totalAttrs extracts the session cumulatives (attrs.tokens_input/_output)
 // from the last sample's attrs JSON (§5: attrs = metrics-only with the
 // harness's CUMULATIVES). nil = the sample did not bring the cumulative.
 func totalAttrs(attrsJSON string) (*int64, *int64) {
 	return totalAttrsFrom(store.ParseAttrsJSON(attrsJSON))
+}
+
+// agentFrom extracts the agent name (v1.17: opencode session_v2.agent, which
+// the parser carries in the sample attrs under the SAME allowlisted key) from
+// the decoded attrs. "" = the harness does not expose it or there is no data.
+func agentFrom(attrs map[string]any) string {
+	if attrs == nil {
+		return ""
+	}
+	if s, ok := attrs["agent"].(string); ok {
+		return s
+	}
+	return ""
 }
 
 // totalAttrsFrom is the variant over the already decoded map (cold path).

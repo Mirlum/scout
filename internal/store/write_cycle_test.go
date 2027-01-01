@@ -489,7 +489,12 @@ func TestOutboxTruncated8KB(t *testing.T) {
 	if len(payload) > model.AttrsBytesMax {
 		t.Fatalf("payload = %d bytes, want ≤ %d (S6a)", len(payload), model.AttrsBytesMax)
 	}
-	if !strings.Contains(payload, "__truncated__") {
-		t.Fatalf("payload without truncation marker: %q", payload[:min(80, len(payload))])
+	// Dropping attrs is enough here: the canonical shape is the sample with
+	// "attrs_truncated": true and NO "__truncated__" marker.
+	if !strings.Contains(payload, `"attrs_truncated":true`) {
+		t.Fatalf("payload without attrs_truncated marker: %q", payload[:min(80, len(payload))])
+	}
+	if strings.Contains(payload, `"__truncated__"`) {
+		t.Fatalf("attrs-truncated payload must not mix the minimal marker: %q", payload[:min(120, len(payload))])
 	}
 }

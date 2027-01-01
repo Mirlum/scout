@@ -271,7 +271,7 @@ func TestLoadAllEmbedded(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("embedded manifests have validation errors: %v", errs)
 	}
-	for _, name := range []string{"claude-code", "opencode", "hermes"} {
+	for _, name := range []string{"claude-code", "opencode", "hermes", "antigravity"} {
 		m, ok := ms[name]
 		if !ok {
 			t.Fatalf("manifest %s missing from LoadAll", name)

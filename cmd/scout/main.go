@@ -1,5 +1,6 @@
 // Command scout is the single binary (daemon + CLI) of milestone 1: a
-// local read-only observer of AI agents in claude-code, opencode and hermes.
+// local read-only observer of AI agents in claude-code, opencode, hermes and
+// antigravity.
 // No network, no cgo, static binary (§8.3 of the design).
 package main
 

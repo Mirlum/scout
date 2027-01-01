@@ -119,6 +119,11 @@ type StatusReason string
 const (
 	// ReasonSchemaUnverified (A1): the observed shape does not match any
 	// validated fixture (decision based on the observed schema hash).
+	// v1.17: NO LONGER emitted as a sample state — the mechanical verification
+	// (critical columns present + clean read) gates the state, and the
+	// certification gap travels as AUDIT information (SchemaKnown +
+	// schema_observations + doctor). KEPT because samples persisted by older
+	// scouts still carry it (the table translates it; --json keeps it).
 	ReasonSchemaUnverified StatusReason = "schema_unverified"
 	// ReasonSchemaDrift: known format break — unknown hash with the rate of
 	// unrecognized lines above the threshold (§9.5).

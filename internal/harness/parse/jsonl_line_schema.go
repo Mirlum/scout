@@ -812,15 +812,14 @@ func (s *JSONLScan) Scan(root string, now time.Time, red *redact.Redactor, opts 
 	if totalParsed > 0 {
 		res.UnknownRatio = float64(totalUnknown) / float64(totalParsed)
 	}
-	switch {
-	case res.UnknownRatio > jsonlUnknownRatioThreshold:
+	// GATE OF THE STATE (v1.17, owner decision): the mechanical verification
+	// decides — an unrecognized-line rate over the threshold = known breakage
+	// = UNKNOWN schema_drift. An UNKNOWN hash NO LONGER gates the state (old
+	// A1 rule): new line types the parser tolerates do not make the read
+	// unreliable; certification of the shape is AUDIT information
+	// (SchemaKnown + schema_observations + doctor), not a state gate.
+	if res.UnknownRatio > jsonlUnknownRatioThreshold {
 		res.SchemaIssue = model.ReasonSchemaDrift // §9.5: unrecognized-line rate over threshold
-	case !res.SchemaKnown:
-		// A1: hash with no known fixture — also when no hash was
-		// registered (nil = nothing verified → schema_unverified;
-		// DOCUMENTAL NOTE ORD v1.3: that is what doctor will report until
-		// a real capture).
-		res.SchemaIssue = model.ReasonSchemaUnverified
 	}
 
 	// 5) Parent→subagent link (H2): the PARENT's toolUseResult.agentId →

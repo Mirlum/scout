@@ -410,14 +410,32 @@ func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (Compac
 			return err
 		}
 
-		// (3c) sync_outbox: in milestone 1 it receives every pushable item
-		// and is trimmed to the latest unsent outbox_days (§5; without a
-		// central service, sent_at remains NULL).
-		res, err = tx.ExecContext(ctx, `DELETE FROM sync_outbox WHERE sent_at IS NULL AND ready_at < ?`, outboxCutoff)
+		// (3c) sync_outbox: confirmed rows older than outbox_days are deleted
+		// (no gap: they were acknowledged). Unconfirmed rows older than
+		// outbox_days are discarded AND recorded as a visible discarded range
+		// (reason retention) in the same transaction, so the next heartbeat
+		// reports the hole instead of losing it silently.
+		trimmed := 0
+		res, err = tx.ExecContext(ctx, `DELETE FROM sync_outbox WHERE acked_at IS NOT NULL AND ready_at < ?`, outboxCutoff)
 		if err != nil {
-			return fmt.Errorf("store: trimming sync_outbox (>%d days): %w", r.OutboxDays, err)
+			return fmt.Errorf("store: trimming confirmed sync_outbox (>%d days): %w", r.OutboxDays, err)
 		}
-		stats.TrimmedOutbox = int(affectedRows(res))
+		trimmed += int(affectedRows(res))
+		oldIDs, err := selectOutboxIDsTx(ctx, tx, `WHERE acked_at IS NULL AND ready_at < ? ORDER BY outbox_id`, outboxCutoff)
+		if err != nil {
+			return fmt.Errorf("store: selecting stale unconfirmed outbox (>%d days): %w", r.OutboxDays, err)
+		}
+		if len(oldIDs) > 0 {
+			if err := recordDiscardedIDsGapTx(ctx, tx, oldIDs, DiscardReasonRetention, now.UnixMilli()); err != nil {
+				return err
+			}
+			n, err := deleteOutboxIDsTx(ctx, tx, oldIDs)
+			if err != nil {
+				return err
+			}
+			trimmed += n
+		}
+		stats.TrimmedOutbox = trimmed
 		return nil
 	})
 	if err != nil {
@@ -440,6 +458,69 @@ func (s *Store) Compact(ctx context.Context, now time.Time, r Retention) (Compac
 			return nil
 		}); err != nil {
 			return stats, fmt.Errorf("store: aggressive compaction due to the disk cap (§5): %w", err)
+		}
+	}
+	// (4b) If the buffer still exceeds the cap, reclaim outbox space: confirmed
+	// rows go first without a gap; unconfirmed rows are discarded oldest-first
+	// down to a small budget and recorded as a visible gap (reason disk_cap).
+	size = fileSize(s.path)
+	if size > 0 && r.DiskCapMB > 0 && size > int64(r.DiskCapMB)*1024*1024 {
+		if err := s.WithTx(ctx, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, `DELETE FROM sync_outbox WHERE acked_at IS NOT NULL`)
+			if err != nil {
+				return fmt.Errorf("store: deleting confirmed outbox for disk cap: %w", err)
+			}
+			stats.TrimmedOutbox += int(affectedRows(res))
+
+			capBytes := int64(r.DiskCapMB) * 1024 * 1024
+			keepBudget := capBytes / 4
+			if keepBudget > 1<<20 {
+				keepBudget = 1 << 20
+			}
+			var total int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) FROM sync_outbox WHERE acked_at IS NULL`).Scan(&total); err != nil {
+				return fmt.Errorf("store: measuring pending outbox bytes: %w", err)
+			}
+			if total <= keepBudget {
+				return nil
+			}
+			rows, err := tx.QueryContext(ctx, `SELECT outbox_id, LENGTH(CAST(payload AS BLOB)) FROM sync_outbox WHERE acked_at IS NULL ORDER BY outbox_id`)
+			if err != nil {
+				return fmt.Errorf("store: reading pending outbox for disk cap: %w", err)
+			}
+			remaining := total
+			var discard []int64
+			for rows.Next() {
+				var id, n int64
+				if err := rows.Scan(&id, &n); err != nil {
+					rows.Close()
+					return err
+				}
+				if remaining <= keepBudget {
+					continue
+				}
+				discard = append(discard, id)
+				remaining -= n
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+			if len(discard) == 0 {
+				return nil
+			}
+			if err := recordDiscardedIDsGapTx(ctx, tx, discard, DiscardReasonDiskCap, now.UnixMilli()); err != nil {
+				return err
+			}
+			n, err := deleteOutboxIDsTx(ctx, tx, discard)
+			if err != nil {
+				return err
+			}
+			stats.TrimmedOutbox += n
+			return nil
+		}); err != nil {
+			return stats, fmt.Errorf("store: outbox compaction due to the disk cap (§5): %w", err)
 		}
 	}
 	// incremental_vacuum (§5) — auto_vacuum=incremental reclaims pages.

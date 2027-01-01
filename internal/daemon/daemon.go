@@ -98,6 +98,17 @@ type Daemon struct {
 	// host is the host_id of meta (§5, future sync; v1.6: agent_locations.host).
 	host string
 
+	// binaryVersion is reported in the central heartbeat (cli.Version).
+	binaryVersion string
+
+	// cfgMu guards cfg and budget: config.patch updates both atomically while
+	// the resident loops read them.
+	cfgMu      sync.RWMutex
+	configPath string
+	// patchMu serializes config.patch executions (read-modify-write of the
+	// config file + revision).
+	patchMu sync.Mutex
+
 	// stopMu serializes the cleanup with the pipeline scans in flight
 	// (the debounce flush, P4): a flush that arrives late cannot touch a
 	// store/log already closed and nil-ed by the cleanup.
@@ -119,10 +130,12 @@ func setHostID(st *store.Store, host string) error {
 
 // Options parametriza Run (test y CLI).
 type Options struct {
-	Once   bool           // `watch --once`: one cycle and out (§7)
-	Config *config.Config // nil = design defaults
-	Paths  *paths.PathSet // nil = real resolution of the environment
-	Log    *logging.Sink  // nil = sink propio en <datadir>/scout.log
+	Once          bool           // `watch --once`: one cycle and out (§7)
+	Config        *config.Config // nil = design defaults
+	Paths         *paths.PathSet // nil = real resolution of the environment
+	Log           *logging.Sink  // nil = sink propio en <datadir>/scout.log
+	BinaryVersion string         // reported in the central heartbeat (default "dev")
+	ConfigPath    string         // config file path for config.patch (nil = resolved from ps.ConfigDir)
 }
 
 // Run runs the daemon (resident or one-shot). The double-start error is
@@ -159,8 +172,16 @@ func Run(ctx context.Context, opts Options) error {
 	log := sink.Logger()
 	log.Info("daemon: arrancando", "once", opts.Once, "datadir", ps.Datadir, "pid", os.Getpid())
 
+	binaryVersion := opts.BinaryVersion
+	if binaryVersion == "" {
+		binaryVersion = "dev"
+	}
+	configPath := opts.ConfigPath
+	if configPath == "" {
+		configPath, _ = config.FindFile(ps.ConfigDir)
+	}
 	d := &Daemon{
-		cfg: cfg, ps: ps, log: sink,
+		cfg: cfg, ps: ps, log: sink, binaryVersion: binaryVersion, configPath: configPath,
 		baselines: map[string]aggregate.Cumulative{},
 	}
 	d.budget = aggregate.Budget{
@@ -321,7 +342,15 @@ func Run(ctx context.Context, opts Options) error {
 
 	tickers := d.startTickers(ctx)
 	defer stopTickers(tickers)
+	// Central sync (phase 2): only if this node is enrolled (opt-in). The
+	// heartbeat and outbox loops are independent of each other and of the
+	// watcher tickers; stopCentral cancels them and waits before cleanup
+	// closes the store.
+	stopCentral := d.startCentralSync(ctx)
 	<-ctx.Done()
+	if stopCentral != nil {
+		stopCentral()
+	}
 
 	log.Info("daemon: cerrando (el lock lo libera el kernel incluso sin esto, C2)")
 	d.cleanup()
@@ -370,8 +399,9 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 	// Slow reconciliation (D2/§2.5): the watcher already runs it internally if
 	// it is enabled; the daemon complements it with a COMPLETE cycle (the
 	// states are recalculated with the "now": degradation tick, §6.1).
-	if d.cfg.Watcher.ReconcileEnabled {
-		t.reconcile = run("reconciliation", d.cfg.Watcher.ReconcileInterval.D(), func() {
+	initCfg := d.getConfig()
+	if initCfg.Watcher.ReconcileEnabled {
+		t.reconcile = run("reconciliation", initCfg.Watcher.ReconcileInterval.D(), func() {
 			conStop(func() {
 				if err := d.runCycle(ctx, time.Now()); err != nil {
 					d.log.Logger().Error("daemon: reconciliation cycle failed", "err", err.Error())
@@ -380,7 +410,7 @@ func (d *Daemon) startTickers(ctx context.Context) *tickers {
 		})
 	}
 	// Process corroboration (D3/A2: default 15 s, HARNESS level).
-	t.procs = run("processes", d.cfg.Process.Interval.D(), func() {
+	t.procs = run("processes", initCfg.Process.Interval.D(), func() {
 		conStop(func() {
 			hs := make([]string, 0, len(d.pipelines))
 			for _, hp := range d.pipelines {
@@ -537,7 +567,7 @@ func (d *Daemon) maxWaitOf() time.Duration {
 // It returns true when the pending jobs must be scanned IMMEDIATELY (the
 // debounce is disabled): the caller unlocks before flushing.
 func (d *Daemon) armDebounceLocked(ctx context.Context) bool {
-	debounce := d.cfg.Watcher.Debounce.D()
+	debounce := d.getConfig().Watcher.Debounce.D()
 	if debounce <= 0 {
 		// No debounce: one scan per event (the historical behaviour).
 		d.debounceTime = nil
@@ -574,7 +604,7 @@ func (d *Daemon) armDebounceLocked(ctx context.Context) bool {
 // next window scans them all at once.
 func (d *Daemon) flushPending(ctx context.Context) {
 	now := time.Now()
-	debounce := d.cfg.Watcher.Debounce.D()
+	debounce := d.getConfig().Watcher.Debounce.D()
 	d.pendMu.Lock()
 	if len(d.pend) == 0 {
 		d.debounceTime = nil
@@ -691,7 +721,10 @@ func (d *Daemon) eventJob(ev watcher.Event) (scanJob, bool) {
 			j.whole = true
 		}
 		return j, true
-	case parse.StrategySQLiteTableScan:
+	case parse.StrategySQLiteTableScan, parse.StrategyJSONLBrain, parse.StrategyJSONLRollout:
+		// These read the WHOLE target each pass (the root holds the .db, the
+		// brain/<uuid> session dirs, or the sessions/YYYY/MM/DD rollouts) —
+		// no per-slug first-level split.
 		return scanJob{hp: hp, target: ev.Root, key: hp.man.Harness + "\x00" + ev.Root}, true
 	default:
 		return scanJob{}, false
@@ -729,6 +762,10 @@ func (d *Daemon) scanPending(ctx context.Context, jobs map[string]*scanJob) {
 			_, err = d.jsonlTargetCycle(ctx, j.hp, j.target, now, true, solo)
 		case parse.StrategySQLiteTableScan:
 			_, err = d.sqliteTargetCycle(ctx, j.hp, j.target, now)
+		case parse.StrategyJSONLBrain:
+			_, err = d.brainTargetCycle(ctx, j.hp, j.target, now)
+		case parse.StrategyJSONLRollout:
+			_, err = d.rolloutTargetCycle(ctx, j.hp, j.target, now)
 		}
 		if err != nil {
 			d.log.Logger().Debug("daemon: event scan failed (retry via reconciliation)",
@@ -754,18 +791,19 @@ func sortedFiles(files map[string]struct{}) []string {
 // filas).
 func (d *Daemon) compactSiToca(ctx context.Context, last *time.Time) {
 	now := time.Now()
-	if !last.IsZero() && now.Sub(*last) < d.cfg.Retention.CompactInterval.D() {
-		if n, err := d.store.CountRawSamples(ctx); err == nil && n < d.cfg.Retention.MaxRawRows {
+	cfg := d.getConfig()
+	if !last.IsZero() && now.Sub(*last) < cfg.Retention.CompactInterval.D() {
+		if n, err := d.store.CountRawSamples(ctx); err == nil && n < cfg.Retention.MaxRawRows {
 			return
 		}
 	}
 	st, err := d.store.Compact(ctx, now, store.Retention{
-		RawDays:       d.cfg.Retention.RawDays,
-		RollupDays:    d.cfg.Retention.RollupDays,
-		OutboxDays:    d.cfg.Retention.OutboxDays,
-		AgentIdleDays: d.cfg.Retention.AgentIdleDays,
-		MaxRawRows:    d.cfg.Retention.MaxRawRows,
-		DiskCapMB:     d.cfg.Retention.DiskCapMB,
+		RawDays:       cfg.Retention.RawDays,
+		RollupDays:    cfg.Retention.RollupDays,
+		OutboxDays:    cfg.Retention.OutboxDays,
+		AgentIdleDays: cfg.Retention.AgentIdleDays,
+		MaxRawRows:    cfg.Retention.MaxRawRows,
+		DiskCapMB:     cfg.Retention.DiskCapMB,
 	})
 	if err != nil {
 		d.log.Logger().Error("daemon: compaction failed", "err", err.Error())

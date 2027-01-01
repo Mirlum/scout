@@ -585,27 +585,53 @@ func TestSchemaDrift(t *testing.T) {
 	}
 }
 
-func TestSchemaUnverified(t *testing.T) {
-	// Without registered known hashes (A1): READABLE DB but a shape without a
-	// validated fixture → UNKNOWN schema_unverified. (scanFixtureDir passes
-	// the map as-is, without the golden helper's auto-fill.)
+// TestUncertifiedShapeRealState (v1.17, owner decision — replaces the old
+// TestSchemaUnverified): an UNCERTIFIED shape (unknown hash) no longer gates
+// the state. The SAME fixture (bd-viva) is scanned twice — without its hash
+// registered and with it registered: the states are IDENTICAL and REAL (E1
+// derived from the data), confidence measured (D4), and the ONLY difference
+// is SchemaKnown — audit information (schema_observations + doctor), never a
+// state gate. The mechanical gate remains: missing critical → schema_drift
+// (TestSchemaDrift above).
+func TestUncertifiedShapeRealState(t *testing.T) {
 	dir := filepath.Join(fxDir, "bd-viva")
-	_, res, err := scanFixtureDir(t, dir, nil)
+	// scanFixtureDir passes the map as-is (no golden auto-fill).
+	_, resUnc, err := scanFixtureDir(t, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.SchemaIssue != model.ReasonSchemaUnverified {
-		t.Fatalf("schema_issue = %v, want schema_unverified (A1: hash sin fixture)", res.SchemaIssue)
+	if resUnc.SchemaKnown {
+		t.Fatal("precondition: the hash must be unregistered (nil map)")
 	}
-	for i, s := range res.Samples {
-		if s.Estado != model.EstadoUnknown || s.Reason != string(model.ReasonSchemaUnverified) {
-			t.Errorf("sample %d state = %s/%q, want UNKNOWN/schema_unverified", i, s.Estado, s.Reason)
+	if resUnc.SchemaIssue != "" {
+		t.Fatalf("schema_issue = %v, want \"\" (v1.17: the unknown hash does NOT gate the state)", resUnc.SchemaIssue)
+	}
+	if len(resUnc.Samples) == 0 {
+		t.Fatal("the fixture produced no samples")
+	}
+	_, resCert, err := scanFixtureDir(t, dir, map[string]struct{}{resUnc.SchemaHash: {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resCert.SchemaKnown {
+		t.Fatal("precondition: the registered hash must be known")
+	}
+	if len(resUnc.Samples) != len(resCert.Samples) {
+		t.Fatalf("samples %d (uncertified) vs %d (certified)", len(resUnc.Samples), len(resCert.Samples))
+	}
+	for i := range resUnc.Samples {
+		u, c := resUnc.Samples[i], resCert.Samples[i]
+		if u.Estado != c.Estado || u.Reason != c.Reason {
+			t.Errorf("sample %d: uncertified %s/%q ≠ certified %s/%q — the hash must NOT change the state (v1.17)",
+				i, u.Estado, u.Reason, c.Estado, c.Reason)
 		}
-		if s.Confidence != model.ConfidenceMeasured {
-			t.Errorf("sample %d confidence = %q (D4: opencode expone valores directos)", i, s.Confidence)
+		if u.Estado == model.EstadoUnknown {
+			t.Errorf("sample %d UNKNOWN/%q with a healthy read — v1.17 derives the REAL state", i, u.Reason)
+		}
+		if u.Confidence != model.ConfidenceMeasured {
+			t.Errorf("sample %d confidence = %q (D4: opencode expone valores directos)", i, u.Confidence)
 		}
 	}
-	// And with the hash registered → normal E1 states (golden TestGoldenOpenCode).
 }
 
 // --- R16: JSON1 in modernc + surgical plan B (§3.1 l, C2) ---

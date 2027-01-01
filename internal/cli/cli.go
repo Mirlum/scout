@@ -23,7 +23,7 @@ func Execute() error {
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:     "scout",
-		Short:   "Read-only local observer for AI agents (claude-code, opencode, hermes)",
+		Short:   "Read-only local observer for AI agents (claude-code, opencode, hermes, antigravity, codex)",
 		Version: Version,
 		// No network by design (principle 4, §1.1): no command listens on
 		// any port, not even loopback — the buffer database is the
@@ -37,7 +37,7 @@ func NewRootCmd() *cobra.Command {
 	root.PersistentFlags().Bool("json", false, "JSON output on the commands that support it (§7)")
 	root.PersistentFlags().String("config", "", "path to config.toml (D8: default ~/.config/scout/scout.toml)")
 	root.PersistentFlags().String("color", "auto", "ANSI colors: auto|always|never (auto: only on TTY, no NO_COLOR nor TERM=dumb; always forces capture in CI/testing)")
-	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd(), newInstallCmd(), newUninstallCmd(), newServiceCmd())
+	root.AddCommand(newVersionCmd(), newWatchCmd(), newStatusCmd(), newDoctorCmd(), newExportCmd(), newInstallCmd(), newUninstallCmd(), newServiceCmd(), newDefinitionsCmd(), newSourcesCmd(), newCentralCmd())
 	return root
 }
 

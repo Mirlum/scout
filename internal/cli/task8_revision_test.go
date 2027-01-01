@@ -30,7 +30,8 @@ func healthGolden(view *StatusView) DaemonHealth {
 // TestRecorteOneShotConTTY: `renderStatusTableAncho` con ancho > 0 aplica la
 // escalera de cedencia COMPLETA del Encargo 8 (req 2) al render one-shot:
 // descarte de columnas de la derecha a 60, filas ≤ ancho (medición SIN ANSI)
-// y CONF completo a 120. En pipe (ancho 0) la fila va completa.
+// y CONF completo (v1.17: los REASON humanos achican la columna y CONF entra
+// completo también a 60). En pipe (ancho 0) la fila va completa.
 func TestTruncationOneShotWithTTY(t *testing.T) {
 	base := time.Unix(1_765_000_000, 0).UTC()
 	view, _ := goldenView(base)
@@ -39,10 +40,14 @@ func TestTruncationOneShotWithTTY(t *testing.T) {
 	for _, c := range []struct {
 		width    int
 		wantDrop string // columna que NO debe estar (descartada a la derecha)
-		wantConf string // forma de CONF: recortada a 60 (documentado), completa a 120
+		wantConf string // forma de CONF esperada
 	}{
-		{60, "HARNESS", "estim"}, // sin "estimated": lineTrim recorta CONF (DESIGN §7)
-		{120, "", "estimated"},   // palabra completa (req 5 del commit 9ebade7)
+		// v1.17: los REASON en texto humano ("recent activity" < "actividad_reciente")
+		// achican la columna y CONF entra COMPLETO también a 60 (la expectativa
+		// documentada en DESIGN §7 —"CONF recortado a 60"— quedó obsoleta: el
+		// golden de 60 se regeneró con la tabla humana).
+		{60, "LOCATION", "estimated"},
+		{120, "", "estimated"}, // palabra completa (req 5 del commit 9ebade7)
 	} {
 		var buf bytes.Buffer
 		renderStatusTableWidth(&buf, view, health, c.width)
@@ -58,16 +63,13 @@ func TestTruncationOneShotWithTTY(t *testing.T) {
 		if !strings.Contains(out, c.wantConf) {
 			t.Errorf("ancho %d: CONF sin la forma esperada %q:\n%s", c.width, c.wantConf, out)
 		}
-		if c.width == 60 && strings.Contains(out, "estimated") {
-			t.Errorf("ancho 60: CONF salió completo ('estimado') — contradice el golden a 60 columnas (expectativa documentada en DESIGN §7):\n%s", out)
-		}
 	}
 
 	// Pipe (ancho 0): sin consola conocida, la fila va COMPLETA.
 	var buf bytes.Buffer
 	renderStatusTableWidth(&buf, view, health, 0)
 	out := buf.String()
-	for _, col := range []string{"HARNESS", "LOCATION", "LAST SAMPLE", "estimated"} {
+	for _, col := range []string{"MODEL", "LOCATION", "LAST SAMPLE", "estimated"} {
 		if !strings.Contains(out, col) {
 			t.Errorf("pipe (ancho 0): la fila completa perdió %q:\n%s", col, out)
 		}

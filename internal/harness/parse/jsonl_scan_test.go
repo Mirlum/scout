@@ -847,31 +847,38 @@ func TestR13Robustez(t *testing.T) {
 	}
 }
 
-// --- A1/§9.5: schema_unverified (documentary honesty) and shape hash ---
+// --- A1/§9.5 (v1.17): uncertified shape ≠ UNKNOWN state; shape hash ---
 
-// TestJSONLHonestoUnverified is the design's HONEST NOTE (§9.3, ORD v1.3):
-// without registered hashes from real captures (nil), ALL samples are
-// UNKNOWN with reason schema_unverified and confidence measured — `doctor`
-// will report this until claude-code is captured on a real host.
-func TestJSONLHonestoUnverified(t *testing.T) {
+// TestJSONLUncertifiedRealState (v1.17, owner decision — replaces
+// TestJSONLHonestoUnverified): without registered hashes from real captures
+// (nil map), the DOCUMENTARY fixtures are UNCERTIFIED (SchemaKnown=false)
+// but the read is healthy (unrecognized-line rate below the threshold) →
+// the samples carry the REAL state (OK from the line timestamps), NOT
+// UNKNOWN schema_unverified. The certification gap is AUDIT information
+// (schema_observations + doctor). The mechanical gate remains: unrecognized
+// rate over threshold → schema_drift (§9.5).
+func TestJSONLUncertifiedRealState(t *testing.T) {
 	for _, casename := range []string{"base", "h1-dedup", "h2-subagents", "resume"} {
 		t.Run(casename, func(t *testing.T) {
 			_, res := jsonlScanDir(t, filepath.Join(fxDocDir, casename), JSONLScanOptions{}, goldenNowMS)
-			if res.SchemaKnown || res.SchemaIssue != model.ReasonSchemaUnverified {
-				t.Fatalf("schema_known=%v issue=%v, want false/schema_unverified (DOCUMENTARY fixtures, A1/§9.3)", res.SchemaKnown, res.SchemaIssue)
+			if res.SchemaKnown || res.SchemaIssue != "" {
+				t.Fatalf("schema_known=%v issue=%v, want false/\"\" (v1.17: the unknown hash does NOT gate the state)", res.SchemaKnown, res.SchemaIssue)
 			}
 			if len(res.Samples) == 0 {
 				t.Fatal("no samples (vacuous fixture)")
 			}
 			for _, s := range res.Samples {
-				if s.Estado != model.EstadoUnknown || s.Reason != string(model.ReasonSchemaUnverified) {
-					t.Errorf("sample %s state = %s/%q, want UNKNOWN/schema_unverified", s.AgentID, s.Estado, s.Reason)
+				if s.Estado == model.EstadoUnknown {
+					t.Errorf("sample %s state = UNKNOWN/%q with a healthy read — v1.17 derives the REAL state", s.AgentID, s.Reason)
+				}
+				if s.Estado != model.EstadoOK {
+					t.Errorf("sample %s state = %s/%q, want OK (jsonl derives actividad_reciente/historica from the timestamps)", s.AgentID, s.Estado, s.Reason)
 				}
 				if s.Confidence != model.ConfidenceMeasured {
 					t.Errorf("sample %s confidence = %q (tokens are read directly from the transcript)", s.AgentID, s.Confidence)
 				}
 				if s.Tokens == nil || *s.Tokens == 0 {
-					t.Errorf("sample %s without tokens: what is readable must keep traveling even if the shape is not verified (§1.1 p6)", s.AgentID)
+					t.Errorf("sample %s without tokens: what is readable must keep traveling (§1.1 p6)", s.AgentID)
 				}
 			}
 		})

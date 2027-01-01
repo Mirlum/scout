@@ -179,7 +179,7 @@ func validateHolder(pid int, createMS int64, self string) (identityOK, indetermi
 		switch {
 		case cerr != nil:
 			return false, true, "the create_time of the holder is unreadable (" + cerr.Error() + ")"
-		case ct != createMS:
+		case !createTimeMatches(ct, createMS):
 			return false, false, fmt.Sprintf("reused PID: the create_time of the process %d differs from the one of the lock %d (Task 6)", ct, createMS)
 		}
 	}
@@ -200,6 +200,21 @@ func validateHolder(pid int, createMS int64, self string) (identityOK, indetermi
 		return false, false, "live PID of another program (exe " + exe + ")"
 	}
 	return false, true, "neither the name nor the exe of the holder is readable"
+}
+
+// holderCreateToleranceMS: gopsutil's CreateTime on Linux derives from
+// btime + starttime/CLK_TCK and can differ by ±1 s between the writer process
+// and the probing process (observed in the Linux container, 2026-12-31). A
+// genuine PID reuse is always seconds/minutes away, so ±2 s keeps the guard
+// effective while avoiding a false "reused PID" on a live daemon.
+const holderCreateToleranceMS = 2000
+
+func createTimeMatches(ct, lockCT int64) bool {
+	d := ct - lockCT
+	if d < 0 {
+		d = -d
+	}
+	return d <= holderCreateToleranceMS
 }
 
 // sameExe compares two exe paths (case-insensitive on Windows, case-sensitive

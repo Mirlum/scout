@@ -51,6 +51,62 @@ func TestDisplay(t *testing.T) {
 	}
 }
 
+func TestSessionLabel(t *testing.T) {
+	const id = "opencode:opencode.db:ses_xxxxxxLbQHtfB3f5F"
+	// v1.17 (owner decision): the session comes FIRST (the session launches
+	// the agent) and the short ID is ALWAYS LAST, separated by " - ".
+	if got, want := SessionLabel("C:/Users/dev/mi-proyecto", id, "reviewer"), "mi-proyecto · reviewer - B3f5F"; got != want {
+		t.Errorf("SessionLabel = %q, want %q", got, want)
+	}
+	// No agent → "<project> - <short-id>" (graceful degradation, no "·").
+	if got, want := SessionLabel("C:/Users/dev/mi-proyecto", id, ""), "mi-proyecto - B3f5F"; got != want {
+		t.Errorf("SessionLabel(no agent) = %q, want %q", got, want)
+	}
+	// No known path → only the short ID (never a reconstructed path, R5/H4),
+	// agent or not.
+	if got, want := SessionLabel("", id, "general"), "B3f5F"; got != want {
+		t.Errorf("SessionLabel(no path) = %q, want %q", got, want)
+	}
+}
+
+// TestRowLabel: the opencode convention "<project> · <agent> - <short-id>"
+// applied to EVERY harness — the project folder is the session token even
+// when a (long) LOCAL-ONLY title exists; the title is only a fallback when no
+// project path is known; the agent token is the agent name or a verified
+// subagent display name; the short id is ALWAYS last after " - ".
+func TestRowLabel(t *testing.T) {
+	const id = "opencode:opencode.db:ses_xxxxxxLbQHtfB3f5F"
+	// Project + title + agent: the PROJECT wins as session token (a long
+	// title never hides the agent/short id); matches opencode's
+	// "managent · manager - v55Zi".
+	if got, want := RowLabel("Creating Visual Pilates Webpage", "C:/Users/dev/pilates", id, "reviewer"),
+		"pilates · reviewer - B3f5F"; got != want {
+		t.Errorf("RowLabel(project+agent) = %q, want %q", got, want)
+	}
+	// No title + subagent name (LOCAL-ONLY) → same convention.
+	if got, want := RowLabel("", "C:/Users/dev/pilates", "antigravity:e49efef9-dadd-454a-94dc-1e1876ce63b7", "Contact Page UI Designer"),
+		"pilates · Contact Page UI Designer - e63b7"; got != want {
+		t.Errorf("RowLabel(dir+subagent) = %q, want %q", got, want)
+	}
+	// No title, no agent → "<project> - <short-id>" (v1.17 degradation).
+	if got, want := RowLabel("", "C:/Users/dev/mi-proyecto", id, ""), "mi-proyecto - B3f5F"; got != want {
+		t.Errorf("RowLabel(no agent) = %q, want %q", got, want)
+	}
+	// Project known → title is NOT the session token (fallback only).
+	if got, want := RowLabel("Refactoring Main Menu", "C:/Users/dev/mi-proyecto", id, ""), "mi-proyecto - B3f5F"; got != want {
+		t.Errorf("RowLabel(title ignored when project known) = %q, want %q", got, want)
+	}
+	// No project path: title is the fallback session token.
+	if got, want := RowLabel("Refactoring Main Menu", "", id, ""), "Refactoring Main Menu - B3f5F"; got != want {
+		t.Errorf("RowLabel(title fallback) = %q, want %q", got, want)
+	}
+	// No session token (no project AND no title) → "" (caller degrades; never
+	// a reconstructed path, R5).
+	if got := RowLabel("", "", id, "general"); got != "" {
+		t.Errorf("RowLabel(no session) = %q, want empty", got)
+	}
+}
+
 func TestShortHome(t *testing.T) {
 	home := `C:\Users\dev`
 	d := "C:/Users/dev/proyectos/mi-proyecto"

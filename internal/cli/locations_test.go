@@ -2,7 +2,7 @@ package cli
 
 // status and export with the agent location (v1.6, point 3):
 //   - table: AGENT = readable name ('<carpeta> <id corto>'), LOCATION
-//     replaces the cryptic RAÍZ-hash (~ path for home);
+//     replaces the cryptic RAÃZ-hash (~ path for home);
 //   - --json: display_name ALWAYS; working_directory ONLY with
 //     --with-paths (a shared JSON does not leak paths by accident);
 //   - export: respects paths.path_policy (hash/basename/clear).
@@ -65,24 +65,136 @@ func TestStatusTableReadableNameAndLocation(t *testing.T) {
 	if a.WorkingDirectory != "" {
 		t.Errorf("WorkingDirectory (JSON) poblado sin --with-paths: %q (v1.6: el JSON no lleva rutas por defecto)", a.WorkingDirectory)
 	}
-	// La tabla LOCAL muestra el nombre legible y la ruta con ~ para el home.
-	if !strings.Contains(out, wantDisplay) {
-		t.Errorf("table missing the readable name %q:\n%s", wantDisplay, out)
+	// La tabla LOCAL muestra la etiqueta humana v1.17 â€” este fixture no trae
+	// agente: "<proyecto> - <id-corto>" â€” y la ruta con ~ para el home. El
+	// display_name canÃ³nico del view/json (wantDisplay) NO cambia.
+	wantLabel := agentloc.SessionLabel(dir, agentID, "")
+	if !strings.Contains(out, wantLabel) {
+		t.Errorf("table missing the v1.17 label %q:\n%s", wantLabel, out)
 	}
 	if !strings.Contains(out, "LOCATION") {
-		t.Errorf("table missing the LOCATION column (replacement for RAÍZ-hash, v1.6):\n%s", out)
+		t.Errorf("table missing the LOCATION column (replacement for RAÃZ-hash, v1.6):\n%s", out)
 	}
 	if !strings.Contains(out, "~/proyectos/mi-proyecto") {
 		t.Errorf("table missing the ~ path for home:\n%s", out)
 	}
-	if strings.Contains(out, "RAÍZ") {
-		t.Errorf("table still has the RAÍZ column (v1.6: replaced by LOCATION):\n%s", out)
+	if strings.Contains(out, "RAÃZ") {
+		t.Errorf("table still has the RAÃZ column (v1.6: replaced by LOCATION):\n%s", out)
+	}
+}
+
+// TestStatusSessionTitleLocalOnly (v1.7/v1.20): a real session title from
+// agent_locations.title stays LOCAL-ONLY (never reaches --json; content-derived
+// text) and is only a FALLBACK label when no project is known — with a known
+// project the table follows the opencode convention
+// "<project> · <agent> - <short-id>" (a long title never hides the short id).
+// display_name keeps its canonical "<folder> <short-id>" form.
+func TestStatusSessionTitleLocalOnly(t *testing.T) {
+	dir := "C:/Users/demo/SyntheticProject"
+	agentID := "antigravity:aaaa1111-2222-3333-4444-555566667777"
+	ps := tmpPathSet(t)
+	now := time.Now().UnixMilli()
+	st := writeBuffer(t, ps, []store.AgentRow{agentRow(agentID, "antigravity", "", now)},
+		[]model.Sample{sampleOf(agentID, now, model.EstadoOK, "actividad_reciente", 100, nil)})
+	if err := st.PersistCycle(context.Background(), nil, nil, nil, nil, nil, nil,
+		store.AgentLocationRow{
+			AgentID:          agentID,
+			WorkingDirectory: dir,
+			Host:             "host-test",
+			DisplayName:      agentloc.Display(dir, agentID),
+			Title:            "Refactoring Main Menu Messaging",
+			UpdatedAt:        now,
+		}); err != nil {
+		t.Fatalf("persist agent_location: %v", err)
+	}
+	_, view, out, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
+	if len(view.Agents) == 0 {
+		t.Fatal("status without agents")
+	}
+	a := view.Agents[0]
+	if a.Title != "Refactoring Main Menu Messaging" {
+		t.Fatalf("internal title = %q", a.Title)
+	}
+	if !strings.Contains(out, "SyntheticProject - 67777") {
+		t.Errorf("table missing the opencode-style project label SyntheticProject - 67777:\n%s", out)
+	}
+	if strings.Contains(out, "Refactoring Main Menu Messagi") {
+		t.Errorf("table shows the long title instead of project · agent - short-id:\n%s", out)
+	}
+	if got := rowLabel(a, 28); got != "SyntheticProject - 67777" {
+		t.Errorf("rowLabel = %q, want %q", got, "SyntheticProject - 67777")
+	}
+	if a.DisplayName != agentloc.Display(dir, agentID) {
+		t.Errorf("display_name = %q, want canonical %q", a.DisplayName, agentloc.Display(dir, agentID))
+	}
+
+	_, _, jsonOut, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{JSON: true, WithPaths: true})
+	if strings.Contains(jsonOut, "Refactoring Main Menu Messaging") {
+		t.Errorf("session title leaked into --json (must stay LOCAL-ONLY):\n%s", jsonOut)
+	}
+	if strings.Contains(jsonOut, `"title"`) {
+		t.Errorf("--json carries a title key (must stay LOCAL-ONLY):\n%s", jsonOut)
+	}
+}
+
+// TestStatusSubagentLabelLocalOnly (v1.8/v1.19): a verified Antigravity
+// subagent display name (agent_locations.subagent, LOCAL-ONLY) becomes the
+// agent token of the table label following the owner convention
+// "<session> · <subagent> - <short-id>" (the session token is the real title
+// when present, else the project folder). It NEVER reaches --json (no key,
+// no value); display_name keeps its canonical form.
+func TestStatusSubagentLabelLocalOnly(t *testing.T) {
+	dir := "C:/Users/demo/pilates"
+	agentID := "antigravity:e49efef9-dadd-454a-94dc-1e1876ce63b7"
+	ps := tmpPathSet(t)
+	now := time.Now().UnixMilli()
+	st := writeBuffer(t, ps, []store.AgentRow{agentRow(agentID, "antigravity", "", now)},
+		[]model.Sample{sampleOf(agentID, now, model.EstadoOK, "actividad_reciente", 100, nil)})
+	if err := st.PersistCycle(context.Background(), nil, nil, nil, nil, nil, nil,
+		store.AgentLocationRow{
+			AgentID:          agentID,
+			WorkingDirectory: dir,
+			Host:             "host-test",
+			DisplayName:      agentloc.Display(dir, agentID),
+			Subagent:         "Contact Page UI Designer",
+			UpdatedAt:        now,
+		}); err != nil {
+		t.Fatalf("persist agent_location: %v", err)
+	}
+	_, view, out, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
+	if len(view.Agents) == 0 {
+		t.Fatal("status without agents")
+	}
+	a := view.Agents[0]
+	if a.Subagent != "Contact Page UI Designer" {
+		t.Fatalf("internal subagent = %q", a.Subagent)
+	}
+	wantLabel := "pilates · Contact Page UI Designer - e63b7"
+	if got := rowLabel(a, 28); got != wantLabel {
+		t.Errorf("rowLabel = %q, want %q", got, wantLabel)
+	}
+	// The table truncates the session cell (30 runes, LAYOUT): the label
+	// must appear truncated but with the convention intact (session first,
+	// "·", subagent name).
+	if !strings.Contains(out, "pilates · Contact Page UI Des") {
+		t.Errorf("table missing the subagent label %q:\n%s", wantLabel, out)
+	}
+	if a.DisplayName != agentloc.Display(dir, agentID) {
+		t.Errorf("display_name = %q, want canonical %q", a.DisplayName, agentloc.Display(dir, agentID))
+	}
+
+	_, _, jsonOut, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{JSON: true, WithPaths: true})
+	if strings.Contains(jsonOut, "Contact Page UI Designer") {
+		t.Errorf("subagent name leaked into --json (must stay LOCAL-ONLY):\n%s", jsonOut)
+	}
+	if strings.Contains(jsonOut, `"subagent"`) {
+		t.Errorf("--json carries a subagent key (must stay LOCAL-ONLY):\n%s", jsonOut)
 	}
 }
 
 func TestStatusAgentWithoutLocationFallback(t *testing.T) {
 	// No agent_locations yet (old buffer / new agent): honest fallback
-	// to the native id and "(unknown)" — never a reconstructed path (R5).
+	// to the native id and "(unknown)" â€” never a reconstructed path (R5).
 	ps := tmpPathSet(t)
 	now := time.Now().UnixMilli()
 	agentID := "opencode:opencode.db:ses_sinloc12345"
@@ -185,7 +297,7 @@ func TestExportPathPolicy(t *testing.T) {
 			}
 			if c.wantWD == "" {
 				if _, ok := agentRec["working_directory"]; ok {
-					t.Errorf("policy %s: export lleva working_directory (debe omitirse, §6.2)", c.policy)
+					t.Errorf("policy %s: export lleva working_directory (debe omitirse, Â§6.2)", c.policy)
 				}
 			} else if agentRec["working_directory"] != c.wantWD {
 				t.Errorf("policy %s: working_directory = %v, want %q", c.policy, agentRec["working_directory"], c.wantWD)

@@ -109,12 +109,22 @@ func (k *Key) Fingerprint() string {
 	return hex.EncodeToString(sum[:hashTruncateBytes])
 }
 
+// HMAC is the local hash primitive (§6.2 layer 3): HMAC-SHA256(value,
+// local_key) truncated to 16 bytes of hex (32 hex characters). Same value +
+// same key → same hash; NOT comparable across machines (the key never leaves
+// the host, ADR-0009/P7 — intentional for privacy). It backs project_hash
+// (HMACProject) and, v1.18, the definition fingerprints (change/move
+// detection without ever storing or comparing cleartext content).
+func (k *Key) HMAC(value string) string {
+	mac := hmac.New(sha256.New, k.bytes)
+	mac.Write([]byte(value))
+	return hex.EncodeToString(mac.Sum(nil)[:hashTruncateBytes])
+}
+
 // HMACProject calculates project_hash (§6.2): HMAC-SHA256(value, local_key)
 // truncated (16-byte hex = 32 hex characters). Local correlation:
 // same project → same hash; external irreversibility: the key never leaves
 // the host (ADR-0009).
 func (k *Key) HMACProject(value string) string {
-	mac := hmac.New(sha256.New, k.bytes)
-	mac.Write([]byte(value))
-	return hex.EncodeToString(mac.Sum(nil)[:hashTruncateBytes])
+	return k.HMAC(value)
 }

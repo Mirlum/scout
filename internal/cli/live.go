@@ -217,6 +217,12 @@ type liveView struct {
 	lastError   string    // current warning (failed read; on screen)
 	lastWarning string    // last warning EMITTED to stderr (anti-spam, delta mode)
 	events      []liveEvent
+	// defLines (v1.18/paso 4b): the precomputed AGENTS/SKILLS section lines for
+	// the frame — derived from the PERSISTED occurrences (the daemon scans on the
+	// reconcile, NO per-cycle FS scan) + the view's sessions. nil = no sections.
+	// The frame budgets them (they yield WHOLE before the summary, after the
+	// events — bonus content, the state table is the contract).
+	defLines []string
 }
 
 // terminalDimensions returns the (width, height) the frame is budgeted
@@ -304,6 +310,10 @@ func (lv *liveView) cycle(ctx context.Context) error {
 	}
 
 	if lv.screen != nil {
+		// v1.18/paso 4b: the definition sections from the PERSISTED occurrences
+		// (no FS scan per cycle — §9.4). Best-effort: any failure → nil (the
+		// frame renders without sections; the state table is the contract).
+		lv.defLines = definitionSectionLinesForLive(ctx, lv.ps, view)
 		lv.renderFrame(now, view, evts)
 	} else {
 		for _, e := range evts {
@@ -413,10 +423,24 @@ func (lv *liveView) renderFrame(now time.Time, view *StatusView, changes []liveE
 	if view != nil {
 		firstSeparator = 1 // blank separator between summary and table
 	}
-	for eventCount > 0 && 1+warningCount+len(summary)+firstSeparator+eventCount+2 > usable {
+	// v1.18/paso 4b: the AGENTS/SKILLS definition sections (precomputed lines).
+	// BONUS content — they yield WHOLE after the events and BEFORE the summary
+	// (header and footer ALWAYS stay; the state table is the contract). With
+	// sectionCount=0 every condition is EXACTLY the pre-v1.18 one (the goldens
+	// and the residue tests are untouched).
+	defLines := lv.defLines
+	sectionCount := len(defLines)
+	fits := func() bool {
+		return 1+warningCount+len(summary)+firstSeparator+eventCount+sectionCount+2 <= usable
+	}
+	for eventCount > 0 && !fits() {
 		eventCount = 0 // events yield WHOLE before the table
 	}
-	for len(summary) > 0 && 1+warningCount+len(summary)+firstSeparator+eventCount+2 > usable {
+	for sectionCount > 0 && !fits() {
+		sectionCount = 0 // the definition sections yield WHOLE before the summary
+		defLines = nil
+	}
+	for len(summary) > 0 && !fits() {
 		summary = summary[:len(summary)-1]
 	}
 	for i, l := range summary {
@@ -426,8 +450,8 @@ func (lv *liveView) renderFrame(now time.Time, view *StatusView, changes []liveE
 
 	// --- table with a row cap
 	if view != nil {
-		lines = append(lines, "")                                                            // separator between summary and table
-		displayedRows := usable - (1 + warningCount + len(summary) + 1 + eventCount + 2) - 2 // -2: table header+separator
+		lines = append(lines, "")                                                                           // separator between summary and table
+		displayedRows := usable - (1 + warningCount + len(summary) + 1 + eventCount + 2 + sectionCount) - 2 // -2: table header+separator; +sectionCount: the definition sections
 		totalRows := 0
 		for _, a := range view.Agents {
 			totalRows += 1 + len(a.Children)
@@ -456,6 +480,15 @@ func (lv *liveView) renderFrame(now time.Time, view *StatusView, changes []liveE
 					"… +%d more rows — widen the terminal or filter with --harness/--estado/--agent", moreCount), width))
 			}
 			lines = append(lines, tableLines...)
+		}
+	}
+
+	// --- v1.18/paso 4b: the AGENTS/SKILLS definition sections (after the table,
+	// before the events). Each line clipped to the width (req 2: no wrap → no
+	// scroll → no residue). sectionCount=0 (the goldens/tests) renders nothing.
+	if sectionCount > 0 {
+		for _, l := range defLines {
+			lines = append(lines, line(l, width))
 		}
 	}
 

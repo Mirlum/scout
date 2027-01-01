@@ -2,12 +2,13 @@
 3 agents (root) (+1 nested children) — by state: OK 2 · WARN[K
 window tokens: 15.9k — window cost: $0.0123[K
 [K
-SESSION   STATE                   REASON              CONF[K
---------  ----------------------  ------------------  ------[K
-mi-proy…  OK                      actividad_reciente  measur[K
-terapp …  WARNING                 sin procesos vivos  estima[K
-└─ plan…  OK                      actividad_reciente  measur[K
-proyect…  UNKNOWN (OK 20.0h ago)  stale               measur[K
+SESSION   STATE                   REASON           CONF[K
+--------  ----------------------  ---------------  ---------[K
+opencode[K
+└ mi-pr…  OK                      recent activity  measured[K
+└ terap…  WARNING                 no live process  estimated[K
+     └─…  OK                      recent activity  measured[K
+└ proye…  UNKNOWN (OK 20.0h ago)  no recent data   measured[K
 [K
 events:[K
   4s ago: terapp 15gxl is now WARNING[K

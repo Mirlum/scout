@@ -1,5 +1,6 @@
 # --- Build outputs ---
 /bin/
+scripts/testbed/scout-linux
 /dist/
 *.exe
 *.exe~

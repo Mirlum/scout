@@ -27,6 +27,8 @@ func TestAgentLocationsUpsertPreservesPrevious(t *testing.T) {
 			WorkingDirectory: "C:/Users/dev/mi-proyecto",
 			Host:             "host-x",
 			DisplayName:      "mi-proyecto ses_a",
+			Title:            "Refactoring Main Menu Messaging",
+			Subagent:         "Contact Page UI Designer",
 			UpdatedAt:        100,
 		}); err != nil {
 		t.Fatalf("persist locations 1: %v", err)
@@ -50,6 +52,12 @@ func TestAgentLocationsUpsertPreservesPrevious(t *testing.T) {
 	}
 	if loc.DisplayName != "mi-proyecto ses_a" {
 		t.Errorf("display_name = %q, want preserved", loc.DisplayName)
+	}
+	if loc.Title != "Refactoring Main Menu Messaging" {
+		t.Errorf("title = %q, want preserved (v1.7)", loc.Title)
+	}
+	if loc.Subagent != "Contact Page UI Designer" {
+		t.Errorf("subagent = %q, want preserved (v1.8)", loc.Subagent)
 	}
 	if loc.UpdatedAt != 200 {
 		t.Errorf("updated_at = %d, want 200 (the heartbeat is refreshed)", loc.UpdatedAt)
@@ -125,6 +133,75 @@ func TestAgentLocationsReadsUnmigratedBuffer(t *testing.T) {
 	if err := wr.PersistCycle(context.Background(), nil, nil, nil, nil, nil, nil,
 		AgentLocationRow{AgentID: "opencode:opencode.db:ses_b", WorkingDirectory: "C:/p", Host: "h", DisplayName: "p ses_b", UpdatedAt: 1}); err != nil {
 		t.Fatalf("persist locations after migration: %v", err)
+	}
+}
+
+// TestAgentLocationsMigration16AddsTitle: a 1.6 buffer (agent_locations
+// without the v1.7 title column) migrates lazily on writer open; existing
+// rows are preserved (title NULL = unknown) and new titles persist. A reader
+// on an unmigrated 1.6 buffer also tolerates the missing column.
+func TestAgentLocationsMigration16AddsTitle(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "buffer.db")
+	// Create a current buffer, then rewind agent_locations to the 1.6 shape.
+	wr, err := Open(dbPath, ModeWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := wr.PersistCycle(ctx,
+		[]AgentRow{{AgentID: "antigravity:u1", Harness: "antigravity", FirstSeen: 1, LastSeen: 1}},
+		nil, nil, nil, nil, nil,
+		AgentLocationRow{AgentID: "antigravity:u1", WorkingDirectory: "C:/p", Host: "h", DisplayName: "p 1", UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	wr.Close()
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`DROP TABLE agent_locations;
+		CREATE TABLE agent_locations (agent_id TEXT PRIMARY KEY, working_directory TEXT, host TEXT NOT NULL, display_name TEXT NOT NULL, updated_at INTEGER NOT NULL);
+		INSERT INTO agent_locations (agent_id, working_directory, host, display_name, updated_at) VALUES ('antigravity:u1', 'C:/p', 'h', 'p 1', 1);
+		UPDATE meta SET value = '1.6' WHERE key = 'schema_version';`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	// Reader tolerates the unmigrated 1.6 buffer.
+	rd, err := Open(dbPath, ModeReadOnly)
+	if err != nil {
+		t.Fatalf("reader over 1.6 buffer: %v", err)
+	}
+	locs, err := rd.LoadAgentLocations(ctx)
+	if err != nil {
+		t.Fatalf("LoadAgentLocations over 1.6 buffer: %v", err)
+	}
+	if locs["antigravity:u1"].Title != "" || locs["antigravity:u1"].Subagent != "" || locs["antigravity:u1"].DisplayName != "p 1" {
+		t.Fatalf("1.6 read = %+v", locs["antigravity:u1"])
+	}
+	rd.Close()
+
+	// Writer migrates 1.6 → 1.8: adds title AND subagent, keeps the row.
+	wr, err = Open(dbPath, ModeWriter)
+	if err != nil {
+		t.Fatalf("writer migration over 1.6 buffer: %v", err)
+	}
+	defer wr.Close()
+	var v string
+	if err := wr.DB().QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&v); err != nil || v != SchemaVersion {
+		t.Fatalf("schema_version = %q (err %v), want %q", v, err, SchemaVersion)
+	}
+	if err := wr.PersistCycle(ctx, nil, nil, nil, nil, nil, nil,
+		AgentLocationRow{AgentID: "antigravity:u1", Host: "h", Title: "Real title", Subagent: "Sub Designer", UpdatedAt: 2}); err != nil {
+		t.Fatalf("persist title/subagent after 1.6 migration: %v", err)
+	}
+	locs, err = wr.LoadAgentLocations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := locs["antigravity:u1"]; got.Title != "Real title" || got.Subagent != "Sub Designer" || got.DisplayName != "p 1" || got.WorkingDirectory != "C:/p" {
+		t.Fatalf("after migration = %+v", got)
 	}
 }
 

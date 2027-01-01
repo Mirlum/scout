@@ -40,6 +40,12 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	return nil
 }
 
+// MarshalText encodes a Duration as a Go duration string ("90s", "15m") so a
+// config written by SaveFile round-trips through Load.
+func (d Duration) MarshalText() ([]byte, error) {
+	return []byte(time.Duration(d).String()), nil
+}
+
 // D returns the time.Duration.
 func (d Duration) D() time.Duration { return time.Duration(d) }
 
@@ -76,6 +82,13 @@ type Config struct {
 	Paths PathsConfig `toml:"paths"`
 	// Log: the logging sink (§7).
 	Log LogConfig `toml:"log"`
+	// Central: central-task allowlist (phase 3). Empty by default: no remote
+	// task type is enabled until the operator opts in explicitly.
+	Central CentralConfig `toml:"central"`
+	// Managed: written by Scout when applying config.patch (revision and
+	// last applied task_id committed atomically with the config). Do not edit
+	// by hand.
+	Managed ManagedState `toml:"managed"`
 }
 
 // PathsConfig (v1.6, point 3): `path_policy` governs how the project paths
@@ -416,6 +429,9 @@ func (c Config) Validate() error {
 	case "", "debug", "info", "warn", "warning", "error":
 	default:
 		return fmt.Errorf("log.level %q invalid: debug|info|warn|error", c.Log.Level)
+	}
+	if err := validateTaskAllowlist(c.Central.Tasks); err != nil {
+		return err
 	}
 	return nil
 }

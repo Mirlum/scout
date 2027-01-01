@@ -36,6 +36,9 @@ import (
 var KnownSchemaHashes = map[string]struct{}{
 	"57a786e2ae52bf725b0c645a2141a71c151d89bedbad7f0632889ceff8c7c98a": {}, // opencode 2.4.3 (real host fixture)
 	"3876ed146c55a761a4174c23101482f6745e4107b86ab57275d4ae574fc02881": {}, // claude-code 2.1.347 (real capture via mock Anthropic, 2026-12-15; the mock does not change the session format)
+	"9b8f729e5334ce7e1119a55641c06f133d79c222d5ecde68f63aa040c86a3a50": {}, // antigravity desktop transcript (~/.gemini/antigravity, real host shape, 2026-12-30; title/workspace from summaries pb, model from conversation .db when present)
+	"b49e1a48b5cc94dd4828625d58ebac9f5ec2fb2ee8a6c00c27caa348c20503ae": {}, // antigravity-ide transcript (~/.gemini/antigravity-ide, real host shape, 2026-12-30)
+	"ed3ed915e351f344c86085467edd37b080a441dfd8f7a92bcf3734a48f45edae": {}, // codex rollout 0.180.0 (sessions/YYYY/MM/DD/rollout-*.jsonl; capture 2026-12-31, real binary + local mock Responses API; title from state_5.sqlite LOCAL-ONLY)
 }
 
 // dbFileOf extracts params.db from the sqlite manifest (§3.3: "opencode.db").
@@ -179,6 +182,11 @@ func (d *Daemon) runCycle(ctx context.Context, now time.Time) error {
 		}
 		totalSamples += n
 	}
+	// v1.18: definition discovery (reconcile cycle, NOT per event — §9.4). It
+	// runs AFTER the harness loop so THIS cycle's agent_locations (the workdirs
+	// the project-scope sources resolve against) are already persisted. It is
+	// best-effort and NON-FATAL: a definitions failure never aborts the cycle.
+	d.scanDefinitions(ctx, now)
 	if err := d.store.SetMeta("last_reconcile", strconv.FormatInt(now.UnixMilli(), 10)); err != nil {
 		return fmt.Errorf("daemon: last_reconcile: %w", err)
 	}
@@ -217,6 +225,22 @@ func (d *Daemon) cicloHarness(ctx context.Context, hp *harnessPipeline, now time
 				}
 				persisted += n
 			}
+		}
+	case parse.StrategyJSONLBrain:
+		for _, root := range hp.roots {
+			n, err := d.brainTargetCycle(ctx, hp, root, now)
+			if err != nil {
+				return persisted, err
+			}
+			persisted += n
+		}
+	case parse.StrategyJSONLRollout:
+		for _, root := range hp.roots {
+			n, err := d.rolloutTargetCycle(ctx, hp, root, now)
+			if err != nil {
+				return persisted, err
+			}
+			persisted += n
 		}
 	default:
 		// json_dir_scan: COMPATIBILITY strategy (D2) — disabled without the
@@ -264,6 +288,103 @@ func (d *Daemon) sqliteTargetCycle(ctx context.Context, hp *harnessPipeline, roo
 	d.putCursors(cursorRow)
 	d.saveBaselines(baselines)
 	return len(res.Samples), nil
+}
+
+// brainTargetCycle: antigravity (jsonl_brain) — the WHOLE root per pass (the
+// same "full read" model as sqlite_table_scan): the parser lists and reads
+// every `brain/<uuid>/` transcript each cycle. There is NO cursor nor dedup
+// state (the session totals are cumulative; the caller diffs against the
+// baseline, §6.1). Antigravity transcripts are small (hundreds of KB).
+func (d *Daemon) brainTargetCycle(ctx context.Context, hp *harnessPipeline, root string, now time.Time) (int, error) {
+	opts := parse.JSONLBrainScanOptions{KnownSchemaHashes: KnownSchemaHashes}
+	res, err := hp.brain.Scan(root, now, hp.redactor, opts)
+	if err != nil {
+		return 0, err
+	}
+	deltas, baselines := d.deltasDe(ctx, res.Samples)
+	// A1/§9.5: only a pass that PARSED a line observed a shape (an empty
+	// brain/ dir hashes the empty shape set, which is not an observation).
+	var obs []store.SchemaObsRow
+	if res.ParsedLines > 0 {
+		obs = schemaObs(hp.man, res.SchemaHash, res.SchemaIssue, res.Samples)
+	}
+	// agent_locations (v1.7, LOCAL-ONLY): title + workspace decoded from the
+	// summaries protobuf go ONLY to that table (never samples/attrs/outbox).
+	locs := locationsFromBrain(res, d.host, now.UnixMilli())
+	if len(res.Agents) > 0 || len(res.Samples) > 0 || len(deltas) > 0 || len(obs) > 0 || len(locs) > 0 {
+		if err := d.store.PersistCycle(ctx, agentRows(res.Agents), res.Samples,
+			nil, deltas, obs,
+			d.outboxPayloadFn(), locs...); err != nil {
+			return 0, fmt.Errorf("daemon: persisting the jsonl_brain cycle: %w", err)
+		}
+	}
+	d.saveBaselines(baselines)
+	return len(res.Samples), nil
+}
+
+// rolloutTargetCycle: codex (jsonl_rollout) — the WHOLE root per pass (same
+// full-read model as jsonl_brain/sqlite: the strategy walks the dated
+// sessions/ tree and reads every rollout; no cursor nor dedup state — the
+// tokens are the cumulative thread_token_usage and the caller diffs against
+// the baseline, §6.1).
+func (d *Daemon) rolloutTargetCycle(ctx context.Context, hp *harnessPipeline, root string, now time.Time) (int, error) {
+	opts := parse.JSONLRolloutScanOptions{KnownSchemaHashes: KnownSchemaHashes}
+	res, err := hp.rollout.Scan(root, now, hp.redactor, opts)
+	if err != nil {
+		return 0, err
+	}
+	deltas, baselines := d.deltasDe(ctx, res.Samples)
+	// A1/§9.5: only a pass that PARSED a line observed a shape.
+	var obs []store.SchemaObsRow
+	if res.ParsedLines > 0 {
+		obs = schemaObs(hp.man, res.SchemaHash, res.SchemaIssue, res.Samples)
+	}
+	// agent_locations (LOCAL-ONLY): cwd from session_meta, title from the
+	// state DB (pattern-redacted before persisting) and verified sub-agent
+	// display name go ONLY to that table (never samples/attrs/outbox).
+	locs := locationsFromRollout(res, d.host, now.UnixMilli())
+	if len(res.Agents) > 0 || len(res.Samples) > 0 || len(deltas) > 0 || len(obs) > 0 || len(locs) > 0 {
+		if err := d.store.PersistCycle(ctx, agentRows(res.Agents), res.Samples,
+			nil, deltas, obs,
+			d.outboxPayloadFn(), locs...); err != nil {
+			return 0, fmt.Errorf("daemon: persisting the jsonl_rollout cycle: %w", err)
+		}
+	}
+	d.saveBaselines(baselines)
+	return len(res.Samples), nil
+}
+
+// locationsFromRollout builds the agent_locations rows for a jsonl_rollout
+// scan (LOCAL-ONLY): workspace from session_meta.cwd, the content-derived
+// title from state_5.sqlite and the verified sub-agent display name (both
+// pattern-redacted before persisting). A session with none of them stays out
+// (the upsert keeps the previous row; never invented).
+func locationsFromRollout(res *parse.JSONLRolloutScanResult, host string, nowMS int64) []store.AgentLocationRow {
+	out := make([]store.AgentLocationRow, 0, len(res.Files))
+	for _, f := range res.Files {
+		ws := strings.TrimSpace(f.Workspace)
+		title := strings.TrimSpace(f.Title)
+		sub := strings.TrimSpace(f.Subagent)
+		if ws == "" && title == "" && sub == "" {
+			continue
+		}
+		if title != "" {
+			title = redact.PatternRedact(title)
+		}
+		if sub != "" {
+			sub = redact.PatternRedact(sub)
+		}
+		out = append(out, store.AgentLocationRow{
+			AgentID:          f.AgentID,
+			WorkingDirectory: ws,
+			Host:             host,
+			DisplayName:      agentloc.Display(ws, f.AgentID),
+			Title:            title,
+			Subagent:         sub,
+			UpdatedAt:        nowMS,
+		})
+	}
+	return out
 }
 
 // jsonlTargetCycle: claude-code — ONE slug dir per pass (H4: the cursor is
@@ -529,9 +650,10 @@ func (d *Daemon) jsonlTargetCycle(ctx context.Context, hp *harnessPipeline, slug
 func (d *Daemon) deltasDe(ctx context.Context, samples []model.Sample) ([]store.RollupDelta, map[string]aggregate.Cumulative) {
 	out := make([]store.RollupDelta, 0, len(samples))
 	baselines := map[string]aggregate.Cumulative{}
+	budget := d.getBudget()
 	var windowSince int64
-	if d.budget.WindowMS > 0 {
-		windowSince = time.Now().Add(-time.Duration(d.budget.WindowMS) * time.Millisecond).UnixMilli()
+	if budget.WindowMS > 0 {
+		windowSince = time.Now().Add(-time.Duration(budget.WindowMS) * time.Millisecond).UnixMilli()
 	}
 	for i := range samples {
 		s := &samples[i]
@@ -542,7 +664,7 @@ func (d *Daemon) deltasDe(ctx context.Context, samples []model.Sample) ([]store.
 		delta := aggregate.DeltaOf(prev, *s)
 		// Budget per window (§1.5 WARNING/CRITICAL per consumption):
 		// it ONLY RAISES — it never degrades an UNKNOWN nor a CRITICAL of E1.
-		if d.budget.WindowMS > 0 {
+		if budget.WindowMS > 0 {
 			tok, cost, _, err := d.store.SumWindow(ctx, s.AgentID, windowSince)
 			if err == nil {
 				// The delta of THIS sample is not in the rollup yet.
@@ -551,7 +673,7 @@ func (d *Daemon) deltasDe(ctx context.Context, samples []model.Sample) ([]store.
 				if delta.HasCost {
 					windowCost += delta.Cost
 				}
-				if par, hit := aggregate.BudgetEval(windowTok, windowCost, d.budget); hit {
+				if par, hit := aggregate.BudgetEval(windowTok, windowCost, budget); hit {
 					if par.Estado().Severity() > s.Estado.Severity() {
 						s.Aplicar(par) // state+motive of the typed pair (§1.5)
 					}
@@ -689,6 +811,40 @@ func locationsFromJSONL(res *parse.JSONLScanResult, relToFuente map[string]strin
 			WorkingDirectory: cwd, // exactly as the line gave it (H3)
 			Host:             host,
 			DisplayName:      agentloc.Display(cwd, f.AgentID),
+			UpdatedAt:        nowMS,
+		})
+	}
+	return out
+}
+
+// locationsFromBrain builds the agent_locations rows for a jsonl_brain scan
+// (v1.7/v1.8, LOCAL-ONLY): the workspace decoded from the summaries protobuf,
+// the real session title and — for a verified subagent — its display name
+// (both pattern-redacted before persisting: content/descriptor-derived text
+// may carry secrets). A session with none of them stays out (the upsert keeps
+// the previous row; never invented).
+func locationsFromBrain(res *parse.JSONLBrainScanResult, host string, nowMS int64) []store.AgentLocationRow {
+	out := make([]store.AgentLocationRow, 0, len(res.Files))
+	for _, f := range res.Files {
+		ws := strings.TrimSpace(f.Workspace)
+		title := strings.TrimSpace(f.Title)
+		sub := strings.TrimSpace(f.Subagent)
+		if ws == "" && title == "" && sub == "" {
+			continue
+		}
+		if title != "" {
+			title = redact.PatternRedact(title)
+		}
+		if sub != "" {
+			sub = redact.PatternRedact(sub)
+		}
+		out = append(out, store.AgentLocationRow{
+			AgentID:          f.AgentID,
+			WorkingDirectory: ws,
+			Host:             host,
+			DisplayName:      agentloc.Display(ws, f.AgentID),
+			Title:            title,
+			Subagent:         sub,
 			UpdatedAt:        nowMS,
 		})
 	}

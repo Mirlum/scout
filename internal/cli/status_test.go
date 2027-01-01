@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mirlum/scout/internal/agentloc"
 	"github.com/mirlum/scout/internal/config"
 	"github.com/mirlum/scout/internal/harness/model"
 	"github.com/mirlum/scout/internal/paths"
@@ -252,8 +253,10 @@ func TestStatusThresholdWithInjectedClock(t *testing.T) {
 	if exit != 3 || view.Agents[0].State != "UNKNOWN" || view.Agents[0].Reason != "stale" {
 		t.Fatalf("umbral stale cruzado: exit=%d (%s,%s), want (UNKNOWN, stale)", exit, view.Agents[0].State, view.Agents[0].Reason)
 	}
-	if !strings.Contains(table, "stale") || !strings.Contains(table, "meas") {
-		t.Fatalf("la tabla no muestra el motivo/conf del stale (req 2):\n%s", table)
+	// v1.17: la tabla habla HUMANO — el motivo del contrato viaja traducido
+	// ("no recent data" para stale); el contrato exacto sigue en el view y --json.
+	if !strings.Contains(table, "no recent data") || !strings.Contains(table, "meas") {
+		t.Fatalf("la tabla no muestra el motivo/conf del stale en texto humano (req 2):\n%s", table)
 	}
 
 	// (4) Daemon MUERTO con muestra FRESCA: lock huérfano (PID muerto en el
@@ -274,8 +277,9 @@ func TestStatusThresholdWithInjectedClock(t *testing.T) {
 	if !strings.Contains(table, "daemon: not running (PID 999999 dead / orphan lock)") {
 		t.Fatalf("cabecera sin el diagnóstico del lock huérfano (req 3):\n%s", strings.SplitN(table, "\n", 2)[0])
 	}
-	if !strings.Contains(table, "daemon_not_running") {
-		t.Fatalf("la tabla no muestra el motivo daemon_not_running (req 2):\n%s", table)
+	// v1.17: motivo humano en la tabla (el contrato exacto viaja en el view).
+	if !strings.Contains(table, "scout daemon stopped") {
+		t.Fatalf("la tabla no muestra el motivo daemon_not_running en texto humano (req 2):\n%s", table)
 	}
 	if view.LastSampleMS != base.UnixMilli() {
 		t.Fatalf("last_sample_ms=%d, want %d (req 3: la hora de la last sample)", view.LastSampleMS, base.UnixMilli())
@@ -951,7 +955,8 @@ func TestStatusTokensTask9(t *testing.T) {
 	if strings.Contains(table, "(total 0") {
 		t.Fatalf("la tabla pinta sufijo de total sobre un cero:\n%s", table)
 	}
-	if !strings.Contains(table, "agent_turn_failed") {
+	// v1.17: el motivo propio de opencode viaja en texto humano.
+	if !strings.Contains(table, "agent turn failed") {
 		t.Fatalf("el 0 real (terapp) no distingue su situación vía motivo (req 2):\n%s", table)
 	}
 
@@ -1014,15 +1019,20 @@ func TestStatusTokensTask9(t *testing.T) {
 	}
 }
 
-// TestStatusCaminoFrioSinNada: sin fixture tampoco → mensaje claro (ya
-// cubierto en TestStatusBufferInexistente); aquí se verifica que un buffer
-// ABSENT con datos parciales del fixture responde con lo que encuentra.
-func TestStatusColdPathUnverifiedSchemaClaudeCode(t *testing.T) {
+// TestStatusColdPathUncertifiedSchemaClaudeCode (v1.17 — reemplaza a
+// TestStatusColdPathUnverifiedSchemaClaudeCode): un buffer ABSENT con datos
+// parciales del fixture responde con lo que encuentra. El esquema
+// documentary NO está certificado (hash sin fixture), pero eso ya NO es un
+// problema de estado: el único UNKNOWN del camino frío es
+// daemon_not_running (C1: sin daemon vivo NUNCA hay OK), sin secundaria de
+// esquema — la certificación viaja como información de auditoría (doctor),
+// no como motivo (v1.17, regla del owner).
+func TestStatusColdPathUncertifiedSchemaClaudeCode(t *testing.T) {
 	ps := tmpPathSet(t)
 	home := filepath.Join(ps.Datadir, "home")
 	setTestHome(t, home)
 	// claude-code documental: un transcript del fixture h2-subagents en
-	// ~/.claude/projects/<slug>/ — schema_unverified honesto (ORD).
+	// ~/.claude/projects/<slug>/ — esquema NO certificado (sin fixture real).
 	proj := filepath.Join(home, ".claude", "projects", "doc-proj")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
 		t.Fatal(err)
@@ -1042,8 +1052,9 @@ func TestStatusColdPathUnverifiedSchemaClaudeCode(t *testing.T) {
 	for _, a := range view.Agents {
 		if a.Harness == "claude-code" {
 			found = true
-			if !strings.Contains(a.Reason, "schema_unverified") {
-				t.Fatalf("claude-code sin schema_unverified en el motivo (ORD/A1): %s", a.Reason)
+			if a.State != "UNKNOWN" || a.Reason != "daemon_not_running" {
+				t.Fatalf("claude-code en el camino frío = (%s, %s), want (UNKNOWN, daemon_not_running) — el esquema no certificado YA NO es problema de estado (v1.17): %s",
+					a.State, a.Reason, a.Reason)
 			}
 		}
 	}
@@ -1052,5 +1063,92 @@ func TestStatusColdPathUnverifiedSchemaClaudeCode(t *testing.T) {
 	}
 	if fileExists(ps.Buffer) {
 		t.Fatal("el camino frío creó buffer.db (prohibido)")
+	}
+}
+
+// ---------------------------------------------------------------- v1.17 agentes
+
+// TestStatusAgentLabel: la tabla muestra la etiqueta humana
+// "<proyecto> · <agente> - <id-corto>" — la sesión va PRIMERO (la sesión
+// dispara al agente, decisión del owner) y el id corto SIEMPRE al final
+// separado por " - ". El --json lleva la clave aditiva `agent` (contrato
+// 1.1) y el display_name canónico NO cambia.
+func TestStatusAgentLabel(t *testing.T) {
+	ps := tmpPathSet(t)
+	ms := time.Now().UnixMilli()
+	const dir = "/work/managent"
+	const id = "opencode:ses_d723782f6ffeAK1ruo3E"
+	st := writeBuffer(t, ps,
+		[]store.AgentRow{agentRow(id, "opencode", "", ms)},
+		[]model.Sample{
+			sampleOf(id, ms, model.EstadoOK, "actividad_reciente", 10,
+				map[string]any{"agent": "reviewer", "tokens_input": 100.0, "tokens_output": 10.0}),
+		})
+	if err := st.PersistCycle(context.Background(), nil, nil, nil, nil, nil, nil,
+		store.AgentLocationRow{AgentID: id, WorkingDirectory: dir, Host: "host-x",
+			DisplayName: "managent " + agentloc.ShortSessionID(id), UpdatedAt: ms}); err != nil {
+		t.Fatalf("persist locations: %v", err)
+	}
+	release := holdLockFile(t, ps.DaemonLock)
+	defer release()
+
+	exit, view, table, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
+	if exit != 0 {
+		t.Fatalf("exit=%d", exit)
+	}
+	if view.Agents[0].Agent != "reviewer" {
+		t.Fatalf("view.Agent = %q, want reviewer", view.Agents[0].Agent)
+	}
+	wantLabel := agentloc.SessionLabel(dir, id, "reviewer")
+	if !strings.Contains(table, wantLabel) {
+		t.Fatalf("la tabla no muestra la etiqueta %q:\n%s", wantLabel, table)
+	}
+
+	// --json: clave aditiva agent + display_name canónico intacto.
+	_, _, js, _ := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{JSON: true})
+	var parsed StatusView
+	if err := json.Unmarshal([]byte(js), &parsed); err != nil {
+		t.Fatalf("--json no parseable:\n%s", js)
+	}
+	if len(parsed.Agents) == 0 || parsed.Agents[0].Agent != "reviewer" {
+		t.Fatalf("--json agent ausente o incorrecto:\n%s", js)
+	}
+	if want := "managent " + agentloc.ShortSessionID(id); parsed.Agents[0].DisplayName != want {
+		t.Fatalf("--json display_name cambió (debe quedar canónico): %q, want %q", parsed.Agents[0].DisplayName, want)
+	}
+}
+
+// TestStatusAgentLabelSinAgente: sin attr de agente → "<proyecto> - <id-corto>"
+// (degradación elegante, sin "·"); la clave `agent` NO viaja en --json
+// (omitempty).
+func TestStatusAgentLabelSinAgente(t *testing.T) {
+	ps := tmpPathSet(t)
+	ms := time.Now().UnixMilli()
+	const dir = "/work/managent"
+	const id = "opencode:ses_d723782f6ffeAK1ruo3E"
+	st := writeBuffer(t, ps,
+		[]store.AgentRow{agentRow(id, "opencode", "", ms)},
+		[]model.Sample{sampleOf(id, ms, model.EstadoOK, "actividad_reciente", 10, nil)})
+	if err := st.PersistCycle(context.Background(), nil, nil, nil, nil, nil, nil,
+		store.AgentLocationRow{AgentID: id, WorkingDirectory: dir, Host: "host-x",
+			DisplayName: "managent " + agentloc.ShortSessionID(id), UpdatedAt: ms}); err != nil {
+		t.Fatalf("persist locations: %v", err)
+	}
+	release := holdLockFile(t, ps.DaemonLock)
+	defer release()
+
+	_, view, table, js := runStatusCaptured(t, ps, defaultCfg(), StatusOptions{})
+	wantLabel := agentloc.SessionLabel(dir, id, "")
+	if !strings.Contains(table, wantLabel) {
+		t.Fatalf("la tabla no muestra la etiqueta sin agente %q:\n%s", wantLabel, table)
+	}
+	// (la igualdad exacta con wantLabel ya descarta la forma CON agente —
+	// no se chequea "·" en el output completo: la cabecera lo usa como
+	// separador propio)
+	if view.Agents[0].Agent != "" {
+		t.Fatalf("view.Agent = %q, want \"\"", view.Agents[0].Agent)
+	}
+	if strings.Contains(js, `"agent"`) {
+		t.Fatalf("--json trae `agent` sin datos (omitempty roto):\n%s", js)
 	}
 }
