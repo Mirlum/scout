@@ -2,6 +2,10 @@
 /bin/
 scripts/testbed/scout-linux
 /dist/
+
+# --- Local scratch / tooling caches (never commit) ---
+/tmp/
+/internal/cli/Microsoft/
 *.exe
 *.exe~
 

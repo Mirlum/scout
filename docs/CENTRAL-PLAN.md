@@ -153,7 +153,7 @@
 
 ### Scout
 
-- **CLI**: `scout central enroll --url … --token …`, `scout central status`, `scout central leave`, con mensajes accionables para cada código de error; token nunca en salida ni logs; conducta definida si ya hay alta (rechazar salvo `leave`/`--replace` explícito). `leave` borra credencial y clave del nodo y deja de sincronizar; el buffer se conserva.
+- **CLI**: `scout central enroll --url … --token …`, `scout central status`, `scout central leave`, con mensajes accionables para cada código de error; token nunca en salida ni logs; conducta definida si ya hay alta (rechazar salvo `leave`/`--replace` explícito). `leave` **no llama a la central**: borra localmente credencial y clave del nodo y deja de sincronizar; el buffer se conserva, y la revocación en la central sigue siendo acción del operador.
 - **`doctor`**: comprueba configuración central, conectividad y autenticación (sin imprimir token), desfase de reloj, permisos de la clave, allowlist de tareas, pendientes de outbox y resultados; `doctor --privacy` confirma que no sale nada prohibido.
 - **Desinstalación**: `uninstall` sin purga conserva datos, clave y credencial (reinstalar mantiene el nodo); `--purge-data` elimina también la clave y avisa de que un alta posterior será un nodo nuevo.
 - **Release**: notas, versión mínima y compatibilidad `wire_version` publicadas, actualización de `HANDOFF-CENTRAL.md`/`PRODUCT.md`/`DESIGN.md` con la referencia a este acuerdo, canario completo y build verificada en Windows/macOS/Linux.
